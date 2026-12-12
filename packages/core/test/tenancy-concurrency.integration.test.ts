@@ -5,7 +5,9 @@ import {
   RetryableError,
   TenantTransactionError,
   createDatabase,
+  inviteMember,
   mapPgError,
+  renameAgency,
   retryOnConflict,
   type Database,
 } from '../src';
@@ -404,6 +406,41 @@ describe('F4: timeouts, retryable errors and bounded retry', () => {
       // Three waits, each at most maxDelayMs (full jitter: random in [0, min(max, base * 2^n)]).
       expect(Date.now() - started).toBeLessThan(3 * 40 + 500);
       await expect(retryOnConflict(async () => 1, { maxAttempts: 0 })).rejects.toThrow(RangeError);
+    });
+
+    it('the services use it: a transient lock timeout does not reach the caller', async () => {
+      const team = await makeTeam(db, t.ownerUrl, 'f4-svc');
+      const blocker = new pg.Client({ connectionString: t.ownerUrl });
+      await blocker.connect();
+      await blocker.query('begin');
+      await blocker.query('select 1 from agencies where id = $1 for update', [team.agencyId]);
+      // Release shortly after the call starts; the default 5s lock timeout covers the wait, so to prove
+      // the retry we need a pool with a short one.
+      const quick = await createDatabase(
+        { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
+        { max: 2, lockTimeoutMs: 150 },
+      );
+      try {
+        const call = renameAgency(
+          quick,
+          { userId: team.owner.userId, agencyId: team.agencyId },
+          'Via service',
+        );
+        // The first attempt times out after 150 ms; the service retries (up to 3 attempts, about 450 ms).
+        await sleep(220);
+        await blocker.query('rollback');
+        await call;
+        expect(await agencyName(team.agencyId)).toBe('Via service');
+        const invite = await inviteMember(
+          quick,
+          { userId: team.owner.userId, agencyId: team.agencyId },
+          { email: 'svc@example.com', role: 'agent' },
+        );
+        expect(invite.token.length).toBeGreaterThan(20);
+      } finally {
+        await blocker.end().catch(() => undefined);
+        await quick.close();
+      }
     });
   });
 });

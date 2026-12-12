@@ -234,9 +234,10 @@ describe('T7: service-level RBAC', () => {
 
   it('rejects malformed ids and roles before reaching the database', async () => {
     const x = await team();
-    await expect(
-      removeMember(db, actor(x.owner.userId, x.agencyId), { targetUserId: 'nope' }),
-    ).rejects.toThrow(new TypeError('targetUserId must be a UUID'));
+    // F9: a malformed id is a domain error, not a TypeError or a raw 22P02.
+    expect(
+      await code(removeMember(db, actor(x.owner.userId, x.agencyId), { targetUserId: 'nope' })),
+    ).toBe('invalid_input');
     expect(
       await code(
         inviteMember(db, actor(x.owner.userId, x.agencyId), { email: 'bad', role: 'agent' }),
