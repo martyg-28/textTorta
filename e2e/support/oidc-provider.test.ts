@@ -26,6 +26,7 @@ beforeAll(async () => {
       clientId: 'e2e-client',
       clientSecret: 'e2e-secret',
       redirectUri: REDIRECT,
+      logoutUrl: undefined,
       sessionSecret: SECRET,
       strict: false,
     },

@@ -335,3 +335,42 @@ describe('authentication config validation', () => {
     expect(loadAuthConfig(prod).secureCookies).toBe(true);
   });
 });
+
+describe('G2: AUTH_LOGOUT_URL', () => {
+  const LOGOUT = 'https://tt-app.auth.us-east-1.amazoncognito.com/logout';
+
+  it('is optional: absent and empty both mean unset', () => {
+    expect(loadAuthConfig(prod).logoutUrl).toBeUndefined();
+    expect(loadAuthConfig({ ...prod, AUTH_LOGOUT_URL: '' }).logoutUrl).toBeUndefined();
+  });
+
+  it('accepts an https URL', () => {
+    expect(loadAuthConfig({ ...prod, AUTH_LOGOUT_URL: LOGOUT }).logoutUrl).toBe(LOGOUT);
+  });
+
+  it.each([
+    ['not a URL', 'logout'],
+    ['http on a public host', 'http://idp.example.com/logout'],
+    ['credentials', 'https://user:pw@idp.example.com/logout'],
+    ['a fragment', 'https://idp.example.com/logout#x'],
+    ['another scheme', 'javascript:alert(1)'],
+  ])('refuses %s', (_, value) => {
+    expect(issuesOf({ ...prod, AUTH_LOGOUT_URL: value })).toEqual([
+      expect.stringContaining('AUTH_LOGOUT_URL'),
+    ]);
+  });
+
+  it('allows loopback http outside production only', () => {
+    const local = 'http://127.0.0.1:4010/logout';
+    expect(loadAuthConfig({ ...dev, AUTH_LOGOUT_URL: local }).logoutUrl).toBe(local);
+    expect(issuesOf({ ...prod, AUTH_LOGOUT_URL: local })).toEqual([
+      expect.stringContaining('AUTH_LOGOUT_URL'),
+    ]);
+  });
+
+  it('never echoes the value in the error', () => {
+    expect(
+      issuesOf({ ...prod, AUTH_LOGOUT_URL: 'http://secret-host.example/x' }).join(),
+    ).not.toContain('secret-host');
+  });
+});

@@ -42,7 +42,13 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export interface OidcClientOptions {
   config: Pick<
     AuthConfig,
-    'issuer' | 'clientId' | 'clientSecret' | 'redirectUri' | 'sessionSecret' | 'strict'
+    | 'issuer'
+    | 'clientId'
+    | 'clientSecret'
+    | 'redirectUri'
+    | 'sessionSecret'
+    | 'strict'
+    | 'logoutUrl'
   >;
   fetch?: FetchLike;
   /** Test seam: where signing keys come from. Defaults to the provider's remote JWKS, cached. */
@@ -294,11 +300,18 @@ export class OidcClient {
   }
 
   /**
-   * Where to send the browser to end the provider's session, or null when the provider advertises no
-   * end-session endpoint. `client_id` and the return address are sent under both the OIDC and the Cognito
-   * parameter names.
+   * Where to send the browser to end the provider's session. In order: the configured AUTH_LOGOUT_URL (Cognito's
+   * /logout, which is not in its discovery document) with `client_id` and `logout_uri`; else the discovery
+   * document's end_session_endpoint, with the return address under both the OIDC and the Cognito parameter
+   * names; else null (sign-out is local only).
    */
   async endSessionUrl(postLogoutRedirectUri: string): Promise<string | null> {
+    if (this.config.logoutUrl !== undefined) {
+      const configured = new URL(this.config.logoutUrl);
+      configured.searchParams.set('client_id', this.config.clientId);
+      configured.searchParams.set('logout_uri', postLogoutRedirectUri);
+      return configured.toString();
+    }
     const { endSessionEndpoint } = await this.discover();
     if (endSessionEndpoint === undefined) return null;
     const url = new URL(endSessionEndpoint);

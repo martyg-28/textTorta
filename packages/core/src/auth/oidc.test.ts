@@ -98,6 +98,7 @@ function makeClient(
       redirectUri: 'https://app.example.com/api/auth/callback',
       sessionSecret: SECRET,
       strict: false,
+      logoutUrl: undefined,
       ...overrides,
     },
     fetch: fetchStub,
@@ -393,6 +394,44 @@ describe('discovery', () => {
     expect(url.origin + url.pathname).toBe('https://idp.example.com/logout');
     expect(url.searchParams.get('client_id')).toBe(CLIENT_ID);
     expect(url.searchParams.get('post_logout_redirect_uri')).toBe('https://app.example.com');
+  });
+});
+
+describe('G2: sign-out URL precedence', () => {
+  const CONFIGURED = 'https://tt-app.auth.us-east-1.amazoncognito.com/logout';
+  const advertised = (url: string) =>
+    url.endsWith('openid-configuration')
+      ? Response.json({ ...DISCOVERY, end_session_endpoint: 'https://idp.example.com/logout' })
+      : undefined;
+
+  it('uses AUTH_LOGOUT_URL with client_id and logout_uri, without any discovery call', async () => {
+    const { client, calls } = makeClient({ logoutUrl: CONFIGURED });
+    const url = new URL((await client.endSessionUrl('https://app.example.com')) ?? '');
+    expect(url.origin + url.pathname).toBe(CONFIGURED);
+    expect(url.searchParams.get('client_id')).toBe(CLIENT_ID);
+    expect(url.searchParams.get('logout_uri')).toBe('https://app.example.com');
+    expect(calls).toEqual([]);
+  });
+
+  it('prefers AUTH_LOGOUT_URL over an advertised end_session_endpoint', async () => {
+    const { client } = makeClient({ logoutUrl: CONFIGURED }, advertised);
+    const url = new URL((await client.endSessionUrl('https://app.example.com')) ?? '');
+    expect(url.origin).toBe('https://tt-app.auth.us-east-1.amazoncognito.com');
+  });
+
+  it('falls back to the advertised end_session_endpoint, then to local only', async () => {
+    const adv = makeClient({ logoutUrl: undefined }, advertised);
+    expect(await adv.client.endSessionUrl('https://app.example.com')).toContain(
+      'https://idp.example.com/logout?',
+    );
+    expect(await makeClient().client.endSessionUrl('https://app.example.com')).toBeNull();
+  });
+
+  it('keeps query parameters already on the configured URL and overrides ours', async () => {
+    const { client } = makeClient({ logoutUrl: `${CONFIGURED}?client_id=evil&x=1` });
+    const url = new URL((await client.endSessionUrl('https://app.example.com')) ?? '');
+    expect(url.searchParams.getAll('client_id')).toEqual([CLIENT_ID]);
+    expect(url.searchParams.get('x')).toBe('1');
   });
 });
 

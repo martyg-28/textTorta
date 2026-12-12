@@ -108,6 +108,12 @@ export const authConfigSchema = z
     AUTH_CLIENT_ID: z.string().min(1),
     AUTH_CLIENT_SECRET: z.string().min(1).optional(),
     AUTH_REDIRECT_URI: urlString,
+    /**
+     * Where sign-out sends the browser to end the provider's own session (the Cognito hosted-UI /logout
+     * endpoint). Optional; an empty value means unset. Without it the discovery document's
+     * end_session_endpoint is used when it advertises one, otherwise sign-out is local only.
+     */
+    AUTH_LOGOUT_URL: z.string().optional(),
     SESSION_SECRET: sessionSecret,
     /**
      * The secret in use before the last rotation. Sessions and sign-in flows sealed with it are still accepted;
@@ -161,6 +167,19 @@ export const authConfigSchema = z
         'must be https (http only for localhost or 127.0.0.1 outside production)',
       );
     }
+    if (env.AUTH_LOGOUT_URL !== undefined && env.AUTH_LOGOUT_URL !== '') {
+      const logout = tryUrl(env.AUTH_LOGOUT_URL);
+      if (logout === null) {
+        fail('AUTH_LOGOUT_URL', 'must be a URL');
+      } else if (logout.protocol !== 'https:' && !(!production && isLoopbackHttp(logout))) {
+        fail(
+          'AUTH_LOGOUT_URL',
+          'must be https (http only for localhost or 127.0.0.1 outside production)',
+        );
+      } else if (logout.username !== '' || logout.password !== '' || logout.hash !== '') {
+        fail('AUTH_LOGOUT_URL', 'must not contain credentials or a fragment');
+      }
+    }
     if (production) {
       if (parseCognitoIssuer(env.AUTH_ISSUER) === null) {
         fail(
@@ -185,6 +204,8 @@ export interface AuthConfig {
   clientId: string;
   clientSecret: string | undefined;
   redirectUri: string;
+  /** The configured provider sign-out URL (AUTH_LOGOUT_URL), if any. */
+  logoutUrl: string | undefined;
   sessionSecret: string;
   /** The secret before the last rotation: accepted for verification only, never used to seal. */
   previousSessionSecret: string | undefined;
@@ -225,6 +246,8 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
     clientId: v.AUTH_CLIENT_ID,
     clientSecret: v.AUTH_CLIENT_SECRET,
     redirectUri: v.AUTH_REDIRECT_URI,
+    logoutUrl:
+      v.AUTH_LOGOUT_URL === undefined || v.AUTH_LOGOUT_URL === '' ? undefined : v.AUTH_LOGOUT_URL,
     sessionSecret: v.SESSION_SECRET,
     previousSessionSecret: v.SESSION_SECRET_PREVIOUS,
     appBaseUrl: base.origin,

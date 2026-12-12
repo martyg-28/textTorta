@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as logoutPost } from '../app/api/auth/logout/route';
+import { createFakeIdp } from './fake-idp';
 import { call, startHarness, type ApiHarness } from './harness';
 
 const USER = { sub: 'logout-user-1', email: 'logout.user@example.com', emailVerified: true };
@@ -86,5 +87,53 @@ describe('G2: sign-out revokes the session on every device', () => {
       h.app.db.system.revokeSessions = original;
     }
     expect((await me(live.cookie)).status).toBe(200);
+  });
+});
+
+describe('G2: where sign-out sends the browser', () => {
+  const post = (h: ApiHarness) =>
+    call(logoutPost, '/api/auth/logout', {
+      method: 'POST',
+      base: h.baseUrl,
+      headers: { accept: 'application/json' },
+    });
+
+  it('AUTH_LOGOUT_URL wins: client_id and logout_uri=APP_BASE_URL, even over an advertised endpoint', async () => {
+    const idp = await createFakeIdp({ endSessionEndpoint: 'https://idp.example.test/end' });
+    const h = await startHarness({
+      idp,
+      env: { AUTH_LOGOUT_URL: 'https://pool.auth.example.test/logout' },
+    });
+    try {
+      const res = await post(h);
+      expect(res.status).toBe(200);
+      const target = new URL((res.json as { redirectTo: string }).redirectTo);
+      expect(target.origin + target.pathname).toBe('https://pool.auth.example.test/logout');
+      expect(target.searchParams.get('client_id')).toBe(idp.clientId);
+      expect(target.searchParams.get('logout_uri')).toBe('http://127.0.0.1:3100');
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('without AUTH_LOGOUT_URL the advertised end_session_endpoint is used', async () => {
+    const h = await startHarness({
+      idp: await createFakeIdp({ endSessionEndpoint: 'https://idp.example.test/end' }),
+    });
+    try {
+      const target = new URL(((await post(h)).json as { redirectTo: string }).redirectTo);
+      expect(target.origin + target.pathname).toBe('https://idp.example.test/end');
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('with neither, sign-out is local only', async () => {
+    const h = await startHarness({ idp: true });
+    try {
+      expect((await post(h)).json).toEqual({ redirectTo: '/' });
+    } finally {
+      await h.close();
+    }
   });
 });
