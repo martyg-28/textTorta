@@ -217,8 +217,10 @@ CREATE POLICY owner_access ON audit_log   FOR ALL TO CURRENT_USER USING (true) W
 -- may not". tt_system gets no table access at all.
 GRANT USAGE ON SCHEMA public TO tt_app, tt_system;
 
--- agencies: read the own row. live_sending_enabled is a compliance gate and is not tenant-writable.
-GRANT SELECT ON agencies TO tt_app;
+-- agencies: read the own row, column by column, so a column added later (a credential, a provider key) is
+-- NOT readable by default and needs an explicit grant. live_sending_enabled is a compliance gate and is
+-- not tenant-writable.
+GRANT SELECT (id, name, slug, live_sending_enabled, change_seq, created_at) ON agencies TO tt_app;
 -- users: read identity of members of the current agency; never auth_subject.
 GRANT SELECT (id, email, created_at) ON users TO tt_app;
 GRANT SELECT ON memberships TO tt_app;
