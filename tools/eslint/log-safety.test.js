@@ -2,6 +2,7 @@ import { describe, it } from 'vitest';
 import { RuleTester } from 'eslint';
 import tseslint from 'typescript-eslint';
 import { safeLogCalls } from './log-safety.js';
+import { noConsole } from './no-console.js';
 import { noRawOutput } from './no-raw-output.js';
 
 RuleTester.describe = describe;
@@ -180,6 +181,16 @@ tester.run('no-raw-output', noRawOutput, {
     'process.on("SIGTERM", stop)',
     'stream.write(line)',
     'fs.writeSync(fd, line)',
+    // A variable named like a stream, or a property of something that is not the process.
+    'const stdout = makeStream(); stdout.write(line)',
+    'const p = other; p.stdout.write(line)',
+    'const p = process; p.env.X',
+    "import { env, argv } from 'node:process'",
+    "import process from 'node:process'; process.exit(1)",
+    "import { stdout } from 'node:stream'",
+    "const { stdout } = require('node:child_process')",
+    'const g = globalThis; g.setTimeout(f, 1)',
+    'window.stdout.write(x)',
   ],
   invalid: [
     bad('process.stdout.write(`${error.message}\\n`)', 'rawStream'),
@@ -190,5 +201,65 @@ tester.run('no-raw-output', noRawOutput, {
     bad('const { stderr } = process; stderr.write(m)', 'rawStream'),
     bad("fs.writeSync(2, 'x')", 'writeSync'),
     bad("writeSync(1, 'x')", 'writeSync'),
+    // F5: an alias of the process, however it is made.
+    bad("const p = process; p.stdout.write('x')", 'rawStream'),
+    bad("let p; p = process; p.stderr.write('x')", 'rawStream'),
+    bad("const p = globalThis.process; p.stdout.write('x')", 'rawStream'),
+    bad("const p = global.process; p['stdout'].write('x')", 'rawStream'),
+    bad("const q = process; const p = q; p.stdout.write('x')", 'rawStream'),
+    bad("function f() { p.stdout.write('x') } const p = process", 'rawStream'),
+    bad('const p = process; const { stderr } = p; stderr.write(m)', 'rawStream'),
+    bad("const g = globalThis; g.process.stdout.write('x')", 'rawStream'),
+    bad("window.process.stdout.write('x')", 'rawStream'),
+    // F5: the streams imported from the process module.
+    bad("import { stdout } from 'node:process'; stdout.write('x')", 'rawStream'),
+    bad("import { stderr } from 'process'; stderr.write('x')", 'rawStream'),
+    bad("import { stdout, stderr } from 'node:process'", 'rawStream', 'rawStream'),
+    bad("import { stdout as out } from 'node:process'; out.write('x')", 'rawStream'),
+    bad("import p from 'node:process'; p.stdout.write('x')", 'rawStream'),
+    bad("import * as p from 'process'; p.stderr.write('x')", 'rawStream'),
+    bad("export { stdout } from 'node:process'", 'rawStream'),
+    bad("const { stdout } = require('node:process'); stdout.write('x')", 'rawStream'),
+    bad("const p = require('process'); p.stdout.write('x')", 'rawStream'),
+  ],
+});
+
+tester.run('no-console', noConsole, {
+  valid: [
+    "logLine('info', 'ok')",
+    "logger.info('x')",
+    'const console = makeFake(); console.log(x)',
+    // Passed as an argument (a test spies on it this way): a stated limit of the rule.
+    "vi.spyOn(console, 'warn')",
+    'report(console)',
+    'typeof console',
+    'function f(console) { console.log(x) }',
+    "window.document.title = 'x'",
+    'const g = globalThis; g.setTimeout(f, 1)',
+    'obj.console.log(x)',
+    "import { Console } from 'node:util'",
+    "import { log } from './console'",
+  ],
+  invalid: [
+    bad("console.log('x')", 'console'),
+    bad("console.error('x')", 'console'),
+    bad('const c = console; c.log(x)', 'console'),
+    bad('const { log } = console', 'console'),
+    // F5: through the global object.
+    bad("globalThis.console.log('x')", 'console'),
+    bad("global.console.error('x')", 'console'),
+    bad("window.console.warn('x')", 'console'),
+    bad("self.console.info('x')", 'console'),
+    bad("top.console.log('x')", 'console'),
+    bad("globalThis['console'].log('x')", 'console'),
+    bad("const c = globalThis.console; c.log('x')", 'console'),
+    bad("const g = globalThis; g.console.log('x')", 'console'),
+    bad("function f() { g.console.log('x') } const g = window", 'console'),
+    bad('const { console: c } = globalThis; c.log(x)', 'console'),
+    bad('const { console } = window', 'console'),
+    // The console module.
+    bad("import { log } from 'node:console'", 'console'),
+    bad("import console from 'console'", 'console'),
+    bad("const c = require('node:console')", 'console'),
   ],
 });

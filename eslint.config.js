@@ -33,7 +33,7 @@ export default tseslint.config(
     rules: {
       'texttorta/safe-log-calls': 'error',
       'texttorta/no-raw-output': 'error',
-      'no-console': 'error',
+      'texttorta/no-console': 'error',
     },
   },
   {
@@ -47,6 +47,6 @@ export default tseslint.config(
   {
     // The only file that writes a line to the console.
     files: ['packages/core/src/logger/sink.ts'],
-    rules: { 'no-console': 'off', 'texttorta/no-raw-output': 'off' },
+    rules: { 'texttorta/no-console': 'off', 'texttorta/no-raw-output': 'off' },
   },
 );
