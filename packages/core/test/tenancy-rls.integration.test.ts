@@ -401,7 +401,14 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     const found = await withClient(t.appUrl, (c) => findRlsProblems(c));
     expect(found).toEqual([]);
     const exposed = await withClient(t.appUrl, (c) => listExposedRelations(c));
-    expect(exposed).toEqual(['agencies', 'audit_log', 'invites', 'memberships', 'users']);
+    expect(exposed).toEqual([
+      'agencies',
+      'audit_log',
+      'contacts',
+      'invites',
+      'memberships',
+      'users',
+    ]);
     // Nothing else in schema public is a table the runtime roles can reach.
     const all = await withClient(t.appUrl, async (c) =>
       (
@@ -414,6 +421,7 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     expect(all).toEqual([
       'agencies',
       'audit_log',
+      'contacts',
       'invites',
       'memberships',
       'schema_migrations',
@@ -425,10 +433,10 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     const r = await withClient(t.appUrl, (c) =>
       c.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
         `select relname, relrowsecurity, relforcerowsecurity from pg_class
-          where relname in ('users','agencies','memberships','invites','audit_log') and relkind = 'r'`,
+          where relname in ('users','agencies','memberships','invites','audit_log','contacts') and relkind = 'r'`,
       ),
     );
-    expect(r.rowCount).toBe(5);
+    expect(r.rowCount).toBe(6);
     for (const row of r.rows) {
       expect(row.relrowsecurity, row.relname).toBe(true);
       expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -861,6 +869,10 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
   const APP_FUNCTIONS = [
     'app_audit_append',
     'app_change_member_role',
+    'app_contact_create',
+    'app_contact_delete',
+    'app_contact_search',
+    'app_contact_update',
     'app_invite_member',
     'app_remove_member',
     'app_rename_agency',
@@ -959,7 +971,10 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
       ].sort(),
     );
     for (const f of cfg.rows) {
-      expect(f.proconfig, f.proname).toEqual(['search_path=pg_catalog, public, pg_temp']);
+      // The search function additionally pins custom plans, so its trigram plan never turns generic.
+      const expected = ['search_path=pg_catalog, public, pg_temp'];
+      if (f.proname === 'app_contact_search') expected.push('plan_cache_mode=force_custom_plan');
+      expect(f.proconfig, f.proname).toEqual(expected);
     }
   });
 

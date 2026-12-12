@@ -190,3 +190,21 @@ input.link {
   width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+.topbar .nav {
+  display: flex;
+  gap: 1rem;
+}
+
+.topbar .nav a {
+  color: var(--fg);
+}
+
+.pager {
+  margin-top: 1rem;
+  justify-content: space-between;
+}
+
+input[type='search'] {
+  min-width: 16rem;
+}

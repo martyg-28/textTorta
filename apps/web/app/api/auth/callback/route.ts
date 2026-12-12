@@ -44,7 +44,7 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
     });
   } catch (error) {
     if (isAuthError(error)) {
-      log.warn({ auth_error: error.code }, 'sign-in failed');
+      log.warn('sign-in failed', { auth_error: error.code });
       return fail(error.code === 'provider_unavailable' ? 'provider_unavailable' : 'signin_failed');
     }
     if (

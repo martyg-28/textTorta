@@ -1,4 +1,5 @@
 import { cp, stat } from 'node:fs/promises';
+import { logFailure } from '@texttorta/core/logging';
 import path from 'node:path';
 
 /**
@@ -25,6 +26,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  logFailure('copying standalone assets failed', error);
   process.exit(1);
 });

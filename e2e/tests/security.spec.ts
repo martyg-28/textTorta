@@ -222,10 +222,9 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
   }
 
   const COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz';
-  const COGNITO_RULE =
-    'AUTH_ISSUER: invalid (in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>)';
-  const HTTPS_RULE =
-    'AUTH_ISSUER: invalid (must be https (http only for localhost or 127.0.0.1 outside production))';
+  // The log carries only the fixed issue vocabulary (K2): which rule failed is covered by the config unit
+  // tests; the log line names the variable and that it is invalid, never the value or the rule text.
+  const COGNITO_RULE = 'AUTH_ISSUER: invalid';
 
   const refused = (r: Started, issues: string[]): void => {
     expect(r.code).toBe(1);
@@ -253,7 +252,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
 
   for (const [issuer, issues] of [
     ['https://accounts.example.com', [COGNITO_RULE]],
-    ['http://127.0.0.1:4101', [HTTPS_RULE, COGNITO_RULE]],
+    ['http://127.0.0.1:4101', [COGNITO_RULE]],
     ['https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x', [COGNITO_RULE]],
   ] as const) {
     test(`TT_ENV=production exits 1 with the exact message for ${issuer}`, async () => {

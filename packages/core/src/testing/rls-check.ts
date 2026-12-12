@@ -60,6 +60,15 @@ const ACTOR = '( SELECT internal_actor_access() AS internal_actor_access)';
 const tenantRule = (column: string, kind: 'member' | 'system'): string =>
   normaliseExpression(`((${column} = ${AGENCY_SETTING}) AND (${ACTOR} = '${kind}'::text))`);
 
+/**
+ * contacts: the tenant rule plus `deleted_at IS NULL` in the read predicate, so tt_app cannot see a
+ * soft-deleted contact at all. The write check (WITH CHECK) is the plain tenant rule.
+ */
+const contactsRule = (kind: 'member' | 'system'): string =>
+  normaliseExpression(
+    `((agency_id = ${AGENCY_SETTING}) AND (deleted_at IS NULL) AND (${ACTOR} = '${kind}'::text))`,
+  );
+
 const usersRule = (kind: 'member' | 'system'): string =>
   normaliseExpression(`((${ACTOR} = '${kind}'::text) AND (EXISTS ( SELECT 1
    FROM memberships m
@@ -83,6 +92,14 @@ const KNOWN_POLICIES = {
   agencyKeyed: {
     all: { using: tenantRule('agency_id', 'member'), withCheck: tenantRule('agency_id', 'member') },
     read: { using: tenantRule('agency_id', 'system'), withCheck: '' },
+  },
+  /** contacts: agency-keyed, and a soft-deleted row is never readable (see contactsRule). */
+  contacts: {
+    all: {
+      using: contactsRule('member'),
+      withCheck: tenantRule('agency_id', 'member'),
+    },
+    read: { using: contactsRule('system'), withCheck: '' },
   },
   /** The agencies table itself, keyed by id. */
   agencies: {
@@ -239,9 +256,11 @@ export async function findRlsProblems(
         ? KNOWN_POLICIES.agencies
         : rel.relname === 'users'
           ? KNOWN_POLICIES.users
-          : rel.has_agency_id
-            ? KNOWN_POLICIES.agencyKeyed
-            : undefined;
+          : rel.relname === 'contacts'
+            ? KNOWN_POLICIES.contacts
+            : rel.has_agency_id
+              ? KNOWN_POLICIES.agencyKeyed
+              : undefined;
     const applying = tablePolicies.filter((p) => p.applies_to_app);
     if (!expected) {
       add(

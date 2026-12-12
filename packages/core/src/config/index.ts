@@ -89,6 +89,8 @@ export const runtimeConfigSchema = z.object({
   DATABASE_URL_SYSTEM: runtimePostgresUrl,
   /** How long a request waits for a pooled database connection before failing with a retryable 503. */
   DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+  /** How long one contact search may run in the database before it is cancelled and answered 503 (not the 30 s of other work). */
+  SEARCH_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1).max(30_000).default(2_000),
 });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 

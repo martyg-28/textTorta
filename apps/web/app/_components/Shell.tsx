@@ -24,6 +24,10 @@ export function Shell({ viewer, children }: { viewer: Viewer; children: ReactNod
         <a className="brand" href="/">
           TextTorta
         </a>
+        <nav className="nav" aria-label="Main">
+          <a href="/team">Team</a>
+          <a href="/contacts">Contacts</a>
+        </nav>
         <div className="tools">
           {memberships.length > 1 && active !== null ? (
             <AgencySwitcher agencies={memberships} activeAgencyId={active.id} />

@@ -7,8 +7,53 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Contacts (issue #8, M2a). Migrations `0013` and `0014`: the `contacts` table with forced row-level security and
+  the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
+  The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
+  `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
+  `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migration `0015`) is the
+  `SECURITY DEFINER` function `app_contact_search` over a generated search document with a trigram GIN index: substring and
+  mid-word matching, case folding in SQL, exact matches first, a total order with a keyset cursor, `query_too_short` under
+  2 characters, `truncated` past 10,000 text matches; phone and email prefixes use btree indexes. It is `POST
+.../contacts/search`, so what was typed never appears in a URL; `GET .../contacts` refuses `q`. Tested on 200,000 rows
+  (first page of the worst case about 160 ms). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
+  TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
+  soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
+- `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+
+### Changed
+
+- Logging (K2). A run-time allowlist now applies to every log line: unknown keys are dropped, invalid values become
+  `"[dropped]"`, `dropped_fields` counts them, messages are scrubbed, cut at 7 digits or `@` and capped at 200 characters.
+  `error_message` and `error_stack` are no longer log fields and `error_class` is a fixed set, never message text; `logError`
+  adds the scrubbed message and stack only when `NODE_ENV` is not `production` and `TT_ENV` is development or test. The
+  worker and migration entrypoints write only fixed messages and the error class (`logFailure`). New lint rules:
+  `no-console`, `texttorta/no-raw-output`, and a `safe-log-calls` that also refuses aliases, destructuring, held loggers,
+  bracket access, `.call`/`.apply`/`.bind` and fields that are not an object literal or `logFields(...)`. `errorFieldsFor`,
+  `messageClass` and `redactValue` are removed.
+
+- Logging (breaking for callers). `logger.info('message', { field })`: a literal message and allowlisted `LogFields`
+  (`packages/core/src/logger/fields.ts`); `maskPhone` and `maskEmail` return branded types; `logError(logger, message,
+error)` replaces passing an `Error`. The old pino argument order, printf formatting and free-form objects no longer
+  compile. Every existing call was migrated, including the console lines of the edge proxy and the start-up check. The
+  request log line now carries `error_name` and `error_kind` (`domain`, `database`, ...) instead of the error's class name
+  in `error_kind`.
+
 ### Fixed
 
+- Fix round (F1-F8). Migration `0016`: the text search no longer ranks every match before the cap (the CI timing failure,
+  214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
+  recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
+  `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed
+  `app.user_id` or `app.agency_id` is `forbidden`, not a raw cast error; more than five words is `too_many_terms`. A search
+  past its own 2 s statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`) is HTTP 503 `search_timeout` with `Retry-After`. The
+  logger emits one `dropped_fields` per line and replaces a message that holds an `@` or 7 digits with `message_redacted`.
+  `texttorta/no-console` and `texttorta/no-raw-output` also catch `globalThis.console`, aliases of `process` and
+  `import { stdout } from 'node:process'`. New oracle test comparing the paged search with a brute-force query.
 - Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
   `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
   bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.

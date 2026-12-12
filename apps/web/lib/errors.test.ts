@@ -8,7 +8,13 @@ describe('error mapping', () => {
     invalid_input: 400,
     invalid_email: 400,
     email_not_ascii: 400,
+    invalid_phone: 400,
+    invalid_region: 400,
+    query_too_short: 400,
+    too_many_terms: 400,
+    search_timeout: 503,
     reserved_audit_action: 400,
+    contact_exists: 409,
     forbidden: 403,
     email_not_verified: 403,
     invite_email_mismatch: 403,
@@ -28,6 +34,15 @@ describe('error mapping', () => {
     invite_rate_quota: 429,
     agency_quota: 429,
   };
+
+  it('tells a person why a phone number was refused, from a fixed sentence', () => {
+    const info = describeError(new DomainError('invalid_phone', { reason: 'extension' }));
+    expect(info).toMatchObject({ status: 400, code: 'invalid_phone' });
+    expect(info.message).toBe('Phone numbers with an extension are not supported.');
+    expect(describeError(new DomainError('invalid_phone', { reason: 'made up' })).message).toMatch(
+      /valid US phone number/,
+    );
+  });
 
   it('maps every domain code to a status, a code and a fixed message', () => {
     expect(Object.keys(expected).sort()).toEqual([...DOMAIN_ERROR_CODES].sort());
