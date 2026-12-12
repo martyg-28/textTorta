@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
+  `packages/providers`, `db/migrations`, `infra` placeholder).
+- Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
+- `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
+  checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration
+  `0001_baseline.sql` (`pgcrypto`, `pg_trgm`).
+- Integration test helper that creates and drops a throwaway PostgreSQL database.
+- `apps/web`: Next.js standalone build with a home page and `GET /api/health`.
+- `apps/worker`: entrypoint that loads config, logs a start line, and exits cleanly on SIGTERM.
+- GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
+  `npm audit`, and gitleaks.
+- Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.
