@@ -40,3 +40,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   databases older than one hour are swept before the integration project runs.
 - Worker: `pg`, `pino` and `zod` declared as dependencies; explicit shutdown with a timeout; automated
   process test for SIGTERM and for missing config. Logger writes to stdout synchronously.
+- CI: the test job creates a non-superuser `tt_owner` (CREATEDB, CREATEROLE) and runs `db:create` and
+  `db:migrate`; timeouts on every job; `cancel-in-progress` only for pull requests; gitleaks job
+  permissions.
