@@ -1,0 +1,68 @@
+import { z } from 'zod';
+
+export const TT_ENVS = ['development', 'test', 'production'] as const;
+export type TtEnv = (typeof TT_ENVS)[number];
+
+/** Variables every runtime process (web, worker) needs. No defaults for secrets. */
+export const runtimeConfigSchema = z.object({
+  TT_ENV: z.enum(TT_ENVS),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  DATABASE_URL: z
+    .string()
+    .min(1)
+    .refine((v) => /^postgres(ql)?:\/\//.test(v), {
+      message: 'must be a postgres:// or postgresql:// URL',
+    }),
+});
+export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
+
+/** Variables for the migration CLI and the integration test helper. */
+export const ownerConfigSchema = z.object({
+  DATABASE_URL_OWNER: z
+    .string()
+    .min(1)
+    .refine((v) => /^postgres(ql)?:\/\//.test(v), {
+      message: 'must be a postgres:// or postgresql:// URL',
+    }),
+});
+export type OwnerConfig = z.infer<typeof ownerConfigSchema>;
+
+export class ConfigError extends Error {
+  readonly issues: readonly string[];
+
+  constructor(issues: readonly string[]) {
+    super(`Invalid environment configuration:\n${issues.map((i) => `  - ${i}`).join('\n')}`);
+    this.name = 'ConfigError';
+    this.issues = issues;
+  }
+}
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * Validate `env` against `schema`. Throws ConfigError listing every missing or invalid variable
+ * by name. Offending values are never echoed, because they may be secrets.
+ */
+export function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.output<S> {
+  // Empty strings count as unset so that `FOO=` in a .env file is reported as missing.
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && value !== '') cleaned[key] = value;
+  }
+  const result = schema.safeParse(cleaned);
+  if (result.success) return result.data;
+  const issues = result.error.issues.map((issue) => {
+    const name = issue.path.length > 0 ? issue.path.join('.') : '(environment)';
+    const missing = issue.path.length === 1 && !(String(issue.path[0]) in cleaned);
+    return missing ? `${name}: missing` : `${name}: invalid (${issue.message})`;
+  });
+  throw new ConfigError(issues);
+}
+
+export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
+  return parseEnv(runtimeConfigSchema, env);
+}
+
+export function loadOwnerConfig(env: Env = process.env): OwnerConfig {
+  return parseEnv(ownerConfigSchema, env);
+}
