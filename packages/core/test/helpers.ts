@@ -69,17 +69,22 @@ export async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T
   }
 }
 
-/** Run `fn` in a transaction on a fresh connection with the given tenant context (or none). */
+/**
+ * Run `fn` in a transaction on a fresh connection with the given tenant context (or none) and, when
+ * `userId` is given, the acting user the way withTenant sets it.
+ */
 export async function inTx<T>(
   url: string,
   agencyId: string | null,
   fn: (c: pg.Client) => Promise<T>,
+  userId: string | null = null,
 ): Promise<T> {
   return withClient(url, async (c) => {
     await c.query('begin');
     try {
       if (agencyId !== null)
         await c.query("select set_config('app.agency_id', $1, true)", [agencyId]);
+      if (userId !== null) await c.query("select set_config('app.user_id', $1, true)", [userId]);
       return await fn(c);
     } finally {
       await c.query('rollback').catch(() => undefined);
@@ -108,3 +113,31 @@ export async function tryQuery(
 }
 
 export const asActor = (userId: string, agencyId: string): Actor => ({ userId, agencyId });
+
+/** The SQLSTATE and message of the database error `p` rejects with; fails if it resolves or throws otherwise. */
+export async function pgError(p: Promise<unknown>): Promise<{ code: string; message: string }> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof pg.DatabaseError) return { code: e.code ?? '', message: e.message };
+    throw e;
+  }
+  throw new Error('expected a database error, but the statement succeeded');
+}
+
+export interface Team {
+  agencyId: string;
+  owner: { userId: string; email: string };
+  admin: { userId: string; email: string };
+  agent: { userId: string; email: string };
+}
+
+/** An agency with one member per role (owner, admin, agent), created through the real paths. */
+export async function makeTeam(db: Database, ownerUrl: string, label = 'team'): Promise<Team> {
+  const { agencyId, owner } = await makeAgency(db, label);
+  const admin = await makeUser(db, 'admin');
+  const agent = await makeUser(db, 'agent');
+  await addMember(ownerUrl, agencyId, admin.userId, 'admin');
+  await addMember(ownerUrl, agencyId, agent.userId, 'agent');
+  return { agencyId, owner, admin, agent };
+}

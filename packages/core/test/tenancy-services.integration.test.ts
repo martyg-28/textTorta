@@ -17,7 +17,16 @@ import {
   type Role,
 } from '../src';
 import { cleanupTestResources, type TenancyTestDatabase } from '../src/testing';
-import { addMember, makeAgency, makeUser, newTenancyDb, unique, withClient } from './helpers';
+import {
+  addMember,
+  makeAgency,
+  makeTeam,
+  makeUser,
+  newTenancyDb,
+  unique,
+  withClient,
+  type Team,
+} from './helpers';
 
 const dbs: TenancyTestDatabase[] = [];
 let t: TenancyTestDatabase;
@@ -43,20 +52,7 @@ const code = async (p: Promise<unknown>): Promise<DomainErrorCode | 'ok' | 'othe
 
 const actor = (userId: string, agencyId: string): Actor => ({ userId, agencyId });
 
-/** An agency with one member per role (owner, admin, agent), created through the real paths. */
-async function team(): Promise<{
-  agencyId: string;
-  owner: { userId: string; email: string };
-  admin: { userId: string; email: string };
-  agent: { userId: string; email: string };
-}> {
-  const { agencyId, owner } = await makeAgency(db, 'team');
-  const admin = await makeUser(db, 'admin');
-  const agent = await makeUser(db, 'agent');
-  await addMember(t.ownerUrl, agencyId, admin.userId, 'admin');
-  await addMember(t.ownerUrl, agencyId, agent.userId, 'agent');
-  return { agencyId, owner, admin, agent };
-}
+const team = (): Promise<Team> => makeTeam(db, t.ownerUrl);
 
 const roleOf = async (agencyId: string, userId: string): Promise<string | undefined> =>
   (
