@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import pg from 'pg';
 import { loadAdminConfig } from '../config';
+import { migrate } from '../migrate';
+import { provisionLogins } from '../migrate/provision-logins';
 
 export interface TestDatabase {
   name: string;
@@ -94,3 +96,50 @@ export async function sweepStaleTestDatabases(
   }
   return dropped;
 }
+
+/** Local-test-only login credentials. Not secrets: they exist only on throwaway local clusters. */
+export const TEST_APP_LOGIN = { name: 'tt_app_test_login', password: 'tt_app_test_login' };
+export const TEST_SYSTEM_LOGIN = { name: 'tt_system_test_login', password: 'tt_system_test_login' };
+
+export interface TenancyTestDatabase extends TestDatabase {
+  /** Owner connection (the migration role). Setup only; assertions use appUrl/systemUrl. */
+  ownerUrl: string;
+  /** Connection as the tt_app login. */
+  appUrl: string;
+  /** Connection as the tt_system login. */
+  systemUrl: string;
+}
+
+function withCredentials(url: string, login: { name: string; password: string }): string {
+  const parsed = new URL(url);
+  parsed.username = login.name;
+  parsed.password = login.password;
+  return parsed.toString();
+}
+
+/**
+ * A throwaway database that is fully migrated, with the tt_app and tt_system test logins provisioned.
+ * Needs DATABASE_URL_ADMIN (fails loudly without it).
+ */
+export async function createTenancyTestDatabase(env = process.env): Promise<TenancyTestDatabase> {
+  const { DATABASE_URL_ADMIN } = loadAdminConfig(env);
+  const db = await createTestDatabase(env);
+  try {
+    await migrate({ databaseUrl: db.url });
+    await provisionLogins(DATABASE_URL_ADMIN, [
+      { ...TEST_APP_LOGIN, group: 'tt_app' },
+      { ...TEST_SYSTEM_LOGIN, group: 'tt_system' },
+    ]);
+  } catch (error) {
+    await db.drop().catch(() => undefined);
+    throw error;
+  }
+  return {
+    ...db,
+    ownerUrl: db.url,
+    appUrl: withCredentials(db.url, TEST_APP_LOGIN),
+    systemUrl: withCredentials(db.url, TEST_SYSTEM_LOGIN),
+  };
+}
+
+export * from './rls-check';

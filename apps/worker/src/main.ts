@@ -41,13 +41,14 @@ function createShutdown(logger: Logger, closers: Closer[], timeoutMs: number) {
 function main(): void {
   const config = loadRuntimeConfig();
   const logger = createLogger({ level: config.LOG_LEVEL });
-  logger.info({ tt_env: config.TT_ENV }, 'worker started');
 
   // Keeps the process alive until a signal arrives. Queue consumers arrive in later milestones.
   const keepAlive = setInterval(() => undefined, 60_000);
   const shutdown = createShutdown(logger, [() => clearInterval(keepAlive)], SHUTDOWN_TIMEOUT_MS);
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
   process.once('SIGINT', () => void shutdown('SIGINT'));
+  // Logged last: a supervisor (or a test) that signals on seeing this line must find the handlers installed.
+  logger.info({ tt_env: config.TT_ENV }, 'worker started');
 }
 
 try {

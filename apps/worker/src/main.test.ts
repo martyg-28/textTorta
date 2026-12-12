@@ -47,7 +47,11 @@ function runWorker(
 describe('worker process', () => {
   it('logs a start line and exits 0 on SIGTERM', async () => {
     const result = await runWorker(
-      { TT_ENV: 'test', DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/db' },
+      {
+        TT_ENV: 'test',
+        DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/db',
+        DATABASE_URL_SYSTEM: 'postgres://s:p@127.0.0.1:5432/db',
+      },
       'SIGTERM',
     );
     expect(result.code).toBe(0);

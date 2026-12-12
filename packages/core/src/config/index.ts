@@ -20,11 +20,73 @@ const postgresUrl = z
     { message: 'must be a postgres:// URL with a host and a database name' },
   );
 
-/** Variables every runtime process (web, worker) needs. No defaults for secrets. */
+/** The (decoded) user name in a postgres:// URL, or '' when there is none. */
+export function databaseUserOf(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).username);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The only query parameters a runtime connection string may carry. node-postgres forwards unknown
+ * parameters to the server as startup settings, so a deny-list cannot be right: `?options=-c
+ * app.agency_id=<uuid>` would give every raw query a default tenant, `?user=` would change who connects,
+ * `?host=` where it goes. Everything not listed here is refused.
+ */
+export const ALLOWED_RUNTIME_URL_PARAMS = [
+  'sslmode',
+  'sslrootcert',
+  'application_name',
+  'connect_timeout',
+] as const;
+
+/**
+ * Reasons a runtime connection string is unacceptable, without echoing any part of it: an empty user
+ * name (the client library would then fall back to the operating-system user or PGUSER) or a query
+ * parameter outside ALLOWED_RUNTIME_URL_PARAMS. Empty when it is fine. Which database user the URL
+ * finally logs in as, and whether any session state was preset, is judged by the database itself when
+ * the pool is created.
+ */
+export function runtimeUrlProblems(url: string): string[] {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return ['is not a URL'];
+  }
+  const problems: string[] = [];
+  if (databaseUserOf(url) === '') problems.push('must name a database user');
+  const unknown = new Set<string>();
+  for (const key of parsed.searchParams.keys()) {
+    const lower = key.toLowerCase();
+    if (!(ALLOWED_RUNTIME_URL_PARAMS as readonly string[]).includes(lower)) unknown.add(lower);
+  }
+  if (unknown.size > 0) {
+    problems.push(
+      `must not use the query parameter(s) ${[...unknown].sort().join(', ')} (allowed: ${ALLOWED_RUNTIME_URL_PARAMS.join(', ')})`,
+    );
+  }
+  return problems;
+}
+
+const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
+  for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
+});
+
+/**
+ * Variables every runtime process (web, worker) needs. No defaults for secrets.
+ * DATABASE_URL is the `tt_app` login (tenant-scoped work); DATABASE_URL_SYSTEM is the `tt_system`
+ * login (enumerated cross-tenant functions only). Whether those logins really are unprivileged members
+ * of exactly their group role is not decided by their names but by the database, when each pool is
+ * created (see createDatabase), in every environment.
+ */
 export const runtimeConfigSchema = z.object({
   TT_ENV: z.enum(TT_ENVS),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  DATABASE_URL: postgresUrl,
+  DATABASE_URL: runtimePostgresUrl,
+  DATABASE_URL_SYSTEM: runtimePostgresUrl,
 });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
@@ -42,6 +104,17 @@ export const adminConfigSchema = z.object({
   DATABASE_URL_ADMIN: postgresUrl,
 });
 export type AdminConfig = z.infer<typeof adminConfigSchema>;
+
+/**
+ * Variables for `npm run db:provision-logins`: an admin or owner connection (needs CREATEROLE) plus the
+ * two runtime URLs, whose user names and passwords define the login roles to create or update.
+ */
+export const provisionConfigSchema = z.object({
+  DATABASE_URL_ADMIN: postgresUrl,
+  DATABASE_URL: postgresUrl,
+  DATABASE_URL_SYSTEM: postgresUrl,
+});
+export type ProvisionConfig = z.infer<typeof provisionConfigSchema>;
 
 export class ConfigError extends Error {
   readonly issues: readonly string[];
@@ -85,4 +158,8 @@ export function loadOwnerConfig(env: Env = process.env): OwnerConfig {
 
 export function loadAdminConfig(env: Env = process.env): AdminConfig {
   return parseEnv(adminConfigSchema, env);
+}
+
+export function loadProvisionConfig(env: Env = process.env): ProvisionConfig {
+  return parseEnv(provisionConfigSchema, env);
 }

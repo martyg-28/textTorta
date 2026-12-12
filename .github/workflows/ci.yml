@@ -74,7 +74,10 @@ jobs:
       TT_ENV: test
       DATABASE_URL_ADMIN: postgres://tt_owner:tt_owner@127.0.0.1:5432/postgres
       DATABASE_URL_OWNER: postgres://tt_owner:tt_owner@127.0.0.1:5432/texttorta
-      DATABASE_URL: postgres://tt_owner:tt_owner@127.0.0.1:5432/texttorta
+      # Runtime logins: members of the tt_app / tt_system group roles, created below by
+      # `npm run db:provision-logins` from these URLs. Throwaway CI credentials, not secrets.
+      DATABASE_URL: postgres://tt_app_login:tt_app_login@127.0.0.1:5432/texttorta
+      DATABASE_URL_SYSTEM: postgres://tt_system_login:tt_system_login@127.0.0.1:5432/texttorta
     steps:
       - uses: actions/checkout@v4
       - name: Create non-superuser tt_owner role
@@ -89,11 +92,22 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Create and migrate the application database
+      - name: Create, migrate and provision the application database
+        # Everything from here on connects as tt_owner (CREATEDB, CREATEROLE, non-superuser); the
+        # postgres superuser is used only in the step above. Migrating twice proves the re-run is a no-op.
         run: |
           npm run db:create
           npm run db:migrate
           npm run db:migrate
+          npm run db:provision-logins
+      - name: Check the runtime logins are not privileged
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+            "SELECT 1 FROM pg_roles WHERE rolname = current_user AND NOT rolsuper AND NOT rolbypassrls" | grep -qx 1
+          psql "$DATABASE_URL_SYSTEM" -v ON_ERROR_STOP=1 -Atc \
+            "SELECT 1 FROM pg_roles WHERE rolname = current_user AND NOT rolsuper AND NOT rolbypassrls" | grep -qx 1
+      # The integration tests create throwaway databases through DATABASE_URL_ADMIN (tt_owner) and
+      # connect to them through real tt_app / tt_system logins. They fail, never skip, without a database.
       - run: npm test
 
   build:

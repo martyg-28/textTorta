@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadAdminConfig, loadOwnerConfig, loadRuntimeConfig } from './index';
+import {
+  ConfigError,
+  databaseUserOf,
+  loadAdminConfig,
+  loadOwnerConfig,
+  loadProvisionConfig,
+  loadRuntimeConfig,
+  runtimeUrlProblems,
+} from './index';
 
 const valid = {
   TT_ENV: 'test',
-  DATABASE_URL: 'postgres://u:p@localhost:5432/db',
+  DATABASE_URL: 'postgres://tt_app_login:p@localhost:5432/db',
+  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@localhost:5432/db',
 };
 
 describe('config', () => {
@@ -93,5 +102,112 @@ describe('admin config', () => {
     expect(loadAdminConfig({ DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres' })).toEqual({
       DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres',
     });
+  });
+
+  it('requires DATABASE_URL_SYSTEM', () => {
+    expect(() => loadRuntimeConfig({ TT_ENV: 'test', DATABASE_URL: valid.DATABASE_URL })).toThrow(
+      /DATABASE_URL_SYSTEM: missing/,
+    );
+  });
+
+  describe('runtime URL guard (any TT_ENV)', () => {
+    const ok = 'postgres://tt_app_login:p@localhost:5432/db';
+
+    it.each(['development', 'test', 'production'])('accepts a plain URL in %s', (TT_ENV) => {
+      expect(loadRuntimeConfig({ ...valid, TT_ENV }).DATABASE_URL).toBe(valid.DATABASE_URL);
+    });
+
+    it('no longer judges by user name: the database-side posture check does that', () => {
+      for (const user of ['tt_owner', 'postgres', 'anything']) {
+        const url = `postgres://${user}:p@localhost:5432/db`;
+        expect(
+          loadRuntimeConfig({ ...valid, TT_ENV: 'production', DATABASE_URL: url }).DATABASE_URL,
+        ).toBe(url);
+      }
+    });
+
+    it.each([
+      ['?user=postgres', `${ok}?user=postgres`],
+      ['?USER=postgres', `${ok}?USER=postgres`],
+      ['?password=x', `${ok}?password=x`],
+      ['?host=elsewhere', `${ok}?host=elsewhere`],
+      ['?hostaddr=10.0.0.1', `${ok}?hostaddr=10.0.0.1`],
+      ['?port=5433', `${ok}?port=5433`],
+      ['?dbname=other', `${ok}?dbname=other`],
+      ['?sslmode=require&user=x', `${ok}?sslmode=require&user=x`],
+      // F6: pg forwards every other parameter to the server as a startup setting.
+      [
+        '?options=-c app.agency_id=<uuid>',
+        `${ok}?options=-c%20app.agency_id%3D00000000-0000-4000-8000-000000000001`,
+      ],
+      ['?OPTIONS= (any case)', `${ok}?OPTIONS=-c%20search_path%3Dpublic`],
+      ['a percent-encoded key (%6Fptions)', `${ok}?%6Fptions=-c%20app.user_id%3Dx`],
+      ['?statement_timeout=0', `${ok}?statement_timeout=0`],
+      ['?client_encoding=SQL_ASCII', `${ok}?client_encoding=SQL_ASCII`],
+      ['?replication=database', `${ok}?replication=database`],
+      ['?fallback_application_name=x', `${ok}?fallback_application_name=x`],
+      ['?ssl=true (not on the allowlist)', `${ok}?ssl=true`],
+    ])('rejects a query parameter that is not allowlisted: %s', (_label, url) => {
+      for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+        for (const TT_ENV of ['development', 'production']) {
+          expect(() => loadRuntimeConfig({ ...valid, TT_ENV, [key]: url })).toThrow(
+            new RegExp(`${key}: invalid \\(must not use the query parameter`),
+          );
+        }
+      }
+    });
+
+    it.each([
+      ['no user at all', 'postgres://localhost:5432/db'],
+      ['a password but no user', 'postgres://:secret@localhost:5432/db'],
+      [
+        'an empty percent-encoded user',
+        'postgres://%20%20@localhost:5432/db'.replace('%20%20', ''),
+      ],
+    ])('rejects an empty user name: %s', (_label, url) => {
+      for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+        expect(() => loadRuntimeConfig({ ...valid, [key]: url })).toThrow(
+          new RegExp(`${key}: invalid \\(must name a database user`),
+        );
+      }
+    });
+
+    it('does not echo the URL, the password or the overridden value', () => {
+      let message = '';
+      try {
+        loadRuntimeConfig({
+          ...valid,
+          DATABASE_URL: `${ok.replace(':p@', ':hunter2@')}?user=sneaky`,
+        });
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toMatch(/must not use the query parameter\(s\) user/);
+      expect(message).not.toContain('hunter2');
+      expect(message).not.toContain('sneaky');
+    });
+
+    it('lists every offending parameter once', () => {
+      expect(runtimeUrlProblems(`${ok}?user=a&host=b&user=c`)).toEqual([
+        'must not use the query parameter(s) host, user (allowed: sslmode, sslrootcert, application_name, connect_timeout)',
+      ]);
+      expect(runtimeUrlProblems(ok)).toEqual([]);
+    });
+
+    it('accepts exactly the allowlisted parameters', () => {
+      const url = `${ok}?sslmode=require&sslrootcert=%2Fetc%2Fca.pem&application_name=tt-web&connect_timeout=5`;
+      expect(runtimeUrlProblems(url)).toEqual([]);
+      expect(loadRuntimeConfig({ ...valid, DATABASE_URL: url }).DATABASE_URL).toBe(url);
+    });
+  });
+
+  it('decodes the user of a database URL', () => {
+    expect(databaseUserOf('postgres://a%2Fb:p@h/db')).toBe('a/b');
+    expect(databaseUserOf('not a url')).toBe('');
+  });
+
+  it('requires all three URLs to provision logins', () => {
+    expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_ADMIN: missing/);
+    expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_SYSTEM: missing/);
   });
 });
