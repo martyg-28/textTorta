@@ -12,6 +12,7 @@ export const ACTIONS = [
   'number.provision',
   'contact.import',
   'contact.read',
+  'contact.write',
   'conversation.reply',
   'conversation.assign',
   'conversation.assign_self',
@@ -25,7 +26,7 @@ export type Action = (typeof ACTIONS)[number];
  *
  * - owner: everything.
  * - admin: everything except transferring ownership and removing owners.
- * - agent: read contacts, reply, and assign a conversation to themselves only.
+ * - agent: read and search contacts (not create, edit or delete them), reply, and assign a conversation to themselves only.
  */
 export const PERMISSION_MATRIX: Readonly<Record<Action, readonly Role[]>> = {
   'member.invite': ['owner', 'admin'],
@@ -38,6 +39,7 @@ export const PERMISSION_MATRIX: Readonly<Record<Action, readonly Role[]>> = {
   'number.provision': ['owner', 'admin'],
   'contact.import': ['owner', 'admin'],
   'contact.read': ['owner', 'admin', 'agent'],
+  'contact.write': ['owner', 'admin'],
   'conversation.reply': ['owner', 'admin', 'agent'],
   'conversation.assign': ['owner', 'admin'],
   'conversation.assign_self': ['owner', 'admin', 'agent'],
