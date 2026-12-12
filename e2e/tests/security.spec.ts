@@ -159,13 +159,26 @@ test.describe('sessions, cookies and redirects', () => {
   });
 });
 
-test.describe('B2: production refuses to start without a Cognito issuer', () => {
+test.describe('B2 and G4: production refuses to start without a Cognito issuer', () => {
   const server = path.resolve(
     import.meta.dirname,
     '../../apps/web/.next/standalone/apps/web/server.js',
   );
 
-  function start(env: Record<string, string>): Promise<{ code: number | null; output: string }> {
+  interface Started {
+    /** The exit code, or null when the process was ended by a signal. */
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    /** The JSON log lines the process wrote. */
+    lines: Record<string, unknown>[];
+  }
+
+  /**
+   * Start the production server. A process that refuses exits by itself; one that accepts its configuration
+   * logs "configuration valid", at which point it is stopped with SIGTERM by its pid. There is no timer that
+   * decides the outcome: a hang fails the test through the outer deadline (SIGKILL, reported as such).
+   */
+  function start(env: Record<string, string>): Promise<Started> {
     return new Promise((resolve) => {
       const child = spawn(process.execPath, [server], {
         cwd: path.dirname(server),
@@ -184,36 +197,118 @@ test.describe('B2: production refuses to start without a Cognito issuer', () => 
           ...env,
         },
       });
-      let output = '';
-      child.stdout.on('data', (d: Buffer) => (output += d.toString()));
-      child.stderr.on('data', (d: Buffer) => (output += d.toString()));
-      child.on('exit', (code) => resolve({ code, output }));
-      // A server that is going to run will not exit: stop it by its pid.
-      setTimeout(() => {
-        if (child.exitCode === null) child.kill('SIGTERM');
-      }, 12_000);
+      const lines: Record<string, unknown>[] = [];
+      let pending = '';
+      const onData = (d: Buffer): void => {
+        pending += d.toString();
+        const parts = pending.split('\n');
+        pending = parts.pop() ?? '';
+        for (const part of parts) {
+          if (!part.startsWith('{')) continue;
+          const parsed = JSON.parse(part) as Record<string, unknown>;
+          lines.push(parsed);
+          if (parsed.msg === 'configuration valid') child.kill('SIGTERM');
+        }
+      };
+      child.stdout.on('data', onData);
+      child.stderr.on('data', onData);
+      const deadline = setTimeout(() => child.kill('SIGKILL'), 30_000);
+      child.on('exit', (code, signal) => {
+        clearTimeout(deadline);
+        resolve({ code, signal, lines });
+      });
     });
   }
 
-  for (const issuer of [
-    'https://accounts.example.com',
-    'http://127.0.0.1:4101',
-    'https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x',
-  ]) {
-    test(`exits non-zero for ${issuer}`, async () => {
-      const { code, output } = await start({ AUTH_ISSUER: issuer });
-      expect(code).toBe(1);
-      expect(output).toContain('refusing to start');
-      expect(output).toContain('AUTH_ISSUER');
+  const COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz';
+  const COGNITO_RULE =
+    'AUTH_ISSUER: invalid (in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>)';
+  const HTTPS_RULE =
+    'AUTH_ISSUER: invalid (must be https (http only for localhost or 127.0.0.1 outside production))';
+
+  const refused = (r: Started, issues: string[]): void => {
+    expect(r.code).toBe(1);
+    expect(r.signal).toBeNull();
+    const fatal = r.lines.filter((l) => l.level === 'fatal');
+    expect(fatal).toEqual([
+      { level: 'fatal', msg: 'refusing to start: invalid configuration', issues },
+    ]);
+    expect(r.lines.some((l) => l.msg === 'configuration valid')).toBe(false);
+  };
+
+  const ran = (r: Started): Record<string, unknown> => {
+    // Stopped by our SIGTERM after it said the configuration was valid: it was running, not refusing. The
+    // server handles SIGTERM itself and exits 128 + 15; a refusal is exit code 1.
+    expect(r.code).toBe(143);
+    expect(r.signal).toBeNull();
+    expect(r.lines.some((l) => l.level === 'fatal')).toBe(false);
+    const valid = r.lines.find((l) => l.msg === 'configuration valid');
+    expect(valid).toBeDefined();
+    return valid ?? {};
+  };
+
+  const warned = (r: Started): boolean =>
+    r.lines.some((l) => l.level === 'warn' && String(l.msg).includes('TEST IDENTITY PROVIDER'));
+
+  for (const [issuer, issues] of [
+    ['https://accounts.example.com', [COGNITO_RULE]],
+    ['http://127.0.0.1:4101', [HTTPS_RULE, COGNITO_RULE]],
+    ['https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x', [COGNITO_RULE]],
+  ] as const) {
+    test(`TT_ENV=production exits 1 with the exact message for ${issuer}`, async () => {
+      refused(await start({ AUTH_ISSUER: issuer }), [...issues]);
     });
   }
 
-  test('starts (and keeps running) for a Cognito issuer', async () => {
-    const { code, output } = await start({
-      AUTH_ISSUER: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz',
+  test('starts (and keeps running until stopped) for a Cognito issuer, with no warning', async () => {
+    const r = await start({ AUTH_ISSUER: COGNITO });
+    expect(ran(r)).toMatchObject({ tt_env: 'production', test_issuer_allowed: false });
+    expect(warned(r)).toBe(false);
+  });
+
+  test('G4: NODE_ENV=production with TT_ENV=test and no flag refuses a non-Cognito issuer', async () => {
+    refused(await start({ TT_ENV: 'test', AUTH_ISSUER: 'https://accounts.example.com' }), [
+      COGNITO_RULE,
+    ]);
+  });
+
+  test('G4: NODE_ENV=production with TT_ENV=development refuses it too', async () => {
+    refused(await start({ TT_ENV: 'development', AUTH_ISSUER: 'https://accounts.example.com' }), [
+      COGNITO_RULE,
+    ]);
+  });
+
+  test('G4: TT_ENV=test with TT_ALLOW_TEST_ISSUER=1 runs, and warns loudly', async () => {
+    const r = await start({
+      TT_ENV: 'test',
+      TT_ALLOW_TEST_ISSUER: '1',
+      AUTH_ISSUER: 'http://127.0.0.1:4101',
     });
-    // Killed by us after 12 s: it was still running.
-    expect(code).not.toBe(1);
-    expect(output).toContain('configuration valid');
+    expect(ran(r)).toMatchObject({ tt_env: 'test', test_issuer_allowed: true });
+    expect(warned(r)).toBe(true);
+  });
+
+  test('G4: TT_ENV=production never allows it, flag or not', async () => {
+    refused(
+      await start({
+        TT_ENV: 'production',
+        TT_ALLOW_TEST_ISSUER: '1',
+        AUTH_ISSUER: 'https://accounts.example.com',
+      }),
+      [COGNITO_RULE],
+    );
+  });
+
+  test('G4: only the exact value 1 counts as the flag', async () => {
+    for (const value of ['true', 'yes', '0', '11', ' 1']) {
+      refused(
+        await start({
+          TT_ENV: 'test',
+          TT_ALLOW_TEST_ISSUER: value,
+          AUTH_ISSUER: 'https://accounts.example.com',
+        }),
+        [COGNITO_RULE],
+      );
+    }
   });
 });
