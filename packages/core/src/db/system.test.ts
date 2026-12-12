@@ -9,8 +9,8 @@ interface Recorded {
 }
 
 /** A pool whose client records every statement and answers like a successful system call. */
-function recordingPool(): { pool: pg.Pool; log: Recorded[]; released: unknown[] } {
-  const log: Recorded[] = [];
+function recordingPool(): { pool: pg.Pool; queries: Recorded[]; released: unknown[] } {
+  const queries: Recorded[] = [];
   const released: unknown[] = [];
   const client = {
     on: () => client,
@@ -19,7 +19,7 @@ function recordingPool(): { pool: pg.Pool; log: Recorded[]; released: unknown[] 
       released.push(arg);
     },
     query: (text: string, values?: unknown[]) => {
-      log.push({ text, values });
+      queries.push({ text, values });
       if (text === 'COMMIT') return Promise.resolve({ command: 'COMMIT', rows: [] });
       if (text.startsWith('select o_user_id')) {
         return Promise.resolve({
@@ -38,7 +38,7 @@ function recordingPool(): { pool: pg.Pool; log: Recorded[]; released: unknown[] 
     },
   };
   const pool = { connect: () => Promise.resolve(client) } as unknown as pg.Pool;
-  return { pool, log, released };
+  return { pool, queries, released };
 }
 
 const TIMEOUTS = {
@@ -49,15 +49,15 @@ const TIMEOUTS = {
 
 describe('G5: system calls run in a transaction with local timeouts', () => {
   it('BEGIN, set the three timeouts transaction-locally, run the function, COMMIT', async () => {
-    const { pool, log, released } = recordingPool();
+    const { pool, queries, released } = recordingPool();
     await createSystemApi(pool, TIMEOUTS).getUser('u');
-    expect(log.map((l) => l.text.replace(/\s+/g, ' ').slice(0, 24))).toEqual([
+    expect(queries.map((l) => l.text.replace(/\s+/g, ' ').slice(0, 24))).toEqual([
       'BEGIN',
       "select set_config('lock_",
       'select o_user_id, o_emai',
       'COMMIT',
     ]);
-    const settings = log[1] as Recorded;
+    const settings = queries[1] as Recorded;
     expect(settings.text).toContain("set_config('lock_timeout', $1, true)");
     expect(settings.text).toContain("set_config('statement_timeout', $3, true)");
     expect(settings.text).toContain("set_config('idle_in_transaction_session_timeout', $2, true)");
@@ -66,7 +66,7 @@ describe('G5: system calls run in a transaction with local timeouts', () => {
   });
 
   it('rolls back and releases the connection when the function fails', async () => {
-    const { pool, log, released } = recordingPool();
+    const { pool, queries, released } = recordingPool();
     const failing = {
       connect: async () => {
         const client = (await pool.connect()) as unknown as {
@@ -79,7 +79,7 @@ describe('G5: system calls run in a transaction with local timeouts', () => {
       },
     } as unknown as pg.Pool;
     await expect(createSystemApi(failing, TIMEOUTS).getUser('u')).rejects.toThrow('boom');
-    expect(log.at(-1)?.text).toBe('ROLLBACK');
+    expect(queries.at(-1)?.text).toBe('ROLLBACK');
     expect(released).toEqual([undefined]);
   });
 

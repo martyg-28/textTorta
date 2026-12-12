@@ -1,22 +1,14 @@
-import { ConfigError } from '../config';
+import { logFailure, logLine } from '../logger';
 import { createDatabaseFromEnv } from './create-db';
 
+// Fixed strings only: the database name is configuration and is not logged.
 createDatabaseFromEnv().then(
   (result) => {
-    process.stdout.write(
-      result.created
-        ? `created database ${result.name}\n`
-        : `database ${result.name} already exists\n`,
-    );
+    if (result.created) logLine('info', 'database created');
+    else logLine('info', 'database already exists');
   },
   (error: unknown) => {
-    const message =
-      error instanceof ConfigError
-        ? error.message
-        : error instanceof Error
-          ? (error.stack ?? error.message)
-          : String(error);
-    process.stderr.write(`${message}\n`);
+    logFailure('database creation failed', error);
     process.exit(1);
   },
 );

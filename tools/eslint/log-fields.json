@@ -32,6 +32,5 @@
   "error_kind",
   "error_name",
   "error_class",
-  "error_message",
-  "error_stack"
+  "dropped_fields"
 ]

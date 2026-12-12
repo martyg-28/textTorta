@@ -27,6 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Logging (K2). A run-time allowlist now applies to every log line: unknown keys are dropped, invalid values become
+  `"[dropped]"`, `dropped_fields` counts them, messages are scrubbed, cut at 7 digits or `@` and capped at 200 characters.
+  `error_message` and `error_stack` are no longer log fields and `error_class` is a fixed set, never message text; `logError`
+  adds the scrubbed message and stack only when `NODE_ENV` is not `production` and `TT_ENV` is development or test. The
+  worker and migration entrypoints write only fixed messages and the error class (`logFailure`). New lint rules:
+  `no-console`, `texttorta/no-raw-output`, and a `safe-log-calls` that also refuses aliases, destructuring, held loggers,
+  bracket access, `.call`/`.apply`/`.bind` and fields that are not an object literal or `logFields(...)`. `errorFieldsFor`,
+  `messageClass` and `redactValue` are removed.
+
 - Logging (breaking for callers). `logger.info('message', { field })`: a literal message and allowlisted `LogFields`
   (`packages/core/src/logger/fields.ts`); `maskPhone` and `maskEmail` return branded types; `logError(logger, message,
 error)` replaces passing an `Error`. The old pino argument order, printf formatting and free-form objects no longer

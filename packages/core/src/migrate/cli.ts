@@ -1,6 +1,6 @@
-import { ConfigError, loadOwnerConfig } from '../config';
-import { createLogger } from '../logger';
-import { MigrationError, migrate } from './index';
+import { loadOwnerConfig } from '../config';
+import { createLogger, logFailure } from '../logger';
+import { migrate } from './index';
 
 async function main(): Promise<void> {
   const logger = createLogger({ level: 'info' });
@@ -14,12 +14,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  if (error instanceof ConfigError || error instanceof MigrationError) {
-    process.stderr.write(`${error.message}\n`);
-  } else {
-    process.stderr.write(
-      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-    );
-  }
+  logFailure('migration failed', error);
   process.exit(1);
 });

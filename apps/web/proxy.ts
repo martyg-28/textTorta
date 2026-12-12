@@ -33,7 +33,7 @@ function refusePath(
     ts: new Date().toISOString(),
     request_id: requestId,
     method: request.method,
-    route: '(malformed path)',
+    route: '/malformed',
     status: 400,
     error_code: problem,
   });

@@ -1,5 +1,5 @@
 import { ConfigError, isCognitoIssuer } from '@texttorta/core';
-import { logLine } from '@texttorta/core/logging';
+import { configIssueCodes, logLine } from '@texttorta/core/logging';
 import { loadWebConfig } from './app';
 
 /** Validate the whole configuration; on failure print the offending variable names (never values) and exit 1. */
@@ -12,7 +12,7 @@ export function checkStartupConfig(env: NodeJS.ProcessEnv = process.env): void {
       // as anyone, so whoever reads the logs must be able to see it.
       logLine(
         'warn',
-        'WARNING: THE TEST IDENTITY PROVIDER EXEMPTION IS ACTIVE (TT_ENV=test and TT_ALLOW_TEST_ISSUER=1 on a production build). ANYONE WHO CONTROLS THE ISSUER CAN SIGN IN AS ANY USER. NEVER RUN THIS WITH REAL DATA.',
+        'WARNING: THE TEST IDENTITY PROVIDER EXEMPTION IS ACTIVE (TT_ENV=test, TT_ALLOW_TEST_ISSUER=1). ANYONE WHO CONTROLS THE ISSUER CAN SIGN IN AS ANY USER. NEVER USE REAL DATA.',
         { issuer_host: new URL(auth.issuer).host },
       );
     }
@@ -22,8 +22,8 @@ export function checkStartupConfig(env: NodeJS.ProcessEnv = process.env): void {
       test_issuer_allowed: auth.testIssuerAllowed,
     });
   } catch (error) {
-    const issues =
-      error instanceof ConfigError ? error.issues : ['configuration could not be loaded'];
+    // Only variable names and "missing" or "invalid" (the fixed vocabulary), never a value or a parse message.
+    const issues = configIssueCodes(error instanceof ConfigError ? error.issues : []);
     logLine('fatal', 'refusing to start: invalid configuration', { issues });
     process.exit(1);
   }

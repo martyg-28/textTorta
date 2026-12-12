@@ -25,14 +25,28 @@ export default tseslint.config(
     },
   },
   {
-    // Log safety (see tools/eslint/log-safety.js): every logging call in the repository.
+    // Log safety (see tools/eslint/log-safety.js): every logging call in the repository. No `console` and no
+    // process.stdout/stderr anywhere: output goes through the logger or logLine / logFailure, which sanitise it
+    // at run time. Command-line entrypoints use logFailure (a fixed message and a scrubbed error class).
     files: ['**/*.{ts,tsx,js,mjs}'],
     plugins: { texttorta },
-    rules: { 'texttorta/safe-log-calls': 'error' },
+    rules: {
+      'texttorta/safe-log-calls': 'error',
+      'texttorta/no-raw-output': 'error',
+      'no-console': 'error',
+    },
   },
   {
-    // The two files that implement the sinks necessarily handle messages as variables.
-    files: ['packages/core/src/logger/index.ts', 'packages/core/src/logger/fields.ts'],
+    // The files that implement the log pipeline necessarily handle messages and fields as variables.
+    files: [
+      'packages/core/src/logger/{index,fields,line,sanitize,logging}.ts',
+      'packages/core/src/logger/sink.ts',
+    ],
     rules: { 'texttorta/safe-log-calls': 'off' },
+  },
+  {
+    // The only file that writes a line to the console.
+    files: ['packages/core/src/logger/sink.ts'],
+    rules: { 'no-console': 'off', 'texttorta/no-raw-output': 'off' },
   },
 );

@@ -51,6 +51,13 @@ describe('the fixture files, linted with the repository configuration', () => {
     expect(all).toContain('The key "body"');
     expect(all).toContain('spread element');
     expect(all).toContain('Do not pass an Error');
+    expect(all).toContain('Log fields must be an object literal');
+    expect(all).toContain('Do not alias a logger');
+    expect(all).toContain('Do not destructure methods');
+    expect(all).toContain('bracket access');
+    expect(all).toContain('.call, .apply or .bind');
+    expect(all).toContain('Do not store a logger');
+    expect(all).toContain('console.dir');
   });
 
   it('accepts every call in allowed.ts', async () => {

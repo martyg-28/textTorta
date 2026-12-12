@@ -413,24 +413,25 @@ Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTR
 ## 13. Cross-cutting
 
 - Logging: JSON lines with `ts`, `level` and `msg`, plus an allowlisted set of fields; never message bodies, contact data or
-  full phone numbers. This is enforced by construction, in three layers:
-  1. `Logger` methods take a literal message and a `LogFields` object (`packages/core/src/logger/fields.ts`): request, agency,
-     user, contact, import and job ids, route template, method, status, durations, counts, attempt, queue, error code, kind
-     and class, and similar. Values are strings that are ids, numbers, booleans or string-literal unions. A phone number or
-     email can only be logged as the branded `MaskedPhone` (`***0123`) or `MaskedEmail` (`a***@example.com`), made by
-     `maskPhone` and `maskEmail`. There is no key for a message body, a name or an address.
-  2. `logError(logger, 'literal message', error)` is the only way to log a caught error: it records the class name, a code
-     (a `DomainError` code or an SQLSTATE) and a message class (the leading words before the first digit or punctuation). The
-     raw message and stack are added only when `TT_ENV` is `development` or `test`.
-  3. `texttorta/safe-log-calls` (`tools/eslint`) refuses, in every logging call (`console`, `log`, `logger`, `app.logger`,
-     `logError`, `logLine`), a message that is not a string literal (variable, template literal with expressions,
-     concatenation), an object in the message position, a fields object with a spread, a computed key or a key outside
-     `tools/eslint/log-fields.json` (a test keeps it identical to `LOG_FIELD_KEYS`), a raw `Error`, and printf-style extra
-     arguments. Its tests run in the CI lint job. No `eslint-disable` comment exists.
-  The regex scrubber (`redact.ts`) remains as a backstop for anything that gets past the layers above.
-  What this does not guarantee: a string-typed field (`route`, `queue`, `request_id`) is not inspected for content; the lint
-  rule does not see through an alias (`const l = app.logger`), a wrapper with another name or code in `legacy/`; `error_class`
-  is a heuristic; and the type cannot stop someone casting. Review remains necessary there.
+  full phone numbers. Enforced in three layers, the last of which does not depend on how the call was written:
+  1. **Run time (the guarantee).** Every line passes `packages/core/src/logger/sanitize.ts`: a key outside the allowlist is
+     dropped, a value that does not fit its key (id, finite number, enum, route template, masked phone or email, the fixed
+     `issues` vocabulary) becomes `"[dropped]"`, `dropped_fields` counts both, and the message is scrubbed of phone numbers,
+     cut at the first run of 7 or more digits or at an `@`, and capped at 200 characters. This applies to `logger.*`,
+     `child`, `logLine`, `logFailure` and `logError`, so a variable fields object, an alias or a cast cannot put a
+     non-allowlisted key or an invalid value in a line. `error_message` and `error_stack` are not public fields: `logError`
+     logs the error's name, kind, code and `error_class` (one of a fixed list, never text from the message), and only in a
+     development or test build (`NODE_ENV` not `production`) adds the scrubbed message and stack through a path private to
+     the logger module. The command-line entrypoints report through `logFailure` (a fixed message and the error class).
+  2. **Types.** `Logger` methods take a literal message and `LogFields` (`packages/core/src/logger/fields.ts`); a phone or
+     email can only be logged as the branded `MaskedPhone` or `MaskedEmail`.
+  3. **Lint.** `no-console` and a ban on `process.stdout/stderr` (`texttorta/no-raw-output`) everywhere except
+     `logger/sink.ts`; `texttorta/safe-log-calls` (`tools/eslint`) requires a literal message and fields that are an object
+     literal of allowlisted keys or a call to `logFields` / `errorFields`, and refuses aliasing, destructuring, storing in an
+     object, bracket access and `.call`/`.apply`/`.bind` of a logger, a non-`Logger` logger parameter, and `console.dir` and
+     `console.table`. No `eslint-disable` comment exists.
+  What this does not guarantee: the allowlist checks the shape of a value, not its meaning (a well-formed id is accepted
+  whatever it is); the lint rule sees one file's syntax; `route` allows `:` for path parameters. See `DEVELOPMENT_STATUS.md`.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.

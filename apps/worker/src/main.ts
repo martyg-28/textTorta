@@ -1,4 +1,10 @@
-import { createLogger, loadRuntimeConfig, logError, type Logger } from '@texttorta/core';
+import {
+  createLogger,
+  loadRuntimeConfig,
+  logError,
+  logFailure,
+  type Logger,
+} from '@texttorta/core';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -54,6 +60,6 @@ function main(): void {
 try {
   main();
 } catch (error) {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  logFailure('worker failed to start', error);
   process.exit(1);
 }

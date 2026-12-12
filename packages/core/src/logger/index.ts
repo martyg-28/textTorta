@@ -1,9 +1,18 @@
 import { pino, type DestinationStream, type Logger as PinoLogger } from 'pino';
 import { errorFields, type LiteralMessage, type LogFields, type LogLevel } from './fields';
-import { redactPhones, redactValue } from './redact';
+import { redactPhones } from './redact';
+import { sanitizeFields, sanitizeMessage } from './sanitize';
 
 export * from './fields';
-export { redactPhones, redactValue } from './redact';
+export { redactPhones } from './redact';
+export {
+  DROPPED,
+  MAX_MESSAGE_LENGTH,
+  logFields,
+  sanitizeFields,
+  sanitizeMessage,
+} from './sanitize';
+export { logLine, logFailure } from './line';
 
 /** One log method: a literal message and, optionally, fields from the allowlist. Nothing else compiles. */
 export type LogMethod = <S extends string>(message: LiteralMessage<S>, fields?: LogFields) => void;
@@ -17,6 +26,16 @@ export interface Logger extends Record<LogLevel, LogMethod> {
   child(fields: LogFields): Logger;
 }
 
+/**
+ * Development-only detail, reachable only inside this module: a symbol that is never exported, set only when
+ * NODE_ENV is not "production" (whatever TT_ENV says) and TT_ENV is development or test. In a production
+ * build no logger has the method at all, so no code path can write a raw error message or stack.
+ */
+const devDetails = Symbol('devDetails');
+interface WithDevDetails {
+  [devDetails]?: (level: 'error', message: string, fields: object, error: Error) => void;
+}
+
 export type LogContext = Pick<LogFields, 'request_id' | 'agency_id' | 'user_id'>;
 
 export interface LoggerOptions {
@@ -28,15 +47,39 @@ export interface LoggerOptions {
 
 const LEVELS: readonly LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
+const devDetailsAllowed = (): boolean =>
+  process.env.NODE_ENV !== 'production' &&
+  (process.env.TT_ENV === 'development' || process.env.TT_ENV === 'test');
+
 function wrap(inner: PinoLogger): Logger {
   const methods = {} as Record<LogLevel, LogMethod>;
   for (const level of LEVELS) {
     methods[level] = (message, fields) => {
-      // The scrubber still runs over the message and the fields: a backstop, not the rule.
-      inner[level](redactValue(fields ?? {}) as object, redactPhones(message));
+      // Run-time allowlist: unknown keys are dropped, invalid values become "[dropped]", the message is
+      // scrubbed and cut. The types and the lint rule keep calls honest; this keeps lines honest.
+      inner[level](sanitizeFields(fields), sanitizeMessage(message));
     };
   }
-  return { ...methods, child: (fields) => wrap(inner.child(redactValue(fields) as object)) };
+  const logger: Logger & WithDevDetails = {
+    ...methods,
+    child: (fields) => wrap(inner.child(sanitizeFields(fields))),
+  };
+  if (devDetailsAllowed()) {
+    logger[devDetails] = (level, message, fields, error) => {
+      inner[level](
+        {
+          ...sanitizeFields(fields),
+          // Scrubbed of phone numbers and capped; development and test only (see devDetails).
+          error_message: redactPhones(error.message).slice(0, 2000),
+          ...(error.stack === undefined
+            ? {}
+            : { error_stack: redactPhones(error.stack).slice(0, 8000) }),
+        },
+        sanitizeMessage(message),
+      );
+    };
+  }
+  return logger;
 }
 
 /**
@@ -66,8 +109,10 @@ export function withContext(logger: Logger, context: LogContext): Logger {
 }
 
 /**
- * Log a caught error at `error` level as its class, code and message class (see `errorFields`), never the
- * raw error object. The raw message and stack are added only when TT_ENV is development or test.
+ * Log a caught error at `error` level as its type name, kind, code and class from a fixed set (see
+ * `errorFields`), never the raw error object, its message or its stack. In development and test builds only
+ * (never when NODE_ENV is "production", whatever TT_ENV says) the scrubbed message and stack are added
+ * through a path that exists only inside this module.
  */
 export function logError<S extends string>(
   logger: Logger,
@@ -76,5 +121,7 @@ export function logError<S extends string>(
   fields: LogFields = {},
 ): void {
   const merged: LogFields = Object.assign({}, fields, errorFields(error));
-  logger.error(message, merged);
+  const details = (logger as Logger & WithDevDetails)[devDetails];
+  if (details !== undefined && error instanceof Error) details('error', message, merged, error);
+  else logger.error(message, merged);
 }

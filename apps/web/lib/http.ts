@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   DomainError,
-  errorFieldsFor,
+  errorFields,
+  logFields,
   isAllowedOrigin,
   isUuid,
   logLine,
@@ -174,13 +175,14 @@ async function run<P>(
   // Never the error message (it may hold SQL, an id or an address) and never the URL, cookies or body: only
   // the class of the error and its stable code (a domain code or an SQLSTATE).
   if (failure !== undefined) {
-    const { error_name, error_kind, error_code } = errorFieldsFor(failure, 'production');
-    Object.assign(fields, { error_name, error_kind, error_code });
+    const { error_name, error_kind, error_code, error_class } = errorFields(failure);
+    Object.assign(fields, { error_name, error_kind, error_code, error_class });
   }
-  if (app === undefined) logLine('error', 'request failed', fields);
-  else if (status >= 500) app.logger.error('request failed', fields);
-  else if (status >= 400) app.logger.warn('request refused', fields);
-  else app.logger.info('request', fields);
+  // logFields: the run-time allowlist applies to this object whatever was put in it.
+  if (app === undefined) logLine('error', 'request failed', logFields(fields));
+  else if (status >= 500) app.logger.error('request failed', logFields(fields));
+  else if (status >= 400) app.logger.warn('request refused', logFields(fields));
+  else app.logger.info('request', logFields(fields));
   return new Response(response.body, { status, statusText: response.statusText, headers });
 }
 

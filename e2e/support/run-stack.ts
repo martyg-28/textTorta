@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { logFailure } from '../../packages/core/src/logger/logging';
 import { createTenancyTestDatabase } from '../../packages/core/src/testing';
 import { startTestOidcProvider } from './oidc-provider';
 import { USERS } from './users';
@@ -101,8 +102,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  process.stderr.write(
-    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-  );
+  logFailure('e2e stack failed to start', error);
   process.exit(1);
 });

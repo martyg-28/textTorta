@@ -1,6 +1,5 @@
-import { ConfigError } from '../config';
-import { createLogger } from '../logger';
-import { ProvisionError, provisionLoginsFromEnv } from './provision-logins';
+import { createLogger, logFailure } from '../logger';
+import { provisionLoginsFromEnv } from './provision-logins';
 
 async function main(): Promise<void> {
   const logger = createLogger({ level: 'info' });
@@ -9,11 +8,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  if (error instanceof ConfigError || error instanceof ProvisionError) {
-    process.stderr.write(`${error.message}\n`);
-  } else {
-    // Never print the stack of a connection error blindly: it may echo connection details.
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  }
+  logFailure('login provisioning failed', error);
   process.exit(1);
 });
