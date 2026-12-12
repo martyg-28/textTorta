@@ -7,7 +7,7 @@ import {
   listExposedRelations,
   type TenancyTestDatabase,
 } from '../src/testing';
-import { addMember, inTx, makeAgency, makeUser, tryQuery, withClient } from './helpers';
+import { addMember, inTx, inTxAs, makeAgency, makeUser, tryQuery, withClient } from './helpers';
 
 const TENANT_TABLES = ['agencies', 'memberships', 'invites', 'audit_log'] as const;
 /** The agency column of each tenant table. */
@@ -61,6 +61,8 @@ afterAll(async () => {
   await cleanupTestResources(dbs, []);
 });
 
+const ownerOf = (agency: string): string => (agency === A ? aOwner.userId : bOwner.userId);
+
 /** Valid-looking INSERT statements targeting agency `target`, one per tenant table. */
 function insertFor(table: (typeof TENANT_TABLES)[number], target: string, user: string) {
   switch (table) {
@@ -90,7 +92,7 @@ function insertFor(table: (typeof TENANT_TABLES)[number], target: string, user: 
 
 describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no agency filter)', () => {
   it.each(TENANT_TABLES)('%s: unfiltered SELECT returns only agency A rows', async (table) => {
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       const key = KEY[table];
       const all = await c.query<{ k: string }>(`select ${key} as k from ${table}`);
       expect(all.rows.length).toBeGreaterThan(0);
@@ -101,7 +103,7 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
   });
 
   it.each(TENANT_TABLES)('%s: INSERT with agency B id is rejected', async (table) => {
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       const { sql, values } = insertFor(table, B, aOwner.userId);
       const r = await tryQuery(c, sql, values);
       expect(r.ok).toBe(false);
@@ -115,7 +117,7 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
       invites: 'revoked_at',
       audit_log: 'action',
     };
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       const value =
         table === 'audit_log' ? "'hacked'" : table === 'agencies' ? "'hacked'" : 'now()';
       const r = await tryQuery(
@@ -127,16 +129,16 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
     });
     // Verified as tt_app from inside each agency, not as the owner: B's rows are intact and nothing in A
     // or B was rewritten.
-    const bRows = await inTx(t.appUrl, B, (c) =>
+    const bRows = await inTxAs(t.appUrl, B, bOwner.userId, (c) =>
       c.query(`select 1 from ${table} where ${KEY[table]} = $1`, [B]),
     );
     expect(bRows.rowCount).toBeGreaterThan(0);
     for (const agency of [A, B]) {
-      const hacked = await inTx(t.appUrl, agency, (c) =>
+      const hacked = await inTxAs(t.appUrl, agency, ownerOf(agency), (c) =>
         c.query(`select 1 from agencies where name = 'hacked'`),
       );
       expect(hacked.rowCount).toBe(0);
-      const audit = await inTx(t.appUrl, agency, (c) =>
+      const audit = await inTxAs(t.appUrl, agency, ownerOf(agency), (c) =>
         c.query(`select 1 from audit_log where action = 'hacked'`),
       );
       expect(audit.rowCount).toBe(0);
@@ -145,14 +147,15 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
 
   it.each(TENANT_TABLES)('%s: DELETE of agency B rows affects nothing or errors', async (table) => {
     const count = (agency: string): Promise<number | undefined> =>
-      inTx(
+      inTxAs(
         t.appUrl,
         agency,
+        ownerOf(agency),
         async (c) =>
           (await c.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]?.n,
       );
     const before = { a: await count(A), b: await count(B) };
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       const r = await tryQuery(c, `delete from ${table} where ${KEY[table]} = $1`, [B]);
       if (r.ok) expect(r.rowCount).toBe(0);
       const all = await tryQuery(c, `delete from ${table}`);
@@ -204,7 +207,7 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
     it.each(TENANT_TABLES)(
       '%s: INSERT for B fails with a row-level security violation',
       async (table) => {
-        await inTx(rlsDb.appUrl, a, async (c) => {
+        await inTxAs(rlsDb.appUrl, a, u, async (c) => {
           const { sql, values } = insertFor(table, b, u);
           const r = await tryQuery(c, sql, values);
           expect(r).toMatchObject({ ok: false });
@@ -226,7 +229,7 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
     );
 
     it.each(TENANT_TABLES)('%s: UPDATE and DELETE of B rows affect 0 rows', async (table) => {
-      await inTx(rlsDb.appUrl, a, async (c) => {
+      await inTxAs(rlsDb.appUrl, a, u, async (c) => {
         const col =
           table === 'agencies'
             ? 'name'
@@ -460,8 +463,14 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
       `alter table ${name} enable row level security`,
       `alter table ${name} force row level security`,
     ];
-    const goodPolicy = (name: string): string =>
-      `create policy p on ${name} for all to tt_app using (${KEYED}) with check (${KEYED})`;
+    const ACTOR = '(select internal_actor_access())';
+    const MEMBER = `${KEYED} and ${ACTOR} = 'member'`;
+    const SYSTEM = `${KEYED} and ${ACTOR} = 'system'`;
+    /** The two policies every tenant table carries: members read and write, the system actor reads. */
+    const goodPolicy = (name: string): string[] => [
+      `create policy p on ${name} for all to tt_app using (${MEMBER}) with check (${MEMBER})`,
+      `create policy r on ${name} for select to tt_app using (${SYSTEM})`,
+    ];
 
     it('a keyed table with no RLS, one without FORCE, and one lacking WITH CHECK', async () => {
       const found = await problemsOf([
@@ -470,11 +479,13 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
         'create table unforced (id int, agency_id uuid not null)',
         'grant select on unforced to tt_app',
         'alter table unforced enable row level security',
-        goodPolicy('unforced'),
+        ...goodPolicy('unforced'),
         ...keyedTable('nocheck'),
-        `create policy p on nocheck for all to tt_app using (${KEYED})`,
+        `create policy p on nocheck for all to tt_app using (${MEMBER})`,
+        `create policy r on nocheck for select to tt_app using (${SYSTEM})`,
         ...keyedTable('wrongpolicy'),
         'create policy p on wrongpolicy for all to tt_app using (true) with check (true)',
+        `create policy r on wrongpolicy for select to tt_app using (${SYSTEM})`,
       ]);
       expect(Object.keys(found).sort()).toEqual([
         'table naked',
@@ -495,13 +506,16 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     it('a policy with `... OR true` is detected, however it is spaced or cased', async () => {
       const found = await problemsOf([
         ...keyedTable('sneaky'),
-        `create policy p on sneaky for all to tt_app using (${KEYED} OR true) with check (${KEYED})`,
+        `create policy p on sneaky for all to tt_app using (${MEMBER} OR true) with check (${MEMBER})`,
+        `create policy r on sneaky for select to tt_app using (${SYSTEM})`,
         ...keyedTable('sneaky2'),
-        `create policy p on sneaky2 for all to tt_app using (${KEYED}) with check (${KEYED} or  TRUE)`,
+        `create policy p on sneaky2 for all to tt_app using (${MEMBER}) with check (${MEMBER} or  TRUE)`,
+        `create policy r on sneaky2 for select to tt_app using (${SYSTEM})`,
         ...keyedTable('widened'),
-        `create policy p on widened for all to tt_app using (agency_id is not null or ${KEYED}) with check (${KEYED})`,
+        `create policy p on widened for all to tt_app using (agency_id is not null or ${MEMBER}) with check (${MEMBER})`,
+        `create policy r on widened for select to tt_app using (${SYSTEM})`,
         ...keyedTable('fine'),
-        goodPolicy('fine'),
+        ...goodPolicy('fine'),
       ]);
       expect(Object.keys(found).sort()).toEqual(['table sneaky', 'table sneaky2', 'table widened']);
       expect(found['table sneaky']).toMatch(/USING is not the expected tenant predicate/);
@@ -512,24 +526,28 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     it('an extra permissive policy for tt_app, a restrictive or non-ALL one, and a missing one', async () => {
       const found = await problemsOf([
         ...keyedTable('extra'),
-        goodPolicy('extra'),
+        ...goodPolicy('extra'),
         'create policy more on extra for select to tt_app using (true)',
         ...keyedTable('restrictive'),
-        `create policy p on restrictive as restrictive for all to tt_app using (${KEYED}) with check (${KEYED})`,
+        `create policy p on restrictive as restrictive for all to tt_app using (${MEMBER}) with check (${MEMBER})`,
+        `create policy r on restrictive for select to tt_app using (${SYSTEM})`,
         ...keyedTable('selectonly'),
-        `create policy p on selectonly for select to tt_app using (${KEYED})`,
+        `create policy r on selectonly for select to tt_app using (${SYSTEM})`,
+        `create policy p on selectonly for select to tt_app using (${MEMBER})`,
+        `create policy u on selectonly for update to tt_app using (${MEMBER})`,
         ...keyedTable('nopolicy'),
       ]);
       expect(found['table extra']).toMatch(/policy "more"/);
       expect(found['table restrictive']).toMatch(/restrictive/);
-      expect(found['table selectonly']).toMatch(/not FOR ALL/);
+      expect(found['table selectonly']).toMatch(/policy "u" is not FOR ALL/);
+      expect(found['table selectonly']).toMatch(/no FOR ALL tenant policy applies to tt_app/);
       expect(found['table nopolicy']).toMatch(/no policy applies to tt_app/);
     });
 
     it('a permissive policy granted to PUBLIC is detected, on a table with or without tt_app privileges', async () => {
       const found = await problemsOf([
         ...keyedTable('leaky'),
-        goodPolicy('leaky'),
+        ...goodPolicy('leaky'),
         'create policy open on leaky for select to public using (true)',
         // No privilege for the runtime roles at all, but a policy for everybody.
         'create table hidden (id int)',
@@ -700,7 +718,7 @@ describe('T5: tt_app privilege boundaries', () => {
   });
 
   it('cannot bypass policies with row_security = off', async () => {
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       await c.query('set local row_security = off');
       const r = await tryQuery(c, 'select agency_id from memberships');
       // With row_security off, PostgreSQL errors for non-owners rather than returning unfiltered rows.
@@ -709,7 +727,7 @@ describe('T5: tt_app privilege boundaries', () => {
   });
 
   it('cannot UPDATE, DELETE or TRUNCATE audit_log, even for its own agency', async () => {
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       for (const stmt of [
         'update audit_log set action = $1',
         'delete from audit_log',
@@ -725,7 +743,7 @@ describe('T5: tt_app privilege boundaries', () => {
   });
 
   it('cannot append to audit_log or write invites, memberships or agencies directly', async () => {
-    await inTx(t.appUrl, A, async (c) => {
+    await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
       for (const stmt of [
         "insert into audit_log (agency_id, action) values (current_setting('app.agency_id')::uuid, 'test.append')",
         "insert into audit_log (agency_id, actor_user_id, action) select current_setting('app.agency_id')::uuid, id, 'test.append' from users limit 1",
@@ -775,7 +793,7 @@ describe('T5: tt_app privilege boundaries', () => {
 
   describe('users exposure (the only intended path)', () => {
     it('in agency A context it sees exactly the (id, email, created_at) of people with a membership in A', async () => {
-      await inTx(t.appUrl, A, async (c) => {
+      await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
         const r = await c.query<{ id: string; email: string }>(
           'select id, email from users order by email',
         );
@@ -788,7 +806,7 @@ describe('T5: tt_app privilege boundaries', () => {
     });
 
     it('a person who belongs to both agencies is visible from both; nobody else crosses over', async () => {
-      await inTx(t.appUrl, B, async (c) => {
+      await inTxAs(t.appUrl, B, bOwner.userId, async (c) => {
         const ids = new Set(
           (await c.query<{ id: string }>('select id from users')).rows.map((x) => x.id),
         );
@@ -797,7 +815,7 @@ describe('T5: tt_app privilege boundaries', () => {
     });
 
     it('auth_subject is never readable, and users cannot be written', async () => {
-      await inTx(t.appUrl, A, async (c) => {
+      await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
         for (const stmt of [
           'select auth_subject from users',
           'select * from users',
@@ -813,7 +831,7 @@ describe('T5: tt_app privilege boundaries', () => {
     });
 
     it('looking up a user by id from another agency returns nothing', async () => {
-      await inTx(t.appUrl, A, async (c) => {
+      await inTxAs(t.appUrl, A, aOwner.userId, async (c) => {
         expect(
           (await c.query('select id from users where id = $1', [bOwner.userId])).rowCount,
         ).toBe(0);
@@ -841,6 +859,8 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'app_rename_agency',
     'app_revoke_invite',
   ];
+  // Called by the row-level-security policies, which run with the querying role's privileges.
+  const POLICY_HELPERS = ['internal_actor_access'];
 
   it('cannot read or write any table directly, including schema_migrations', async () => {
     await withClient(t.systemUrl, async (c) => {
@@ -897,8 +917,11 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     );
     const executableBySystem = rows.rows.filter((r) => r.sys).map((r) => r.proname);
     expect(executableBySystem).toEqual(SYSTEM_FUNCTIONS);
-    // tt_app can execute exactly the app_* functions: no system function, no trigger, no helper.
-    expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual(APP_FUNCTIONS);
+    // tt_app can execute exactly the app_* functions and the policy helper: no system function, no trigger,
+    // no other helper.
+    expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual(
+      [...APP_FUNCTIONS, ...POLICY_HELPERS].sort(),
+    );
     // Every system and app function is SECURITY DEFINER and owned by the table owner.
     const tableOwner = await withClient(t.systemUrl, (c) =>
       c.query<{ o: string }>(
@@ -906,7 +929,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
       ),
     );
     for (const f of rows.rows.filter((r) =>
-      [...SYSTEM_FUNCTIONS, ...APP_FUNCTIONS].includes(r.proname),
+      [...SYSTEM_FUNCTIONS, ...APP_FUNCTIONS, ...POLICY_HELPERS].includes(r.proname),
     )) {
       expect(f.definer, f.proname).toBe(true);
       expect(f.owner, f.proname).toBe(tableOwner.rows[0]?.o);
@@ -921,6 +944,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     expect(cfg.rows.map((f) => f.proname)).toEqual(
       [
         ...APP_FUNCTIONS,
+        ...POLICY_HELPERS,
         'agencies_require_owner',
         'memberships_keep_owner',
         'memberships_revoke_invites',

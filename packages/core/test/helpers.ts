@@ -100,6 +100,14 @@ export async function inTx<T>(
   });
 }
 
+/** `inTx` as an authenticated actor: the context withTenant sets for `userId` in `agencyId`. */
+export const inTxAs = <T>(
+  url: string,
+  agencyId: string,
+  userId: string,
+  fn: (c: pg.Client) => Promise<T>,
+): Promise<T> => inTx(url, agencyId, fn, userId);
+
 /** Run a statement inside a savepoint so a failure does not abort the surrounding transaction. */
 export async function tryQuery(
   c: pg.Client,

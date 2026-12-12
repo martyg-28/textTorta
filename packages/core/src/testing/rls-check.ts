@@ -5,8 +5,10 @@ import type pg from 'pg';
  *
  *  - EVERY relation in schema public on which tt_app or tt_system holds any privilege (directly, through
  *    PUBLIC, or on a single column) must have ENABLE and FORCE ROW LEVEL SECURITY;
- *  - the policies that apply to tt_app on it must be exactly the known tenant predicate (compared
- *    normalised against an allowlist, so `... OR true` fails), granted to tt_app alone;
+ *  - the policies that apply to tt_app on it must be exactly the known pair: a FOR ALL tenant policy for an
+ *    active member and a FOR SELECT policy for the explicit system actor, each with its exact predicate,
+ *    including the verified-actor condition (compared normalised against an allowlist, so `... OR true`,
+ *    or a policy that drops the actor check, fails), granted to tt_app alone;
  *  - tt_system must hold no table privilege (it works only through definer functions);
  *  - no permissive policy may be granted to PUBLIC on any table in schema public;
  *  - PUBLIC may hold no privilege on any table, sequence or function in schema public.
@@ -45,30 +47,57 @@ export function normaliseExpression(expression: string | null): string {
     .toLowerCase();
 }
 
-const tenantPredicate = (column: string): string =>
-  normaliseExpression(
-    `(${column} = (NULLIF(current_setting('app.agency_id'::text, true), ''::text))::uuid)`,
-  );
+const AGENCY_SETTING = "(NULLIF(current_setting('app.agency_id'::text, true), ''::text))::uuid";
+
+/**
+ * The actor condition every tenant policy carries: `internal_actor_access()` (a STABLE SECURITY DEFINER
+ * helper, see migration 0003) says whether the acting user is an active member of the current agency
+ * ('member') or the explicit no-actor marker is set ('system'). Printed by pg_get_expr as an uncorrelated
+ * sub-select.
+ */
+const ACTOR = '( SELECT internal_actor_access() AS internal_actor_access)';
+
+const tenantRule = (column: string, kind: 'member' | 'system'): string =>
+  normaliseExpression(`((${column} = ${AGENCY_SETTING}) AND (${ACTOR} = '${kind}'::text))`);
+
+const usersRule = (kind: 'member' | 'system'): string =>
+  normaliseExpression(`((${ACTOR} = '${kind}'::text) AND (EXISTS ( SELECT 1
+   FROM memberships m
+  WHERE ((m.user_id = users.id) AND (m.agency_id = ${AGENCY_SETTING}) AND (m.status = 'active'::text)))))`);
 
 interface KnownPolicy {
   using: string;
   withCheck: string;
 }
 
-/** The only policies tt_app may be subject to, by the kind of table. */
+/** What tt_app's policies on a table must be, exactly. */
+interface KnownPolicies {
+  /** The single FOR ALL policy: reads and writes, for an active member only. */
+  all: KnownPolicy;
+  /** The single FOR SELECT policy: the system actor reads, and can write nothing. */
+  read: KnownPolicy;
+}
+
 const KNOWN_POLICIES = {
   /** A table with an agency_id column. */
-  agencyKeyed: { using: tenantPredicate('agency_id'), withCheck: tenantPredicate('agency_id') },
-  /** The agencies table itself, keyed by id. */
-  agencies: { using: tenantPredicate('id'), withCheck: tenantPredicate('id') },
-  /** users: global, visible only through an active membership in the current agency; never writable. */
-  users: {
-    using: normaliseExpression(`(EXISTS ( SELECT 1
-   FROM memberships m
-  WHERE ((m.user_id = users.id) AND (m.agency_id = (NULLIF(current_setting('app.agency_id'::text, true), ''::text))::uuid) AND (m.status = 'active'::text))))`),
-    withCheck: 'false',
+  agencyKeyed: {
+    all: { using: tenantRule('agency_id', 'member'), withCheck: tenantRule('agency_id', 'member') },
+    read: { using: tenantRule('agency_id', 'system'), withCheck: '' },
   },
-} as const satisfies Record<string, KnownPolicy>;
+  /** The agencies table itself, keyed by id. */
+  agencies: {
+    all: { using: tenantRule('id', 'member'), withCheck: tenantRule('id', 'member') },
+    read: { using: tenantRule('id', 'system'), withCheck: '' },
+  },
+  /**
+   * users: global, visible only to an authorised actor and only through an active membership in the
+   * current agency; never writable.
+   */
+  users: {
+    all: { using: usersRule('member'), withCheck: 'false' },
+    read: { using: usersRule('system'), withCheck: '' },
+  },
+} as const satisfies Record<string, KnownPolicies>;
 
 interface RelationRow {
   oid: string;
@@ -205,7 +234,7 @@ export async function findRlsProblems(
     if (!rel.rls) add(object, 'row level security is not enabled');
     if (!rel.forced) add(object, 'row level security is not forced');
 
-    const expected: KnownPolicy | undefined =
+    const expected: KnownPolicies | undefined =
       rel.relname === 'agencies'
         ? KNOWN_POLICIES.agencies
         : rel.relname === 'users'
@@ -232,19 +261,30 @@ export async function findRlsProblems(
       }
       if (!p.permissive)
         add(object, `${label} is restrictive, not the expected permissive tenant policy`);
-      if (p.polcmd !== '*') add(object, `${label} is not FOR ALL`);
-      if (normaliseExpression(p.using_expr) !== expected.using) {
+      if (p.polcmd !== '*' && p.polcmd !== 'r') {
+        add(object, `${label} is not FOR ALL (the tenant policy) or FOR SELECT (the system read)`);
+        continue;
+      }
+      const rule = p.polcmd === '*' ? expected.all : expected.read;
+      const kind = p.polcmd === '*' ? 'tenant' : 'system-read';
+      if (normaliseExpression(p.using_expr) !== rule.using) {
         add(
           object,
-          `${label} USING is not the expected tenant predicate: ${p.using_expr ?? '(none)'}`,
+          `${label} USING is not the expected ${kind} predicate: ${p.using_expr ?? '(none)'}`,
         );
       }
-      if (normaliseExpression(p.check_expr) !== expected.withCheck) {
+      if (normaliseExpression(p.check_expr) !== rule.withCheck) {
         add(
           object,
-          `${label} WITH CHECK is not the expected tenant predicate: ${p.check_expr ?? '(none)'}`,
+          `${label} WITH CHECK is not the expected ${kind} predicate: ${p.check_expr ?? '(none)'}`,
         );
       }
+    }
+    if (applying.length > 0 && !applying.some((p) => p.polcmd === '*')) {
+      add(object, 'no FOR ALL tenant policy applies to tt_app');
+    }
+    if (applying.length > 0 && !applying.some((p) => p.polcmd === 'r')) {
+      add(object, 'no FOR SELECT system-read policy applies to tt_app');
     }
   }
 

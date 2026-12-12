@@ -13,6 +13,7 @@ import { cleanupTestResources, type TenancyTestDatabase } from '../src/testing';
 import {
   addMember,
   inTx,
+  inTxAs,
   makeAgency,
   makeTeam,
   makeUser,
@@ -220,14 +221,15 @@ describe('D4: users are visible only through an active membership', () => {
       { userId: a.owner.userId, agencyId: a.agencyId },
       { targetUserId: a.agent.userId },
     );
-    const seen = async (agencyId: string): Promise<boolean> =>
+    // Each agency's owner looks (an actor who is an active member is needed to read anything).
+    const seen = async (agencyId: string, viewer: string): Promise<boolean> =>
       (
-        await inTx(t.appUrl, agencyId, (c) =>
+        await inTxAs(t.appUrl, agencyId, viewer, (c) =>
           c.query('select 1 from users where id = $1', [a.agent.userId]),
         )
       ).rowCount === 1;
-    expect(await seen(a.agencyId)).toBe(false);
-    expect(await seen(b.agencyId)).toBe(true);
+    expect(await seen(a.agencyId, a.owner.userId)).toBe(false);
+    expect(await seen(b.agencyId, b.owner.userId)).toBe(true);
   });
 });
 

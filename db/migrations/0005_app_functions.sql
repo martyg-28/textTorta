@@ -22,6 +22,10 @@ BEGIN
   BEGIN
     o_agency_id := nullif(current_setting('app.agency_id', true), '')::uuid;
     o_user_id := nullif(current_setting('app.user_id', true), '')::uuid;
+    -- The explicit no-actor variant (app.actor_kind = 'system') may read but never write.
+    IF current_setting('app.actor_kind', true) = 'system' THEN
+      o_user_id := NULL;
+    END IF;
   EXCEPTION WHEN invalid_text_representation THEN
     o_agency_id := NULL;
   END;

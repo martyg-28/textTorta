@@ -91,6 +91,48 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_log_agency_created_idx ON audit_log (agency_id, created_at DESC);
 
+-- Actor verification for row-level security -------------------------------------------------------
+-- The tenant policies below must not trust app.agency_id alone: a removed member, or a member of another
+-- agency, could otherwise read an agency by setting (or keeping) its id. This helper tells a policy who
+-- is acting, from the three transaction-local settings withTenant sets:
+--   app.agency_id   the agency the transaction works in;
+--   app.user_id     the acting person ('' for no actor);
+--   app.actor_kind  'user', or 'system' for the explicit no-actor variant (background reads).
+-- It returns 'member' when app.user_id is an ACTIVE member of app.agency_id, 'system' when there is no
+-- user and the explicit marker is set, and NULL otherwise: an empty user id WITHOUT the marker sees
+-- nothing, so a bug that loses the user id fails closed instead of becoming a system context.
+-- SECURITY DEFINER (owned by the migration role, which has the owner_access policy) so that reading
+-- memberships here is not itself subject to the memberships policy, which would recurse. STABLE, one
+-- primary-key lookup, and called from policies as an uncorrelated sub-select so it runs once per query,
+-- not once per row. It takes no arguments and reads only the caller's own settings.
+CREATE FUNCTION internal_actor_access() RETURNS text
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  v_agency uuid := nullif(current_setting('app.agency_id', true), '')::uuid;
+  v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+BEGIN
+  IF v_agency IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF v_user IS NULL THEN
+    IF current_setting('app.actor_kind', true) = 'system' THEN
+      RETURN 'system';
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.memberships m
+    WHERE m.agency_id = v_agency AND m.user_id = v_user AND m.status = 'active'
+  ) THEN
+    RETURN 'member';
+  END IF;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION internal_actor_access() FROM PUBLIC;
+-- Policies run with the privileges of the querying role, so tt_app needs EXECUTE.
+GRANT EXECUTE ON FUNCTION internal_actor_access() TO tt_app;
+
 -- Row-level security -------------------------------------------------------------------------------
 ALTER TABLE agencies    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agencies    FORCE ROW LEVEL SECURITY;
@@ -103,31 +145,64 @@ ALTER TABLE invites     FORCE ROW LEVEL SECURITY;
 ALTER TABLE audit_log   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log   FORCE ROW LEVEL SECURITY;
 
--- With no app.agency_id set (or set to ''), nullif yields NULL and no row matches.
+-- A row is visible to tt_app only in the current agency AND to an active member of it. The explicit
+-- system actor (no user, app.actor_kind = 'system') gets a separate FOR SELECT policy: reads only. Because
+-- the policies are permissive and OR together, SELECT passes for a member or the system actor, while
+-- INSERT, UPDATE and DELETE (the FOR ALL policy alone) pass only for an active member; the system actor
+-- can write nothing even if a careless grant ever gave tt_app a write privilege.
+-- With no app.agency_id set (or ''), nullif yields NULL and no row matches.
 CREATE POLICY tenant_isolation ON agencies FOR ALL TO tt_app
-  USING (id = nullif(current_setting('app.agency_id', true), '')::uuid)
-  WITH CHECK (id = nullif(current_setting('app.agency_id', true), '')::uuid);
+  USING (id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'member')
+  WITH CHECK (id = nullif(current_setting('app.agency_id', true), '')::uuid
+              AND (SELECT public.internal_actor_access()) = 'member');
+CREATE POLICY tenant_system_read ON agencies FOR SELECT TO tt_app
+  USING (id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'system');
 CREATE POLICY tenant_isolation ON memberships FOR ALL TO tt_app
-  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)
-  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid);
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'member')
+  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+              AND (SELECT public.internal_actor_access()) = 'member');
+CREATE POLICY tenant_system_read ON memberships FOR SELECT TO tt_app
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'system');
 CREATE POLICY tenant_isolation ON invites FOR ALL TO tt_app
-  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)
-  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid);
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'member')
+  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+              AND (SELECT public.internal_actor_access()) = 'member');
+CREATE POLICY tenant_system_read ON invites FOR SELECT TO tt_app
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'system');
 CREATE POLICY tenant_isolation ON audit_log FOR ALL TO tt_app
-  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)
-  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid);
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'member')
+  WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+              AND (SELECT public.internal_actor_access()) = 'member');
+CREATE POLICY tenant_system_read ON audit_log FOR SELECT TO tt_app
+  USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND (SELECT public.internal_actor_access()) = 'system');
 
 -- users is global. tt_app sees only people who have an ACTIVE membership in the current agency (removed
--- members stop being visible); the subquery on memberships is itself subject to memberships' policy.
--- No INSERT/UPDATE/DELETE policy grants anything because tt_app has no such privilege on users.
+-- members stop being visible), and only to an authorised actor; the subquery on memberships is itself
+-- subject to memberships' policies. No INSERT/UPDATE/DELETE policy grants anything because tt_app has no
+-- such privilege on users.
 CREATE POLICY agency_members_only ON users FOR ALL TO tt_app
-  USING (EXISTS (
+  USING ((SELECT public.internal_actor_access()) = 'member' AND EXISTS (
     SELECT 1 FROM memberships m
     WHERE m.user_id = users.id
       AND m.agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
       AND m.status = 'active'
   ))
   WITH CHECK (false);
+CREATE POLICY system_read_members ON users FOR SELECT TO tt_app
+  USING ((SELECT public.internal_actor_access()) = 'system' AND EXISTS (
+    SELECT 1 FROM memberships m
+    WHERE m.user_id = users.id
+      AND m.agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+      AND m.status = 'active'
+  ));
 
 -- Definer-function access for the table owner.
 CREATE POLICY owner_access ON agencies    FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
