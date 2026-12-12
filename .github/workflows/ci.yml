@@ -152,6 +152,8 @@ jobs:
           npm run db:migrate
           npm run db:provision-logins
       - run: npm run build
+      # Fails (does not skip) when there is no build output; checks it has no trace of the test provider.
+      - run: npm run test:build
       - run: npx playwright install --with-deps chromium
       # The e2e stack starts a throwaway database, the test OIDC provider and the production
       # build; session and cookie secrets are generated at runtime.

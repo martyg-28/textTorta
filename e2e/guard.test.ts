@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
  * of what ships: nothing under apps/ and nothing in the source of packages/core may
  * import it or anything else under e2e/.
  */
+// The production build is checked by e2e/build-guard.build.test.ts (npm run test:build, after npm run build).
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const SCANNED = ['apps', 'packages/core/src'];
 const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
@@ -122,21 +123,5 @@ describe('the test OIDC provider is never imported by shipped code', () => {
     const violations = await findViolations(root, ['apps']);
     expect(violations.map((v) => path.basename(v.file)).sort()).toEqual(Object.keys(bad).sort());
     expect(await stat(path.join(root, 'apps'))).toBeDefined();
-  });
-
-  it('the production build contains no trace of the provider, when a build exists', async () => {
-    const out = path.join(repoRoot, 'apps/web/.next/standalone');
-    let exists = true;
-    try {
-      await stat(out);
-    } catch {
-      exists = false;
-    }
-    if (!exists) return;
-    const hits: string[] = [];
-    for await (const file of walk(out)) {
-      if ((await readFile(file, 'utf8')).includes('startTestOidcProvider')) hits.push(file);
-    }
-    expect(hits).toEqual([]);
   });
 });
