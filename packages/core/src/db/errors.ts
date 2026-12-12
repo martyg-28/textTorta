@@ -17,6 +17,9 @@ export const DOMAIN_ERROR_CODES = [
   'email_not_ascii',
   'email_not_verified',
   'reserved_audit_action',
+  'serialization_failure',
+  'deadlock_detected',
+  'lock_timeout',
 ] as const;
 export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 
@@ -24,19 +27,54 @@ export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
 
-  constructor(code: DomainErrorCode) {
-    super(code);
+  constructor(code: DomainErrorCode, options?: ErrorOptions) {
+    super(code, options);
     this.name = 'DomainError';
     this.code = code;
   }
 }
+
+/** The domain codes that mean "the same operation may succeed if run again from the start". */
+export const RETRYABLE_CODES = [
+  'serialization_failure',
+  'deadlock_detected',
+  'lock_timeout',
+] as const;
+export type RetryableCode = (typeof RETRYABLE_CODES)[number];
+
+/**
+ * A transient concurrency failure: a serialization failure (SQLSTATE 40001), a deadlock victim (40P01) or
+ * a lock timeout (55P03). The transaction was rolled back completely, so running the whole unit of work
+ * again is safe; use `withTenantRetry` for that. Never retry just the failed statement.
+ */
+export class RetryableError extends DomainError {
+  readonly retryable = true as const;
+  readonly sqlstate: string;
+
+  constructor(code: RetryableCode, sqlstate: string, options?: ErrorOptions) {
+    super(code, options);
+    this.name = 'RetryableError';
+    this.sqlstate = sqlstate;
+  }
+}
+
+/** True for an error `withTenantRetry` retries. */
+export const isRetryable = (error: unknown): error is RetryableError =>
+  error instanceof RetryableError;
+
+const RETRYABLE_SQLSTATES: Readonly<Record<string, RetryableCode>> = {
+  '40001': 'serialization_failure',
+  '40P01': 'deadlock_detected',
+  '55P03': 'lock_timeout',
+};
 
 const isDomainCode = (value: string): value is DomainErrorCode =>
   (DOMAIN_ERROR_CODES as readonly string[]).includes(value);
 
 /**
  * Translate database failures into DomainError: SQLSTATE TT001/TT002 raised by our functions and
- * triggers, and the unique violation on the agency slug. Anything else is returned unchanged.
+ * triggers, the unique violations on the agency slug and the invite token hash, and the transient
+ * concurrency failures (40001, 40P01, 55P03) as RetryableError. Anything else is returned unchanged.
  */
 export function mapPgError(error: unknown): unknown {
   if (!(error instanceof pg.DatabaseError)) return error;
@@ -45,6 +83,10 @@ export function mapPgError(error: unknown): unknown {
   }
   if (error.code === '23505' && error.constraint === 'agencies_slug_key') {
     return new DomainError('slug_taken');
+  }
+  const retryable = error.code === undefined ? undefined : RETRYABLE_SQLSTATES[error.code];
+  if (retryable !== undefined && error.code !== undefined) {
+    return new RetryableError(retryable, error.code, { cause: error });
   }
   return error;
 }

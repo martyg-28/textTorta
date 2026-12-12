@@ -316,14 +316,21 @@ describe('T7: service-level RBAC', () => {
         )
       ).rows[0]?.n ?? -1;
 
-    it('two owners removing each other concurrently: exactly one ok, the other forbidden (no longer a member)', async () => {
+    it('two owners removing each other concurrently: exactly one ok, the other refused (no longer a member)', async () => {
       for (let i = 0; i < 6; i++) {
         const { agencyId, a, b } = await twoOwners();
         const results = await Promise.all([
           code(removeMember(db, actor(a, agencyId), { targetUserId: b })),
           code(removeMember(db, actor(b, agencyId), { targetUserId: a })),
         ]);
-        expect([...results].sort(), JSON.stringify(results)).toEqual(['forbidden', 'ok']);
+        // The loser is refused as forbidden when the winner had already committed before its transaction
+        // began (withTenant verifies the membership), and as not_found when it began earlier but then
+        // finds its target already removed. Either way: exactly one succeeds.
+        expect(
+          results.filter((r) => r === 'ok'),
+          JSON.stringify(results),
+        ).toHaveLength(1);
+        expect(results.filter((r) => r === 'forbidden' || r === 'not_found')).toHaveLength(1);
         expect(await activeOwners(agencyId)).toBe(1);
       }
     });

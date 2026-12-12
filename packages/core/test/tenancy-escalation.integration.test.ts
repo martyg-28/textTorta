@@ -331,13 +331,19 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
         ['select app_audit_append($1)', ['conversation.replied']],
       ];
       for (const [sql, values] of calls) {
-        // withTenantNoActor sets an empty app.user_id.
-        const noActor = await db.withTenantNoActor(x.agencyId, (c) =>
-          c.query(sql, values).then(
+        // withTenantNoActor sets an empty app.user_id and the explicit system marker.
+        const noActor = await db.withTenantNoActor(x.agencyId, async (c) => {
+          // The error is swallowed, so keep the transaction usable with a savepoint (without one the
+          // database would answer COMMIT with ROLLBACK and withTenant now refuses that).
+          await c.query('savepoint s');
+          return c.query(sql, values).then(
             () => 'ok',
-            (e: unknown) => (e instanceof Error ? e.message : 'err'),
-          ),
-        );
+            async (e: unknown) => {
+              await c.query('rollback to savepoint s');
+              return e instanceof Error ? e.message : 'err';
+            },
+          );
+        });
         expect(noActor, sql).toBe('forbidden');
         const malformed = await inTx(
           t.appUrl,
