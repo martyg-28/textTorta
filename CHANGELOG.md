@@ -26,8 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   race-safe across databases on one cluster), `0003_tenancy_tables` (`agencies`, `users`, `memberships`,
   `invites`, `audit_log` with ENABLE and FORCE row-level security, minimal grants, last-owner trigger) and
   `0004_system_functions` (SECURITY DEFINER functions for `tt_system`).
-- `npm run db:provision-logins` and `DATABASE_URL_SYSTEM`; production config rejects a runtime URL whose
-  user is `tt_owner` or `postgres`.
+- `npm run db:provision-logins` and `DATABASE_URL_SYSTEM`.
 - `packages/core`: app and system pools, `withTenant(agencyId, fn)` (transaction-local tenant context),
   typed `system` functions, tenant-scoped repositories, the RBAC permission matrix `can(role, action)` and
   the services `registerAgency`, `inviteMember`, `acceptInvite`, `changeRole`, `removeMember`.
@@ -38,6 +37,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `DATABASE_URL_SYSTEM` is now a required runtime variable (web and worker).
+- Tenancy migrations 0002-0004 were revised in place (they have never been released; a database migrated
+  from an earlier state of this branch must be recreated) and `0005_app_functions` was added.
+- `withTenant(agencyId, fn)` is now `withTenant(agencyId, userId, fn)`; `withTenantNoActor(agencyId, fn)`
+  is for read-only background work. `createDatabase` is async. `system.upsertUser` takes the provider's
+  `emailVerified`. `findUnprotectedTenantTables` is replaced by `findRlsProblems`. The services no longer
+  normalise email addresses: the database does.
+- `changeRole` refuses a member changing their own role (`forbidden`).
+
+### Security
+
+- `tt_app` can no longer escalate from SQL: it has read-only table privileges, and invites, role changes,
+  removals, agency rename and audit appends are `app_*` definer functions that derive agency and actor from
+  `app.agency_id` / `app.user_id`, serialise on the agency row, re-check the actor and enforce the owner/admin
+  rules in SQL, writing their own audit row. Direct writes to `memberships`, `invites`, `agencies` and
+  `audit_log` are revoked.
+- Pending invites of a removed or demoted member are revoked by trigger; an admin cannot revoke or replace
+  an owner invite.
+- `users.email_verified` and one database-side `normalize_email()`; accepting an invite needs a verified
+  email; non-ASCII addresses are refused.
+- `users` is visible to `tt_app` only through an active membership.
+- The last-owner check is correct under REPEATABLE READ and SERIALIZABLE.
+- A `TenantClient` is unusable after its `withTenant` call returns, and `withTenant` cannot be nested.
+- The runtime pools are vetted by asking the database (not by user name) when they are created, in every
+  `TT_ENV`; connection strings with `user`/`password`/`host` overrides or no user are rejected.
+- `db:provision-logins` refuses to adopt roles with other memberships, owned objects, elevated attributes, or
+  the admin connection's own role.
+- The RLS catalog check covers every table the runtime roles can reach, requires exact tenant policies and
+  no PUBLIC policy or privilege.
+- Definer functions pin `pg_temp` last in `search_path`; `TEMPORARY` is revoked from PUBLIC;
+  `system_create_agency` validates its arguments with domain error codes.
 
 ### Fixed
 

@@ -47,8 +47,13 @@ npm run db:provision-logins   # creates/updates the login roles named in DATABAS
 
 `db:provision-logins` takes each login's name and password from those two URLs, makes the first a member of
 `tt_app` and the second of `tt_system`, and is safe to re-run (it also rotates a changed password). The roles
-are cluster-wide; the group roles are created by the migrations, the logins by this command. When
-`TT_ENV=production`, config validation rejects a runtime URL whose user is `tt_owner` or `postgres`.
+are cluster-wide; the group roles are created by the migrations, the logins by this command. It refuses to
+adopt an existing role that has other memberships, owns objects, has elevated attributes or is the admin
+connection's own role. It sends passwords in `CREATE ROLE` / `ALTER ROLE`, which statement logging can capture:
+use it for local development and CI only, never to create production logins. In every `TT_ENV`, creating the
+database pools checks with the database that each login is an unprivileged member of exactly its group role
+and owns nothing; a runtime URL with an empty user or a `user`, `password` or `host` query parameter is
+rejected.
 
 `db:create` and `db:migrate` read `.env` if present; variables already set in the environment win.
 Tests only need `DATABASE_URL_ADMIN` (for example `DATABASE_URL_ADMIN=postgres://... npm test`).

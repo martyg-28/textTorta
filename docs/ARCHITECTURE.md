@@ -44,31 +44,82 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 - Three database roles:
   - `tt_owner`: owns tables, runs migrations. Never used by the application at runtime.
   - `tt_app`: runtime role for tenant-scoped work. No BYPASSRLS. All access goes through
-    `withTenant(agencyId, fn)`, which opens a transaction and calls `set_config('app.agency_id', $1, true)`.
-    With no context set, policies match no rows.
+    `withTenant(agencyId, userId, fn)`, which opens a transaction and sets both `app.agency_id` and
+    `app.user_id` with `set_config(..., true)`. With no context set, policies match no rows.
   - `tt_system`: runtime role for the enumerated cross-tenant operations only (resolve inbound number to
     agency, claim outbox rows, DNC snapshot loads, membership lookup at login). Access is granted through
-    `SECURITY DEFINER` functions or column-limited grants, not blanket table access.
+    `SECURITY DEFINER` functions, not table access.
 - The application also filters by agency in every query. RLS is the backstop, not the only control.
 - Implementation notes (M1a):
   - The policy expression is `agency_id = nullif(current_setting('app.agency_id', true), '')::uuid`. After a
     transaction-local `set_config` ends, the setting reads as `''`, not NULL; the `nullif` makes that
     match no rows instead of raising a cast error. `agencies` is keyed on `id`.
-  - `FORCE ROW LEVEL SECURITY` also binds the table owner, and the `SECURITY DEFINER` functions run as the
-    owner. Each tenant table therefore also has an `owner_access` policy (`TO CURRENT_USER`, always true) so
-    those functions and the last-owner trigger can work. This does not widen runtime access: the owner is
-    never a runtime role and production config rejects it (and `postgres`) as a runtime user.
+  - **Writes go through functions, not grants.** `tt_app` has `SELECT` only on the tenancy tables (never
+    `invites.token_hash`, never `users.auth_subject`). Invites, role changes, removals, agency rename and
+    audit appends are `app_*` `SECURITY DEFINER` functions (migration 0005) that take the agency and the
+    actor from `app.agency_id` / `app.user_id`, never from arguments; lock the agency row (`FOR UPDATE`,
+    then bump `agencies.change_seq`) so every membership and invite change in one agency is serialised and
+    a REPEATABLE READ / SERIALIZABLE transaction on a stale snapshot fails with `40001` instead of
+    deciding wrongly; re-read the actor as an active member after the lock; enforce the rules in SQL (only
+    owner/admin invite, change roles or remove; an admin cannot create owner invites, promote anyone to
+    owner, change or remove an owner, or change their own role; nobody acts on a member of another agency;
+    removed members can do nothing); and write their own audit row. `app_audit_append` does the same for
+    other actions and reserves the `member.`, `invite.`, `agency.`, `system.` and `auth.` prefixes. The
+    TypeScript `can()` check stays in front as the first line of defence. Residual risk: the two settings
+    are session variables set by trusted server code, so code that can run arbitrary SQL as `tt_app` could
+    also call `set_config`; the application must never expose raw SQL to users.
+  - `withTenantNoActor(agencyId, fn)` sets an empty `app.user_id`. It exists for background work that only
+    reads one agency's data (a worker preparing a job): every `app_*` function refuses it. Nothing uses it
+    on behalf of a person.
+  - A `TenantClient` is valid only until its `withTenant` callback settles (later queries reject with
+    `TenantContextError`), and `withTenant` cannot be nested on one pool.
+  - **The `owner_access` policy trade-off.** `FORCE ROW LEVEL SECURITY` also binds the table owner, and the
+    `SECURITY DEFINER` functions run as the owner, so every tenancy table has an `owner_access` policy
+    (`TO CURRENT_USER`, always true). A definer function running as the table owner is therefore a full RLS
+    bypass for whatever it contains, and relies on each function deriving and checking its tenant itself.
+    What contains this today: the owner is never a runtime role, enforced by the pool posture check (below),
+    not by name; the functions pin `search_path = pg_catalog, public, pg_temp`; PUBLIC has no EXECUTE and no
+    TEMPORARY privilege; the catalog audit `findRlsProblems` fails on any table the runtime roles can reach
+    that is not exactly protected. Planned hardening: a dedicated NOLOGIN definer role that owns the
+    functions and has narrow, per-table policies instead of `true`, so a mistake in one function cannot read
+    or write every table.
+  - **Pool posture check.** `createDatabase` is async and, in every `TT_ENV`, asks the database through each
+    pool: `current_user` is not a superuser, has no BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION, owns no
+    relation, function, schema or database, is a member of exactly the expected group role (`tt_app` for the
+    app pool, `tt_system` for the system pool) and no other role, directly or through another role, equals
+    `session_user`, and the two pools use different users. Failure closes both pools and throws
+    `PostureError`. Runtime URLs with an empty user or a `user`, `password`, `host`, `hostaddr`, `port`,
+    `dbname`, `service` or `passfile` query parameter are rejected by config and by `createDatabase`.
   - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email` and
-    `created_at` of users who have a membership row (any status) in the current agency, and nothing else.
-  - `tt_app` has no INSERT on `agencies`/`memberships` and no DELETE anywhere; those writes go through the
-    `system_*` functions. `audit_log` is append-only for runtime roles by grant. `live_sending_enabled` is not
-    tenant-writable.
+    `created_at` of users who have an **active** membership in the current agency (removed members are not
+    visible), and nothing else. `users.email_verified` records the identity provider's assertion;
+    `system_upsert_user(subject, email, email_verified)` writes the two together, and accepting an invite
+    needs a verified email (`email_not_verified`). Addresses are normalised in exactly one place,
+    `normalize_email()` in the database (trim, ASCII lower-case, non-ASCII refused with `email_not_ascii`).
   - `tt_system` has no table privileges. The enumerated functions so far: `system_upsert_user`,
-    `system_list_memberships`, `system_create_agency`, `system_lookup_invite`, `system_accept_invite`.
-  - An agency keeps at least one active owner: a trigger on `memberships` serialises on the agency row, so
-    two concurrent removals or demotions of different owners cannot both succeed.
+    `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain codes),
+    `system_lookup_invite`, `system_accept_invite`.
+  - An agency keeps at least one active owner at any isolation level: the trigger on `memberships` takes the
+    agency lock (a write, not only a lock) before counting. When a member is removed or demoted below admin,
+    their pending invites are revoked by trigger in the same transaction (an owner demoted to admin loses
+    their pending owner invites). An admin cannot revoke or replace an owner invite; re-inviting an address
+    revokes older pending invites only if the actor could have issued them.
   - Login roles are not created by migrations. `npm run db:provision-logins` creates them from
-    `DATABASE_URL` / `DATABASE_URL_SYSTEM` and adds them to `tt_app` / `tt_system`.
+    `DATABASE_URL` / `DATABASE_URL_SYSTEM` and adds them to `tt_app` / `tt_system`. It refuses to adopt an
+    existing role that has any other membership, owns any object, has an elevated attribute, or is the admin
+    connection's own role.
+  - Known limits, recorded deliberately:
+    - **Agencies cannot be deleted.** No foreign key cascades and no role has `DELETE`; offboarding an
+      agency (export, retention, erasure) is a later, explicit feature with its own audited function.
+    - **Bulk import cannot `COPY` into an RLS table**: `COPY FROM` is refused on a table with row-level
+      security, and runtime roles have no write privilege on tenant tables anyway. Imports will `COPY` into a
+      per-job staging table that holds no tenant data beyond the job's own rows and is not readable by other
+      jobs, and then `INSERT ... SELECT` into the tenant table inside `withTenant`, so the tenant policy
+      applies to every inserted row.
+    - **Plaintext passwords in `CREATE ROLE` / `ALTER ROLE` can be captured by statement logging**
+      (`log_statement`, `log_min_duration_statement`, `pg_stat_statements` on some setups). `db:provision-logins`
+      is for local development and CI only. Production logins come from infrastructure code (Secrets Manager
+      with IAM or generated-secret rotation), never from this command.
 
 ## 5. Identity and access
 
@@ -77,6 +128,8 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   `memberships` on every request. Roles: `owner`, `admin`, `agent`.
 - A user may belong to several agencies; the active agency is chosen explicitly and re-validated server-side.
 - Invites: `invites` row (hashed token, role, expiry) plus Cognito `AdminCreateUser` through an `IdentityProvider` port.
+  The identity provider's `email_verified` claim is stored with the email (`system_upsert_user`); an invite can
+  be accepted only by a user whose email matches and is verified.
 - Test issuer: tests sign JWTs with a locally generated key. The issuer is configuration (`AUTH_ISSUER`,
   `AUTH_JWKS_URL`). When `TT_ENV=production` the process refuses to start unless the issuer host matches
   `cognito-idp.<region>.amazonaws.com`.
