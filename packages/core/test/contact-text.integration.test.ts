@@ -95,15 +95,17 @@ describe('K4: text hygiene', () => {
       for (const ch of hidden) {
         for (const [i, column] of ['first_name', 'last_name', 'company'].entries()) {
           const position = [1, 2, 4][i] as number;
-          const args = [`+1415555${3000 + i}`, null, null, null, null, null] as (string | null)[];
+          const args = [`+1415555${3000 + i}`, null, null, null, null, null, 'manual'] as (
+            string | null
+          )[];
           args[position] = `Ann${ch}Lee`;
           expect(
-            await tryQuery(c, 'select app_contact_create($1, $2, $3, $4, $5, $6)', args),
+            await tryQuery(c, 'select app_contact_create($1, $2, $3, $4, $5, $6, $7)', args),
             `${column} ${JSON.stringify(ch)}`,
           ).toMatchObject({ ok: false, message: 'invalid_input' });
         }
         expect(
-          await tryQuery(c, 'select app_contact_create($1, null, null, $2, null, null)', [
+          await tryQuery(c, "select app_contact_create($1, null, null, $2, null, null, 'manual')", [
             '+14155553100',
             `a${ch}b@example.test`,
           ]),
@@ -112,7 +114,7 @@ describe('K4: text hygiene', () => {
         expect(
           await tryQuery(
             c,
-            "select app_contact_create('+14155553101', $1, null, null, null, null)",
+            "select app_contact_create('+14155553101', $1, null, null, null, null, 'manual')",
             [`Ann${ch}`],
           ),
         ).toMatchObject({ ok: false, message: 'invalid_input' });
@@ -121,7 +123,7 @@ describe('K4: text hygiene', () => {
       expect(
         await tryQuery(
           c,
-          "select app_contact_create('+14155553102', 'José', 'Álvarez', null, 'Café Co', null)",
+          "select app_contact_create('+14155553102', 'José', 'Álvarez', null, 'Café Co', null, 'manual')",
         ),
       ).toMatchObject({ ok: true });
     });

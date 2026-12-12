@@ -42,6 +42,7 @@ const REAL_MIGRATIONS = [
   '0012_quota_error_codes.sql',
   '0013_contacts.sql',
   '0014_contact_functions.sql',
+  '0015_contact_search.sql',
 ];
 
 const FIXTURE = {

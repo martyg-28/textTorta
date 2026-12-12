@@ -871,6 +871,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'app_change_member_role',
     'app_contact_create',
     'app_contact_delete',
+    'app_contact_search',
     'app_contact_update',
     'app_invite_member',
     'app_remove_member',
@@ -970,7 +971,10 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
       ].sort(),
     );
     for (const f of cfg.rows) {
-      expect(f.proconfig, f.proname).toEqual(['search_path=pg_catalog, public, pg_temp']);
+      // The search function additionally pins custom plans, so its trigram plan never turns generic.
+      const expected = ['search_path=pg_catalog, public, pg_temp'];
+      if (f.proname === 'app_contact_search') expected.push('plan_cache_mode=force_custom_plan');
+      expect(f.proconfig, f.proname).toEqual(expected);
     }
   });
 
