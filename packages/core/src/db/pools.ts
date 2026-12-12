@@ -77,10 +77,10 @@ export const DEFAULT_TENANT_TIMEOUTS = {
 /** Bounded retry of a whole withTenant call on RetryableError, with full-jitter exponential backoff. */
 export interface RetryOptions {
   /** Total attempts including the first (default 3). */
-  maxAttempts?: number;
+  maxAttempts?: number | undefined;
   /** Backoff ceiling is `baseDelayMs * 2^(attempt-1)`, capped by maxDelayMs; the wait is random in it. */
-  baseDelayMs?: number;
-  maxDelayMs?: number;
+  baseDelayMs?: number | undefined;
+  maxDelayMs?: number | undefined;
 }
 
 export interface PoolOptions extends TenantTimeouts {
