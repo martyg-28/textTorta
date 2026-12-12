@@ -1,0 +1,789 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDatabase, inviteMember, type Database } from '../src';
+import {
+  cleanupTestResources,
+  createTenancyTestDatabase,
+  findUnprotectedTenantTables,
+  type TenancyTestDatabase,
+} from '../src/testing';
+import { addMember, inTx, makeAgency, makeUser, tryQuery, withClient } from './helpers';
+
+const TENANT_TABLES = ['agencies', 'memberships', 'invites', 'audit_log'] as const;
+/** The agency column of each tenant table. */
+const KEY: Record<(typeof TENANT_TABLES)[number], string> = {
+  agencies: 'id',
+  memberships: 'agency_id',
+  invites: 'agency_id',
+  audit_log: 'agency_id',
+};
+
+const dbs: TenancyTestDatabase[] = [];
+let t: TenancyTestDatabase;
+let db: Database;
+let A: string;
+let B: string;
+let aOwner: { userId: string; email: string };
+let bOwner: { userId: string; email: string };
+let shared: { userId: string; email: string };
+
+beforeAll(async () => {
+  t = await createTenancyTestDatabase();
+  dbs.push(t);
+  db = createDatabase({ DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl }, { max: 4 });
+  const a = await makeAgency(db, 'a');
+  const b = await makeAgency(db, 'b');
+  A = a.agencyId;
+  B = b.agencyId;
+  aOwner = a.owner;
+  bOwner = b.owner;
+  // Each agency gets an invite (so invites and audit_log have rows), and one person belongs to both.
+  await inviteMember(
+    db,
+    { userId: aOwner.userId, agencyId: A },
+    { email: 'x@example.com', role: 'agent' },
+  );
+  await inviteMember(
+    db,
+    { userId: bOwner.userId, agencyId: B },
+    { email: 'y@example.com', role: 'agent' },
+  );
+  shared = await makeUser(db, 'shared');
+  await addMember(t.ownerUrl, A, shared.userId, 'agent');
+  await addMember(t.ownerUrl, B, shared.userId, 'agent');
+});
+
+afterAll(async () => {
+  await db.close();
+  await cleanupTestResources(dbs, []);
+});
+
+/** Valid-looking INSERT statements targeting agency `target`, one per tenant table. */
+function insertFor(table: (typeof TENANT_TABLES)[number], target: string, user: string) {
+  switch (table) {
+    case 'agencies':
+      return {
+        sql: 'insert into agencies (id, name, slug) values ($1, $2, $3)',
+        values: [target, 'x', `slug-${target}`],
+      };
+    case 'memberships':
+      return {
+        sql: "insert into memberships (agency_id, user_id, role) values ($1, $2, 'agent')",
+        values: [target, user],
+      };
+    case 'invites':
+      return {
+        sql: `insert into invites (agency_id, email, role, token_hash, expires_at, invited_by)
+              values ($1, 'z@example.com', 'agent', decode(repeat('ab', 32), 'hex'), now() + interval '1 day', $2)`,
+        values: [target, user],
+      };
+    case 'audit_log':
+      return {
+        sql: "insert into audit_log (agency_id, actor_user_id, action) values ($1, $2, 'x')",
+        values: [target, user],
+      };
+  }
+}
+
+describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no agency filter)', () => {
+  it.each(TENANT_TABLES)('%s: unfiltered SELECT returns only agency A rows', async (table) => {
+    await inTx(t.appUrl, A, async (c) => {
+      const key = KEY[table];
+      const all = await c.query<{ k: string }>(`select ${key} as k from ${table}`);
+      expect(all.rows.length).toBeGreaterThan(0);
+      expect(new Set(all.rows.map((r) => r.k))).toEqual(new Set([A]));
+      const b = await c.query(`select ${key} from ${table} where ${key} = $1`, [B]);
+      expect(b.rowCount).toBe(0);
+    });
+  });
+
+  it.each(TENANT_TABLES)('%s: INSERT with agency B id is rejected', async (table) => {
+    await inTx(t.appUrl, A, async (c) => {
+      const { sql, values } = insertFor(table, B, aOwner.userId);
+      const r = await tryQuery(c, sql, values);
+      expect(r.ok).toBe(false);
+    });
+  });
+
+  it.each(TENANT_TABLES)('%s: UPDATE of agency B rows affects nothing or errors', async (table) => {
+    const col: Record<string, string> = {
+      agencies: 'name',
+      memberships: 'updated_at',
+      invites: 'revoked_at',
+      audit_log: 'action',
+    };
+    await inTx(t.appUrl, A, async (c) => {
+      const value =
+        table === 'audit_log' ? "'hacked'" : table === 'agencies' ? "'hacked'" : 'now()';
+      const r = await tryQuery(
+        c,
+        `update ${table} set ${col[table]} = ${value} where ${KEY[table]} = $1`,
+        [B],
+      );
+      if (r.ok) expect(r.rowCount).toBe(0);
+    });
+    const bRows = await withClient(t.ownerUrl, (c) =>
+      c.query(`select 1 from ${table} where ${KEY[table]} = $1`, [B]),
+    );
+    expect(bRows.rowCount).toBeGreaterThan(0);
+    const hacked = await withClient(t.ownerUrl, (c) =>
+      c.query(`select 1 from agencies where name = 'hacked'`),
+    );
+    expect(hacked.rowCount).toBe(0);
+  });
+
+  it.each(TENANT_TABLES)('%s: DELETE of agency B rows affects nothing or errors', async (table) => {
+    const before = await withClient(t.ownerUrl, (c) =>
+      c.query(`select count(*)::int as n from ${table} where ${KEY[table]} = $1`, [B]),
+    );
+    await inTx(t.appUrl, A, async (c) => {
+      const r = await tryQuery(c, `delete from ${table} where ${KEY[table]} = $1`, [B]);
+      if (r.ok) expect(r.rowCount).toBe(0);
+      const all = await tryQuery(c, `delete from ${table}`);
+      expect(all.ok).toBe(false);
+    });
+    const after = await withClient(t.ownerUrl, (c) =>
+      c.query(`select count(*)::int as n from ${table} where ${KEY[table]} = $1`, [B]),
+    );
+    expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+  });
+
+  describe('with write privileges granted temporarily, RLS itself (not just GRANTs) blocks agency B', () => {
+    let rlsDb: TenancyTestDatabase;
+    let a: string;
+    let b: string;
+    let u: string;
+
+    beforeAll(async () => {
+      rlsDb = await createTenancyTestDatabase();
+      dbs.push(rlsDb);
+      const d = createDatabase(
+        { DATABASE_URL: rlsDb.appUrl, DATABASE_URL_SYSTEM: rlsDb.systemUrl },
+        { max: 2 },
+      );
+      try {
+        const ra = await makeAgency(d, 'ra');
+        const rb = await makeAgency(d, 'rb');
+        a = ra.agencyId;
+        b = rb.agencyId;
+        u = ra.owner.userId;
+        await inviteMember(
+          d,
+          { userId: ra.owner.userId, agencyId: a },
+          { email: 'p@example.com', role: 'agent' },
+        );
+        await inviteMember(
+          d,
+          { userId: rb.owner.userId, agencyId: b },
+          { email: 'q@example.com', role: 'agent' },
+        );
+      } finally {
+        await d.close();
+      }
+      await withClient(rlsDb.ownerUrl, async (c) => {
+        // Exactly what a future careless migration might do: blanket write grants.
+        await c.query(
+          'grant insert, update, delete on agencies, memberships, invites, audit_log to tt_app',
+        );
+      });
+    });
+
+    it.each(TENANT_TABLES)(
+      '%s: INSERT for B fails with a row-level security violation',
+      async (table) => {
+        await inTx(rlsDb.appUrl, a, async (c) => {
+          const { sql, values } = insertFor(table, b, u);
+          const r = await tryQuery(c, sql, values);
+          expect(r).toMatchObject({ ok: false });
+          if (!r.ok) expect(r.message).toMatch(/row-level security/);
+        });
+      },
+    );
+
+    it.each(TENANT_TABLES)('%s: UPDATE and DELETE of B rows affect 0 rows', async (table) => {
+      await inTx(rlsDb.appUrl, a, async (c) => {
+        const col =
+          table === 'agencies'
+            ? 'name'
+            : table === 'audit_log'
+              ? 'action'
+              : table === 'invites'
+                ? 'email'
+                : 'role';
+        const val =
+          table === 'agencies'
+            ? 'hacked'
+            : table === 'audit_log'
+              ? 'hacked'
+              : table === 'invites'
+                ? 'h@example.com'
+                : 'owner';
+        const up = await tryQuery(c, `update ${table} set ${col} = $2 where ${KEY[table]} = $1`, [
+          b,
+          val,
+        ]);
+        expect(up).toMatchObject({ ok: true, rowCount: 0 });
+        const del = await tryQuery(c, `delete from ${table} where ${KEY[table]} = $1`, [b]);
+        expect(del).toMatchObject({ ok: true, rowCount: 0 });
+        // Moving an own row into B is blocked by WITH CHECK.
+        const move = await tryQuery(
+          c,
+          `update ${table} set ${KEY[table]} = $1 where ${KEY[table]} = $2`,
+          [b, a],
+        );
+        expect(move.ok).toBe(false);
+        if (!move.ok) expect(move.message).toMatch(/row-level security|violates/);
+      });
+    });
+  });
+});
+
+describe('T2: tt_app with no tenant context sees nothing and cannot insert', () => {
+  it.each(TENANT_TABLES)('%s: zero rows visible, inserts rejected', async (table) => {
+    await withClient(t.appUrl, async (c) => {
+      const r = await c.query(`select ${KEY[table]} from ${table}`);
+      expect(r.rowCount).toBe(0);
+      const ins = insertFor(table, A, aOwner.userId);
+      await expect(c.query(ins.sql, ins.values)).rejects.toThrow(
+        /row-level security|permission denied/,
+      );
+    });
+    // Also inside a transaction, and with the context explicitly set to the empty string.
+    await inTx(t.appUrl, null, async (c) => {
+      expect((await c.query(`select ${KEY[table]} from ${table}`)).rowCount).toBe(0);
+      await c.query("select set_config('app.agency_id', '', true)");
+      expect((await c.query(`select ${KEY[table]} from ${table}`)).rowCount).toBe(0);
+    });
+  });
+
+  it('invites and audit_log inserts fail specifically on row-level security', async () => {
+    for (const table of ['invites', 'audit_log'] as const) {
+      await withClient(t.appUrl, async (c) => {
+        const ins = insertFor(table, A, aOwner.userId);
+        await expect(c.query(ins.sql, ins.values)).rejects.toThrow(/row-level security/);
+      });
+    }
+  });
+
+  it('users is invisible without context', async () => {
+    await withClient(t.appUrl, async (c) => {
+      expect((await c.query('select id from users')).rowCount).toBe(0);
+    });
+  });
+
+  it('a malformed context errors instead of matching anything', async () => {
+    await inTx(t.appUrl, null, async (c) => {
+      await c.query("select set_config('app.agency_id', 'not-a-uuid', true)");
+      await expect(c.query('select agency_id from memberships')).rejects.toThrow(/uuid/);
+    });
+  });
+});
+
+describe('T3: the tenant context never leaks through a pooled connection', () => {
+  let one: Database;
+  beforeAll(() => {
+    one = createDatabase({ DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl }, { max: 1 });
+  });
+  afterAll(async () => {
+    await one.close();
+  });
+
+  const pid = async (): Promise<number> =>
+    (await one.app.query<{ p: number }>('select pg_backend_pid() as p')).rows[0]?.p ?? -1;
+
+  it('withTenant(A) then a raw query on the same connection sees no rows', async () => {
+    const inside = await one.withTenant(A, async (c) => {
+      const rows = await c.query<{ n: number; p: number }>(
+        'select (select count(*) from memberships where agency_id = $1)::int as n, pg_backend_pid() as p',
+        [A],
+      );
+      return rows.rows[0];
+    });
+    expect(inside?.n).toBeGreaterThan(0);
+    const raw = await one.app.query<{ n: number; p: number; ctx: string | null }>(
+      "select (select count(*) from memberships)::int as n, pg_backend_pid() as p, current_setting('app.agency_id', true) as ctx",
+    );
+    expect(raw.rows[0]?.p).toBe(inside?.p);
+    expect(raw.rows[0]?.n).toBe(0);
+    expect(raw.rows[0]?.ctx ?? '').toBe('');
+  });
+
+  it('withTenant(A) then withTenant(B) sees only B', async () => {
+    const seen = async (agency: string): Promise<string[]> =>
+      one.withTenant(agency, async (c) => {
+        const r = await c.query<{ agency_id: string }>(
+          'select distinct agency_id from memberships',
+        );
+        return r.rows.map((x) => x.agency_id);
+      });
+    expect(await seen(A)).toEqual([A]);
+    expect(await seen(B)).toEqual([B]);
+    expect(await seen(A)).toEqual([A]);
+  });
+
+  it('a failing callback rolls back and leaves no context behind', async () => {
+    const before = await pid();
+    await expect(
+      one.withTenant(A, async (c) => {
+        await c.query('select 1');
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(await pid()).toBe(before);
+    const raw = await one.app.query('select count(*)::int as n from memberships');
+    expect(raw.rows[0]?.n).toBe(0);
+  });
+
+  it('a query error inside withTenant does not poison the connection or the context', async () => {
+    await expect(
+      one.withTenant(A, (c) => c.query('select * from no_such_table')),
+    ).rejects.toThrow();
+    const raw = await one.app.query('select count(*)::int as n from memberships');
+    expect(raw.rows[0]?.n).toBe(0);
+  });
+
+  it('rejects a non-UUID agency id before touching the database', async () => {
+    for (const bad of [
+      '',
+      'x',
+      `${A}'; drop table memberships; --`,
+      '00000000-0000-0000-0000-00000000000g',
+    ]) {
+      await expect(one.withTenant(bad, async () => 'ran')).rejects.toThrow(/UUID/);
+    }
+    await expect(one.withTenant(undefined as unknown as string, async () => 'ran')).rejects.toThrow(
+      /UUID/,
+    );
+  });
+
+  it('an unknown but well-formed agency id sees nothing', async () => {
+    const n = await one.withTenant(
+      '00000000-0000-4000-8000-000000000000',
+      async (c) => (await c.query('select count(*)::int as n from memberships')).rows[0]?.n,
+    );
+    expect(n).toBe(0);
+  });
+});
+
+describe('T4: catalog check that every tenant table is protected', () => {
+  it('finds no unprotected tenant table in the migrated schema', async () => {
+    const found = await withClient(t.appUrl, (c) => findUnprotectedTenantTables(c));
+    expect(found).toEqual([]);
+    const seen = await withClient(t.appUrl, async (c) => {
+      const r = await c.query<{ relname: string }>(
+        `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relkind = 'r'
+            and (c.relname = 'agencies' or exists (select 1 from pg_attribute a
+                 where a.attrelid = c.oid and a.attname = 'agency_id' and not a.attisdropped))
+          order by 1`,
+      );
+      return r.rows.map((x) => x.relname);
+    });
+    expect(seen).toEqual(['agencies', 'audit_log', 'invites', 'memberships']);
+  });
+
+  it('users and the agency-keyed tables all have RLS enabled and forced', async () => {
+    const r = await withClient(t.appUrl, (c) =>
+      c.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `select relname, relrowsecurity, relforcerowsecurity from pg_class
+          where relname in ('users','agencies','memberships','invites','audit_log') and relkind = 'r'`,
+      ),
+    );
+    expect(r.rowCount).toBe(5);
+    for (const row of r.rows) {
+      expect(row.relrowsecurity, row.relname).toBe(true);
+      expect(row.relforcerowsecurity, row.relname).toBe(true);
+    }
+  });
+
+  describe('the checker reports deliberately unprotected tables', () => {
+    let scratch: TenancyTestDatabase;
+    beforeAll(async () => {
+      scratch = await createTenancyTestDatabase();
+      dbs.push(scratch);
+    });
+
+    it('reports a table with agency_id and no RLS, one without FORCE, and one lacking WITH CHECK', async () => {
+      await withClient(scratch.ownerUrl, async (c) => {
+        await c.query('create table naked (id int, agency_id uuid not null)');
+        await c.query('create table unforced (id int, agency_id uuid not null)');
+        await c.query('alter table unforced enable row level security');
+        await c.query(`create policy p on unforced for all to tt_app
+          using (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)
+          with check (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)`);
+        await c.query('create table nocheck (id int, agency_id uuid not null)');
+        await c.query('alter table nocheck enable row level security');
+        await c.query('alter table nocheck force row level security');
+        await c.query(`create policy p on nocheck for all to tt_app
+          using (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)`);
+        await c.query('create table wrongpolicy (id int, agency_id uuid not null)');
+        await c.query('alter table wrongpolicy enable row level security');
+        await c.query('alter table wrongpolicy force row level security');
+        await c.query(
+          'create policy p on wrongpolicy for all to tt_app using (true) with check (true)',
+        );
+        const found = await findUnprotectedTenantTables(c);
+        const byTable = Object.fromEntries(found.map((f) => [f.table, f.problems.join(' | ')]));
+        expect(Object.keys(byTable).sort()).toEqual([
+          'naked',
+          'nocheck',
+          'unforced',
+          'wrongpolicy',
+        ]);
+        expect(byTable.naked).toMatch(/not enabled/);
+        expect(byTable.unforced).toMatch(/not forced/);
+        expect(byTable.nocheck).toMatch(/WITH CHECK/);
+        expect(byTable.wrongpolicy).toMatch(/WITH CHECK/);
+      });
+    });
+  });
+});
+
+describe('T5: tt_app privilege boundaries', () => {
+  it('cannot SET ROLE to the owner or tt_system, nor impersonate via SET SESSION AUTHORIZATION', async () => {
+    await withClient(t.appUrl, async (c) => {
+      for (const role of ['tt_owner', 'tt_system', 'postgres']) {
+        await expect(c.query(`set role ${role}`), role).rejects.toThrow(
+          /permission denied|does not exist/,
+        );
+      }
+      await expect(c.query('set session authorization tt_owner')).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+  });
+
+  it('is neither superuser nor BYPASSRLS, and belongs only to tt_app', async () => {
+    await withClient(t.appUrl, async (c) => {
+      const me = await c.query<{
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+        rolcreaterole: boolean;
+        rolcreatedb: boolean;
+      }>(
+        'select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = current_user',
+      );
+      expect(me.rows[0]).toEqual({
+        rolsuper: false,
+        rolbypassrls: false,
+        rolcreaterole: false,
+        rolcreatedb: false,
+      });
+      const groups = await c.query<{ rolname: string }>(
+        `select r.rolname from pg_auth_members m join pg_roles r on r.oid = m.roleid
+          join pg_roles u on u.oid = m.member where u.rolname = current_user order by 1`,
+      );
+      expect(groups.rows.map((g) => g.rolname)).toEqual(['tt_app']);
+    });
+  });
+
+  it('group roles are NOLOGIN, NOSUPERUSER, NOBYPASSRLS', async () => {
+    await withClient(t.appUrl, async (c) => {
+      const r = await c.query(
+        `select rolname, rolcanlogin, rolsuper, rolbypassrls from pg_roles where rolname in ('tt_app','tt_system') order by 1`,
+      );
+      expect(r.rows).toEqual([
+        { rolname: 'tt_app', rolcanlogin: false, rolsuper: false, rolbypassrls: false },
+        { rolname: 'tt_system', rolcanlogin: false, rolsuper: false, rolbypassrls: false },
+      ]);
+    });
+  });
+
+  it('cannot disable, un-force or alter row level security or policies', async () => {
+    await withClient(t.appUrl, async (c) => {
+      for (const table of [...TENANT_TABLES, 'users']) {
+        for (const stmt of [
+          `alter table ${table} disable row level security`,
+          `alter table ${table} no force row level security`,
+          `drop policy ${table === 'users' ? 'agency_members_only' : 'tenant_isolation'} on ${table}`,
+          `create policy sneaky on ${table} for all to tt_app using (true)`,
+          `drop table ${table}`,
+          `alter table ${table} owner to tt_app`,
+        ]) {
+          await expect(c.query(stmt), stmt).rejects.toThrow(/must be owner|permission denied/);
+        }
+      }
+      await expect(c.query('create table public.evil (id int)')).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+  });
+
+  it('cannot bypass policies with row_security = off', async () => {
+    await inTx(t.appUrl, A, async (c) => {
+      await c.query('set local row_security = off');
+      const r = await tryQuery(c, 'select agency_id from memberships');
+      // With row_security off, PostgreSQL errors for non-owners rather than returning unfiltered rows.
+      expect(r.ok).toBe(false);
+    });
+  });
+
+  it('cannot UPDATE, DELETE or TRUNCATE audit_log, even for its own agency', async () => {
+    await inTx(t.appUrl, A, async (c) => {
+      for (const stmt of [
+        'update audit_log set action = $1',
+        'delete from audit_log',
+        'truncate audit_log',
+        "update audit_log set detail = $1::jsonb where agency_id = current_setting('app.agency_id')::uuid",
+      ]) {
+        const r = await tryQuery(c, stmt, stmt.includes('$1') ? ['{}'] : []);
+        expect(r, stmt).toMatchObject({ ok: false });
+        if (!r.ok) expect(r.message).toMatch(/permission denied/);
+      }
+      expect((await c.query('select 1 from audit_log')).rowCount).toBeGreaterThan(0);
+    });
+  });
+
+  it('can append to audit_log for its own agency only', async () => {
+    await inTx(t.appUrl, A, async (c) => {
+      const ok = await tryQuery(
+        c,
+        "insert into audit_log (agency_id, action) values ($1, 'test.append')",
+        [A],
+      );
+      expect(ok.ok).toBe(true);
+      const bad = await tryQuery(
+        c,
+        "insert into audit_log (agency_id, action) values ($1, 'test.append')",
+        [B],
+      );
+      expect(bad.ok).toBe(false);
+    });
+  });
+
+  it('table privileges are minimal: no DELETE anywhere, no INSERT on agencies/memberships/users', async () => {
+    const rows = await withClient(t.appUrl, (c) =>
+      c.query<{ t: string; priv: string; ok: boolean }>(
+        `select t, priv, has_table_privilege('tt_app', t, priv) as ok
+           from unnest(array['agencies','users','memberships','invites','audit_log']) t,
+                unnest(array['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) priv`,
+      ),
+    );
+    const granted = rows.rows
+      .filter((r) => r.ok)
+      .map((r) => `${r.t}:${r.priv}`)
+      .sort();
+    // Whole-table privileges only; column-level UPDATE/INSERT grants are listed separately below.
+    expect(granted).toEqual([]);
+    const cols = await withClient(t.appUrl, (c) =>
+      c.query<{ table_name: string; column_name: string; privilege_type: string }>(
+        `select table_name, column_name, privilege_type from information_schema.column_privileges
+          where grantee = 'tt_app' and table_schema = 'public'
+          order by table_name, privilege_type, column_name`,
+      ),
+    );
+    const byKey = new Map<string, string[]>();
+    for (const r of cols.rows) {
+      const k = `${r.table_name}:${r.privilege_type}`;
+      byKey.set(k, [...(byKey.get(k) ?? []), r.column_name]);
+    }
+    expect(byKey.get('agencies:UPDATE')).toEqual(['name']);
+    expect(byKey.get('memberships:UPDATE')?.sort()).toEqual(['role', 'status', 'updated_at']);
+    expect(byKey.get('invites:UPDATE')).toEqual(['revoked_at']);
+    expect(byKey.get('invites:INSERT')?.sort()).toEqual([
+      'agency_id',
+      'email',
+      'expires_at',
+      'invited_by',
+      'role',
+      'token_hash',
+    ]);
+    expect(byKey.get('audit_log:INSERT')?.sort()).toEqual([
+      'action',
+      'actor_user_id',
+      'agency_id',
+      'detail',
+    ]);
+    expect(byKey.has('audit_log:UPDATE')).toBe(false);
+    expect(byKey.has('users:UPDATE')).toBe(false);
+    expect(byKey.has('users:INSERT')).toBe(false);
+    expect(byKey.get('users:SELECT')?.sort()).toEqual(['created_at', 'email', 'id']);
+    expect(byKey.get('invites:SELECT')).not.toContain('token_hash');
+    for (const k of byKey.keys()) expect(k).not.toMatch(/DELETE|TRUNCATE/);
+  });
+
+  describe('users exposure (the only intended path)', () => {
+    it('in agency A context it sees exactly the (id, email, created_at) of people with a membership in A', async () => {
+      await inTx(t.appUrl, A, async (c) => {
+        const r = await c.query<{ id: string; email: string }>(
+          'select id, email from users order by email',
+        );
+        const ids = new Set(r.rows.map((x) => x.id));
+        expect(ids).toEqual(new Set([aOwner.userId, shared.userId]));
+        expect(ids.has(bOwner.userId)).toBe(false);
+        const members = await c.query<{ user_id: string }>('select user_id from memberships');
+        expect(new Set(members.rows.map((m) => m.user_id))).toEqual(ids);
+      });
+    });
+
+    it('a person who belongs to both agencies is visible from both; nobody else crosses over', async () => {
+      await inTx(t.appUrl, B, async (c) => {
+        const ids = new Set(
+          (await c.query<{ id: string }>('select id from users')).rows.map((x) => x.id),
+        );
+        expect(ids).toEqual(new Set([bOwner.userId, shared.userId]));
+      });
+    });
+
+    it('auth_subject is never readable, and users cannot be written', async () => {
+      await inTx(t.appUrl, A, async (c) => {
+        for (const stmt of [
+          'select auth_subject from users',
+          'select * from users',
+          'update users set email = $1',
+          'delete from users',
+          "insert into users (auth_subject, email) values ('s', 'e@example.com')",
+        ]) {
+          const r = await tryQuery(c, stmt, stmt.includes('$1') ? ['e@example.com'] : []);
+          expect(r, stmt).toMatchObject({ ok: false });
+          if (!r.ok) expect(r.message, stmt).toMatch(/permission denied/);
+        }
+      });
+    });
+
+    it('looking up a user by id from another agency returns nothing', async () => {
+      await inTx(t.appUrl, A, async (c) => {
+        expect(
+          (await c.query('select id from users where id = $1', [bOwner.userId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await c.query('select id from users where email = $1', [bOwner.email])).rowCount,
+        ).toBe(0);
+      });
+    });
+  });
+});
+
+describe('T6: tt_system is limited to the enumerated functions', () => {
+  const SYSTEM_FUNCTIONS = [
+    'system_accept_invite',
+    'system_create_agency',
+    'system_list_memberships',
+    'system_lookup_invite',
+    'system_upsert_user',
+  ];
+
+  it('cannot read or write any table directly, including schema_migrations', async () => {
+    await withClient(t.systemUrl, async (c) => {
+      for (const table of [
+        'agencies',
+        'users',
+        'memberships',
+        'invites',
+        'audit_log',
+        'schema_migrations',
+      ]) {
+        await expect(c.query(`select * from ${table}`), table).rejects.toThrow(/permission denied/);
+        await expect(c.query(`select count(*) from ${table}`), table).rejects.toThrow(
+          /permission denied/,
+        );
+        await expect(c.query(`delete from ${table}`), table).rejects.toThrow(/permission denied/);
+      }
+      await expect(
+        c.query("insert into audit_log (agency_id, action) values ($1, 'x')", [A]),
+      ).rejects.toThrow(/permission denied/);
+      await expect(c.query('update memberships set role = $1', ['owner'])).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+  });
+
+  it('has no table privileges at all', async () => {
+    const r = await withClient(t.systemUrl, (c) =>
+      c.query<{ n: number }>(
+        `select count(*)::int as n from information_schema.role_table_grants
+          where grantee in ('tt_system', current_user) and table_schema = 'public'`,
+      ),
+    );
+    expect(r.rows[0]?.n).toBe(0);
+  });
+
+  it('can execute exactly the enumerated functions among the application functions', async () => {
+    const rows = await withClient(t.systemUrl, (c) =>
+      c.query<{ proname: string; sys: boolean; app: boolean; definer: boolean; owner: string }>(
+        `select p.proname,
+                has_function_privilege('tt_system', p.oid, 'EXECUTE') as sys,
+                has_function_privilege('tt_app', p.oid, 'EXECUTE') as app,
+                p.prosecdef as definer,
+                pg_get_userbyid(p.proowner) as owner
+           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'public'
+            and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+          order by 1`,
+      ),
+    );
+    const executableBySystem = rows.rows.filter((r) => r.sys).map((r) => r.proname);
+    expect(executableBySystem).toEqual(SYSTEM_FUNCTIONS);
+    // tt_app can execute none of the application functions (system or trigger).
+    expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual([]);
+    // Every system function is SECURITY DEFINER and owned by the table owner.
+    const tableOwner = await withClient(t.systemUrl, (c) =>
+      c.query<{ o: string }>(
+        "select tableowner as o from pg_tables where tablename = 'memberships'",
+      ),
+    );
+    for (const f of rows.rows.filter((r) => SYSTEM_FUNCTIONS.includes(r.proname))) {
+      expect(f.definer, f.proname).toBe(true);
+      expect(f.owner, f.proname).toBe(tableOwner.rows[0]?.o);
+    }
+    // And each has a pinned search_path.
+    const cfg = await withClient(t.systemUrl, (c) =>
+      c.query<{ proname: string; proconfig: string[] | null }>(
+        `select p.proname, p.proconfig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'public' and p.prosecdef order by 1`,
+      ),
+    );
+    expect(cfg.rowCount).toBeGreaterThanOrEqual(7);
+    for (const f of cfg.rows)
+      expect(f.proconfig, f.proname).toContain('search_path=pg_catalog, public');
+  });
+
+  it('tt_app cannot call any system function; tt_system cannot call trigger functions', async () => {
+    await withClient(t.appUrl, async (c) => {
+      const calls = [
+        ['select * from system_upsert_user($1, $2)', ['s', 'e@example.com']],
+        ['select * from system_list_memberships($1)', [aOwner.userId]],
+        ['select system_create_agency($1, $2, $3)', [aOwner.userId, 'n', 'nn']],
+        ['select * from system_lookup_invite($1)', [Buffer.alloc(32)]],
+        ['select * from system_accept_invite($1, $2)', [Buffer.alloc(32), aOwner.userId]],
+      ] as const;
+      for (const [sql, values] of calls) {
+        await expect(c.query(sql, [...values]), sql).rejects.toThrow(
+          /permission denied for function/,
+        );
+      }
+    });
+    await withClient(t.systemUrl, async (c) => {
+      await expect(c.query('select memberships_keep_owner()')).rejects.toThrow(
+        /permission denied for function/,
+      );
+      await expect(c.query('select agencies_require_owner()')).rejects.toThrow(
+        /permission denied for function/,
+      );
+    });
+  });
+
+  it('cannot SET ROLE to the owner or tt_app', async () => {
+    await withClient(t.systemUrl, async (c) => {
+      for (const role of ['tt_owner', 'tt_app', 'postgres']) {
+        await expect(c.query(`set role ${role}`), role).rejects.toThrow(
+          /permission denied|does not exist/,
+        );
+      }
+    });
+  });
+
+  it('system functions do not let a caller read other tenants beyond their documented output', async () => {
+    const m = await db.system.listMemberships(shared.userId);
+    expect(m.map((x) => x.agencyId).sort()).toEqual([A, B].sort());
+    expect(await db.system.listMemberships('00000000-0000-4000-8000-000000000000')).toEqual([]);
+  });
+});
+
+describe('T6b: the pool wiring uses the intended logins', () => {
+  it('app pool connects as the tt_app login and system pool as the tt_system login', async () => {
+    const app = await db.app.query<{ u: string }>('select current_user as u');
+    const sys = await db.systemPool.query<{ u: string }>('select current_user as u');
+    expect(app.rows[0]?.u).toBe('tt_app_test_login');
+    expect(sys.rows[0]?.u).toBe('tt_system_test_login');
+  });
+});
