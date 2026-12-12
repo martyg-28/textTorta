@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  DomainError,
   INVITE_TTL_DAYS,
   acceptInvite,
   audit,
@@ -13,7 +12,6 @@ import {
   removeMember,
   type Actor,
   type Database,
-  type DomainErrorCode,
   type Role,
 } from '../src';
 import { cleanupTestResources, type TenancyTestDatabase } from '../src/testing';
@@ -26,6 +24,7 @@ import {
   unique,
   withClient,
   type Team,
+  code,
 } from './helpers';
 
 const dbs: TenancyTestDatabase[] = [];
@@ -40,15 +39,6 @@ afterAll(async () => {
   await db.close();
   await cleanupTestResources(dbs, []);
 });
-
-const code = async (p: Promise<unknown>): Promise<DomainErrorCode | 'ok' | 'other'> => {
-  try {
-    await p;
-    return 'ok';
-  } catch (e) {
-    return e instanceof DomainError ? e.code : 'other';
-  }
-};
 
 const actor = (userId: string, agencyId: string): Actor => ({ userId, agencyId });
 
@@ -244,9 +234,9 @@ describe('T7: service-level RBAC', () => {
 
   it('rejects malformed ids and roles before reaching the database', async () => {
     const x = await team();
-    expect(
-      await code(removeMember(db, actor(x.owner.userId, x.agencyId), { targetUserId: 'nope' })),
-    ).toBe('other');
+    await expect(
+      removeMember(db, actor(x.owner.userId, x.agencyId), { targetUserId: 'nope' }),
+    ).rejects.toThrow(new TypeError('targetUserId must be a UUID'));
     expect(
       await code(
         inviteMember(db, actor(x.owner.userId, x.agencyId), { email: 'bad', role: 'agent' }),
@@ -408,7 +398,10 @@ describe('T7: service-level RBAC', () => {
         await c.query("insert into agencies (name, slug) values ('Orphan', $1)", [
           unique('orphan').toLowerCase(),
         ]);
-        await expect(c.query('commit')).rejects.toThrow(/last_owner/);
+        await expect(c.query('commit')).rejects.toMatchObject({
+          code: 'TT002',
+          message: 'last_owner',
+        });
       });
     });
   });

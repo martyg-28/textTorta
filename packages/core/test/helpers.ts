@@ -1,5 +1,13 @@
 import pg from 'pg';
-import { createDatabase, registerAgency, type Actor, type Database, type Role } from '../src';
+import {
+  DomainError,
+  createDatabase,
+  registerAgency,
+  type Actor,
+  type Database,
+  type DomainErrorCode,
+  type Role,
+} from '../src';
 import { createTenancyTestDatabase, type TenancyTestDatabase } from '../src/testing';
 
 export async function newTenancyDb(
@@ -140,4 +148,14 @@ export async function makeTeam(db: Database, ownerUrl: string, label = 'team'): 
   await addMember(ownerUrl, agencyId, admin.userId, 'admin');
   await addMember(ownerUrl, agencyId, agent.userId, 'agent');
   return { agencyId, owner, admin, agent };
+}
+
+/** 'ok' when `p` resolves, the DomainError code when it rejects with one, else 'other'. */
+export async function code(p: Promise<unknown>): Promise<DomainErrorCode | 'ok' | 'other'> {
+  try {
+    await p;
+    return 'ok';
+  } catch (e) {
+    return e instanceof DomainError ? e.code : 'other';
+  }
 }

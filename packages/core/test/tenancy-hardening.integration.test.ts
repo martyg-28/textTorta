@@ -1,7 +1,6 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  DomainError,
   acceptInvite,
   hashInviteToken,
   inviteMember,
@@ -21,6 +20,7 @@ import {
   pgError,
   unique,
   withClient,
+  code,
 } from './helpers';
 
 const dbs: TenancyTestDatabase[] = [];
@@ -35,15 +35,6 @@ afterAll(async () => {
   await db.close();
   await cleanupTestResources(dbs, []);
 });
-
-const code = async (p: Promise<unknown>): Promise<DomainErrorCode | 'ok' | 'other'> => {
-  try {
-    await p;
-    return 'ok';
-  } catch (e) {
-    return e instanceof DomainError ? e.code : 'other';
-  }
-};
 
 describe('D3: email verification and the single normalisation point', () => {
   it('stores the verified flag as asserted, and updates email and flag together', async () => {

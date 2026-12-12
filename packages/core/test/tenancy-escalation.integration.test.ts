@@ -9,10 +9,18 @@ import {
   acceptInvite,
   type Database,
   type DomainErrorCode,
-  DomainError,
 } from '../src';
 import { cleanupTestResources, type TenancyTestDatabase } from '../src/testing';
-import { inTx, makeTeam, makeUser, newTenancyDb, tryQuery, withClient, type Team } from './helpers';
+import {
+  inTx,
+  makeTeam,
+  makeUser,
+  newTenancyDb,
+  tryQuery,
+  withClient,
+  type Team,
+  code,
+} from './helpers';
 
 const dbs: TenancyTestDatabase[] = [];
 let t: TenancyTestDatabase;
@@ -29,15 +37,6 @@ afterAll(async () => {
 
 const hash = (): Buffer => randomBytes(32);
 const email = (label: string): string => `${label}-${randomBytes(4).toString('hex')}@example.com`;
-
-const code = async (p: Promise<unknown>): Promise<DomainErrorCode | 'ok' | 'other'> => {
-  try {
-    await p;
-    return 'ok';
-  } catch (e) {
-    return e instanceof DomainError ? e.code : 'other';
-  }
-};
 
 /** Run `sql` as the tt_app login in `agencyId` acting as `userId`; the transaction is rolled back. */
 async function asApp(
