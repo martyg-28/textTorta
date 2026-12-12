@@ -101,6 +101,13 @@ describe('B2: startup refuses invalid configuration', () => {
       }
     });
 
+    it('H6: prints no warning when the exemption flags are set but the issuer is a Cognito one', () => {
+      const r = runStartup({ ...good, TT_ENV: 'test', TT_ALLOW_TEST_ISSUER: '1' });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('STARTED');
+      expect(r.stderr).not.toContain('TEST IDENTITY PROVIDER');
+    });
+
     it('prints no such warning for a Cognito issuer in production', () => {
       const r = runStartup(good);
       expect(r.status).toBe(0);

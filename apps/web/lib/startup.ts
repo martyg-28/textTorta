@@ -1,11 +1,12 @@
-import { ConfigError } from '@texttorta/core';
+import { ConfigError, isCognitoIssuer } from '@texttorta/core';
 import { loadWebConfig } from './app';
 
 /** Validate the whole configuration; on failure print the offending variable names (never values) and exit 1. */
 export function checkStartupConfig(env: NodeJS.ProcessEnv = process.env): void {
   try {
     const { auth } = loadWebConfig(env);
-    if (auth.testIssuerAllowed) {
+    // Only when the issuer really is a non-Cognito one: the flag alone changes nothing for a Cognito issuer.
+    if (auth.testIssuerAllowed && !isCognitoIssuer(auth.issuer)) {
       // On every boot, on purpose: a production build that accepts a test identity provider can be signed in to
       // as anyone, so whoever reads the logs must be able to see it.
       console.warn(
