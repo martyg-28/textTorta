@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import pg from 'pg';
 import { loadAdminConfig } from '../config';
+import { migrate } from '../migrate';
+import { provisionLogins } from '../migrate/provision-logins';
 
 export interface TestDatabase {
   name: string;
@@ -93,4 +95,95 @@ export async function sweepStaleTestDatabases(
     await client.end();
   }
   return dropped;
+}
+
+/** Local-test-only login credentials. Not secrets: they exist only on throwaway local clusters. */
+export const TEST_APP_LOGIN = { name: 'tt_app_test_login', password: 'tt_app_test_login' };
+export const TEST_SYSTEM_LOGIN = { name: 'tt_system_test_login', password: 'tt_system_test_login' };
+
+export interface TenancyTestDatabase extends TestDatabase {
+  /** Owner connection (the migration role). Setup only; assertions use appUrl/systemUrl. */
+  ownerUrl: string;
+  /** Connection as the tt_app login. */
+  appUrl: string;
+  /** Connection as the tt_system login. */
+  systemUrl: string;
+}
+
+function withCredentials(url: string, login: { name: string; password: string }): string {
+  const parsed = new URL(url);
+  parsed.username = login.name;
+  parsed.password = login.password;
+  return parsed.toString();
+}
+
+/**
+ * A throwaway database that is fully migrated, with the tt_app and tt_system test logins provisioned.
+ * Needs DATABASE_URL_ADMIN (fails loudly without it).
+ */
+export async function createTenancyTestDatabase(env = process.env): Promise<TenancyTestDatabase> {
+  const { DATABASE_URL_ADMIN } = loadAdminConfig(env);
+  const db = await createTestDatabase(env);
+  try {
+    await migrate({ databaseUrl: db.url });
+    await provisionLogins(DATABASE_URL_ADMIN, [
+      { ...TEST_APP_LOGIN, group: 'tt_app' },
+      { ...TEST_SYSTEM_LOGIN, group: 'tt_system' },
+    ]);
+  } catch (error) {
+    await db.drop().catch(() => undefined);
+    throw error;
+  }
+  return {
+    ...db,
+    ownerUrl: db.url,
+    appUrl: withCredentials(db.url, TEST_APP_LOGIN),
+    systemUrl: withCredentials(db.url, TEST_SYSTEM_LOGIN),
+  };
+}
+
+export interface UnprotectedTable {
+  table: string;
+  problems: string[];
+}
+
+/**
+ * Catalog check for tenant isolation: every table in schema public that has an agency_id column, plus
+ * `agencies`, must have ENABLE and FORCE ROW LEVEL SECURITY and a policy for tt_app that has both
+ * USING and WITH CHECK referring to app.agency_id. Returns the tables that fall short.
+ */
+export async function findUnprotectedTenantTables(client: pg.Client): Promise<UnprotectedTable[]> {
+  const { rows } = await client.query<{
+    relname: string;
+    relrowsecurity: boolean;
+    relforcerowsecurity: boolean;
+    has_policy: boolean;
+  }>(`
+    SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+      EXISTS (
+        SELECT 1 FROM pg_policy p
+        WHERE p.polrelid = c.oid
+          AND p.polcmd = '*'
+          AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL
+          AND pg_get_expr(p.polqual, p.polrelid) LIKE '%app.agency_id%'
+          AND pg_get_expr(p.polwithcheck, p.polrelid) LIKE '%app.agency_id%'
+          AND (p.polroles = '{0}'::oid[]
+               OR (SELECT oid FROM pg_roles WHERE rolname = 'tt_app') = ANY (p.polroles))
+      ) AS has_policy
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+      AND (c.relname = 'agencies'
+           OR EXISTS (SELECT 1 FROM pg_attribute a
+                      WHERE a.attrelid = c.oid AND a.attname = 'agency_id'
+                        AND a.attnum > 0 AND NOT a.attisdropped))
+    ORDER BY c.relname`);
+  return rows.flatMap((r) => {
+    const problems: string[] = [];
+    if (!r.relrowsecurity) problems.push('row level security is not enabled');
+    if (!r.relforcerowsecurity) problems.push('row level security is not forced');
+    if (!r.has_policy)
+      problems.push('no tt_app policy with both USING and WITH CHECK on app.agency_id');
+    return problems.length > 0 ? [{ table: r.relname, problems }] : [];
+  });
 }
