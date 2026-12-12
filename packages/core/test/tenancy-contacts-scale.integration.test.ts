@@ -231,7 +231,8 @@ describe('M2a: search and pagination on 200,000 contacts use indexes and answer 
       `${given} ${surname}`,
       'company 4999',
       surname.slice(0, 4),
-      given,
+      // A fixed common first name: the sampled one can be two letters, which a name search refuses.
+      'fay',
       'company',
     ]) {
       const ms = await timeIt(`name ${q}`, () => listContacts(db, actor(), { q }));
