@@ -18,8 +18,20 @@
 -- range), and the lower-case name columns below. pg_trgm similarity() is still used, but only to ORDER the
 -- few rows a range scan returns, which is not a condition and has no such restriction.
 
+-- Characters that must never be stored in a contact field, because they are invisible or break a
+-- single-line value: C0 and C1 control characters (U+0000-U+001F, U+007F-U+009F, so also tab, line feed and
+-- carriage return), the line and paragraph separators U+2028 and U+2029, zero-width characters (U+200B to
+-- U+200D, U+2060, U+FEFF) and Unicode noncharacters (U+FDD0-U+FDEF and U+xFFFE, U+xFFFF of every plane). The
+-- TypeScript twin is hasNoHiddenCharacters in packages/core/src/text.ts; a test compares both over every code
+-- point. They are refused, not stripped: a name that contains one is not what the person meant to type.
+CREATE FUNCTION contact_text_has_hidden(p_value text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT p_value ~ '[\u0001-\u001F\u007F-\u009F\u2028\u2029\u200B-\u200D\u2060\uFEFF\uFDD0-\uFDEF\uFFFE\uFFFF\U0001FFFE\U0001FFFF\U0002FFFE\U0002FFFF\U0003FFFE\U0003FFFF\U0004FFFE\U0004FFFF\U0005FFFE\U0005FFFF\U0006FFFE\U0006FFFF\U0007FFFE\U0007FFFF\U0008FFFE\U0008FFFF\U0009FFFE\U0009FFFF\U000AFFFE\U000AFFFF\U000BFFFE\U000BFFFF\U000CFFFE\U000CFFFF\U000DFFFE\U000DFFFF\U000EFFFE\U000EFFFF\U000FFFFE\U000FFFFF\U0010FFFE\U0010FFFF]'
+$$;
+
 -- Free-text contact fields (names, company): bidirectional control characters removed, whitespace trimmed,
--- empty means absent (NULL), longer than p_max characters is invalid_input. IMMUTABLE so the table CHECK
+-- empty means absent (NULL), a control, zero-width or noncharacter code point (contact_text_has_hidden) or
+-- more than p_max characters is invalid_input. IMMUTABLE so the table CHECK
 -- can use it; the functions in 0014 call it to store exactly what the CHECK accepts.
 CREATE FUNCTION normalize_contact_text(p_value text, p_max integer) RETURNS text
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -28,6 +40,9 @@ DECLARE
 BEGIN
   IF p_value IS NULL THEN
     RETURN NULL;
+  END IF;
+  IF public.contact_text_has_hidden(p_value) THEN
+    RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;
   v := regexp_replace(
          regexp_replace(p_value, E'[\u202A-\u202E\u2066-\u2069]', '', 'g'),
@@ -90,7 +105,8 @@ CREATE TABLE contacts (
   -- Always lower-case ASCII (normalize_email). Collation "C" makes comparisons bytewise: a prefix search is
   -- a range, in any database locale.
   email      text COLLATE "C" CONSTRAINT contacts_email_check
-                         CHECK (email IS NULL OR (email = normalize_email(email))),
+                         CHECK (email IS NULL OR (email = normalize_email(email)
+                                                  AND NOT contact_text_has_hidden(email))),
   company    text        CONSTRAINT contacts_company_check
                          CHECK (company IS NOT DISTINCT FROM normalize_contact_text(company, 200)),
   region     text        CONSTRAINT contacts_region_check CHECK (region IS NULL OR is_us_region(region)),

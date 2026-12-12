@@ -9,7 +9,7 @@ import { DomainError, contacts, isUuid } from '../db';
 import type { ContactFields, Database, TenantClient } from '../db';
 import { normalizePhone } from '../phone';
 import { can, type Action } from '../rbac';
-import { isCleanText } from '../text';
+import { hasNoHiddenCharacters, isCleanText } from '../text';
 import type { Actor } from './index';
 
 /**
@@ -31,13 +31,17 @@ function uuidArg(value: unknown): string {
 
 const optionalText = (value: unknown): string | null | undefined => {
   if (value === undefined || value === null) return value;
-  if (typeof value !== 'string' || !isCleanText(value)) throw new DomainError('invalid_input');
+  if (typeof value !== 'string' || !isCleanText(value) || !hasNoHiddenCharacters(value)) {
+    throw new DomainError('invalid_input');
+  }
   return value;
 };
 
 /** E.164 for whatever the person typed, or DomainError('invalid_phone') carrying the reason. */
 export function phoneArg(value: unknown): string {
-  if (typeof value !== 'string' || !isCleanText(value)) throw new DomainError('invalid_input');
+  if (typeof value !== 'string' || !isCleanText(value) || !hasNoHiddenCharacters(value)) {
+    throw new DomainError('invalid_input');
+  }
   const result = normalizePhone(value);
   if (!result.ok) throw new DomainError('invalid_phone', { reason: result.reason });
   return result.e164;

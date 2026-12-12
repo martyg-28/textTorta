@@ -36,6 +36,9 @@ BEGIN
   IF p_email IS NULL OR btrim(p_email, E' \t\r\n') = '' THEN
     RETURN NULL;
   END IF;
+  IF public.contact_text_has_hidden(p_email) THEN
+    RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_email';
+  END IF;
   RETURN public.normalize_email(p_email);
 END
 $$;
@@ -230,6 +233,7 @@ REVOKE ALL ON FUNCTION internal_contact_region(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_contact_phone(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION normalize_contact_text(text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_phone_rejection(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION contact_text_has_hidden(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION is_us_region(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_create(text, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_update(uuid, jsonb) FROM PUBLIC;

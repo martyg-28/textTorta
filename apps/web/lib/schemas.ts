@@ -1,4 +1,10 @@
-import { DomainError, ROLES, hasNoBidiControls, isCleanText } from '@texttorta/core';
+import {
+  DomainError,
+  ROLES,
+  hasNoBidiControls,
+  hasNoHiddenCharacters,
+  isCleanText,
+} from '@texttorta/core';
 import { z } from 'zod';
 
 /**
@@ -6,6 +12,9 @@ import { z } from 'zod';
  * (no lone surrogate). PostgreSQL cannot store either, so without this they surfaced as HTTP 500. It also
  * refuses Unicode bidirectional control characters (U+202A to U+202E, U+2066 to U+2069), which can reorder
  * the text around them when a name is displayed; the database name normaliser strips them as a backstop.
+ * Finally it refuses C0 and C1 control characters (names are single-line, so also tab and line breaks),
+ * zero-width characters and Unicode noncharacters (hasNoHiddenCharacters); the contact database normalisers
+ * refuse the same set.
  */
 export const text = (min: number, max: number) =>
   z
@@ -13,7 +22,10 @@ export const text = (min: number, max: number) =>
     .min(min)
     .max(max)
     .refine(isCleanText, { message: 'contains a NUL character or a lone surrogate' })
-    .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' });
+    .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' })
+    .refine(hasNoHiddenCharacters, {
+      message: 'contains a control, zero-width or noncharacter code point',
+    });
 
 export const roleSchema = z.enum(ROLES);
 
