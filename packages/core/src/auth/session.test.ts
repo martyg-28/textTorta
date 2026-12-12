@@ -1,0 +1,211 @@
+import { describe, expect, it } from 'vitest';
+import { clearCookie, parseCookies, serializeCookie } from './cookies';
+import { safeReturnPath } from './redirect';
+import { open, seal } from './sealed';
+import {
+  FLOW_TTL_SECONDS,
+  SESSION_TTL_SECONDS,
+  createFlow,
+  createSession,
+  pkceChallenge,
+  readFlow,
+  readSession,
+} from './session';
+
+const SECRET = 'a'.repeat(32);
+const OTHER_SECRET = 'b'.repeat(32);
+const USER = '3f1c1a52-8f1e-4a40-9a54-0d2f0c1a9b11';
+const T0 = new Date('2026-01-01T00:00:00Z');
+const after = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
+
+describe('session cookie', () => {
+  it('round-trips the user id and an 8 hour expiry, and holds nothing else', () => {
+    const value = createSession(SECRET, USER, T0);
+    const session = readSession(value, SECRET, after(10));
+    expect(session).toEqual({ userId: USER, expiresAt: T0.getTime() / 1000 + 8 * 3600 });
+    expect(SESSION_TTL_SECONDS).toBe(28_800);
+    const payload = open(value, SECRET, 'session');
+    expect(Object.keys(payload ?? {}).sort()).toEqual(['exp', 'iat', 'uid']);
+    expect(value).not.toContain(USER);
+  });
+
+  it('is expired exactly at 8 hours', () => {
+    const value = createSession(SECRET, USER, T0);
+    expect(readSession(value, SECRET, after(SESSION_TTL_SECONDS - 1))).not.toBeNull();
+    expect(readSession(value, SECRET, after(SESSION_TTL_SECONDS))).toBeNull();
+    expect(readSession(value, SECRET, after(SESSION_TTL_SECONDS + 3600))).toBeNull();
+  });
+
+  it('rejects a value sealed with another secret', () => {
+    expect(readSession(createSession(OTHER_SECRET, USER, T0), SECRET, T0)).toBeNull();
+  });
+
+  it('rejects any single-character change anywhere in the value', () => {
+    const value = createSession(SECRET, USER, T0);
+    for (let i = 0; i < value.length; i++) {
+      const c = value[i] as string;
+      if (c === '.') continue;
+      const swapped = c === 'A' ? 'B' : 'A';
+      const tampered = value.slice(0, i) + swapped + value.slice(i + 1);
+      // The last base64url character of a part carries unused bits, so a change there can decode equal.
+      if (tampered === value) continue;
+      expect(readSession(tampered, SECRET, T0), `index ${i}`).toBeNull();
+    }
+  });
+
+  it.each([
+    ['empty', ''],
+    ['undefined', undefined],
+    ['garbage', 'not-a-session'],
+    ['a JWT shape', 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.'],
+    ['wrong version', 'v2.a.b.c'],
+    ['too long', 'v1.' + 'a'.repeat(5000)],
+    ['truncated', createSession(SECRET, USER, T0).slice(0, -4)],
+  ])('rejects %s', (_, value) => {
+    expect(readSession(value, SECRET, T0)).toBeNull();
+  });
+
+  it('rejects a payload with a bad shape even when correctly sealed', () => {
+    const iat = T0.getTime() / 1000;
+    for (const payload of [
+      { uid: 'not-a-uuid', iat, exp: iat + 100 },
+      { uid: USER, iat, exp: 'soon' },
+      { uid: USER, iat },
+      { uid: USER, iat, exp: iat + SESSION_TTL_SECONDS + 1 },
+      { uid: USER, iat: iat + 3600, exp: iat + 3700 },
+      { uid: USER, iat, exp: iat + 1.5 },
+    ]) {
+      expect(
+        readSession(seal(payload, SECRET, 'session'), SECRET, T0),
+        JSON.stringify(payload),
+      ).toBeNull();
+    }
+  });
+
+  it('cannot be opened as a sign-in flow, nor a flow as a session', () => {
+    const session = createSession(SECRET, USER, T0);
+    expect(readFlow(session, SECRET, T0)).toBeNull();
+    const flow = createFlow(
+      SECRET,
+      { state: 's', nonce: 'n', codeVerifier: 'v', returnTo: '/team' },
+      T0,
+    );
+    expect(readSession(flow, SECRET, T0)).toBeNull();
+  });
+});
+
+describe('sign-in flow cookie', () => {
+  const flow = { state: 'st', nonce: 'no', codeVerifier: 'cv', returnTo: '/team' };
+
+  it('round-trips and expires after 10 minutes', () => {
+    const value = createFlow(SECRET, flow, T0);
+    expect(readFlow(value, SECRET, after(5))).toEqual(flow);
+    expect(readFlow(value, SECRET, after(FLOW_TTL_SECONDS))).toBeNull();
+  });
+
+  it('re-validates the return path when read', () => {
+    const value = createFlow(SECRET, { ...flow, returnTo: 'https://evil.example/' }, T0);
+    expect(readFlow(value, SECRET, T0)?.returnTo).toBe('/');
+  });
+
+  it('rejects tampering and another secret', () => {
+    const value = createFlow(SECRET, flow, T0);
+    expect(readFlow(value + 'x', SECRET, T0)).toBeNull();
+    expect(readFlow(value, OTHER_SECRET, T0)).toBeNull();
+    expect(readFlow(undefined, SECRET, T0)).toBeNull();
+  });
+
+  it('computes the RFC 7636 S256 challenge', () => {
+    expect(pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe(
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    );
+  });
+});
+
+describe('return path validation', () => {
+  it.each(['/', '/team', '/invite/abc_DEF-123', '/team?x=1#top', '/a/b/c'])('keeps %s', (path) => {
+    expect(safeReturnPath(path)).toBe(path);
+  });
+
+  it.each([
+    'https://evil.example/',
+    'http://evil.example',
+    '//evil.example',
+    '//evil.example/path',
+    '///evil.example',
+    '/\\evil.example',
+    '\\\\evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '\t//evil.example',
+    'javascript:alert(1)',
+    'data:text/html,x',
+    'evil.example',
+    'team',
+    '',
+    ' /team',
+    '/team\r\nSet-Cookie: x=1',
+    '/%2F/evil.example/../..',
+    '/a/../../evil',
+    '/' + 'a'.repeat(600),
+  ])('replaces %j with the fallback or a same-origin path', (path) => {
+    const result = safeReturnPath(path);
+    expect(result.startsWith('/')).toBe(true);
+    expect(result.startsWith('//')).toBe(false);
+    expect(result).not.toContain('\\');
+    expect(new URL(result, 'https://app.example.com').origin).toBe('https://app.example.com');
+  });
+
+  it.each([
+    'https://evil.example/',
+    '//evil.example',
+    '/\\evil.example',
+    '/\t/evil.example',
+    '',
+    'javascript:alert(1)',
+  ])('returns exactly the fallback for %j', (path) => {
+    expect(safeReturnPath(path)).toBe('/');
+    expect(safeReturnPath(path, '/team')).toBe('/team');
+  });
+
+  it('rejects non-strings', () => {
+    for (const v of [undefined, null, 5, {}, ['/team']]) expect(safeReturnPath(v)).toBe('/');
+  });
+});
+
+describe('cookie serialisation', () => {
+  it('is httpOnly, SameSite=Lax, Path=/ and Secure when asked', () => {
+    const header = serializeCookie('tt_session', 'abc.def', {
+      maxAge: 100,
+      path: '/',
+      secure: true,
+    });
+    expect(header).toBe('tt_session=abc.def; Path=/; Max-Age=100; HttpOnly; SameSite=Lax; Secure');
+    expect(
+      serializeCookie('tt_session', 'abc', { maxAge: 100, path: '/', secure: false }),
+    ).not.toContain('Secure');
+  });
+
+  it('clears with Max-Age=0 and an epoch Expires', () => {
+    const header = clearCookie('tt_session', '/', true);
+    expect(header).toContain('Max-Age=0');
+    expect(header).toContain('Expires=Thu, 01 Jan 1970');
+    expect(header).toContain('HttpOnly');
+  });
+
+  it('refuses names and values that could inject attributes', () => {
+    for (const value of ['a;b', 'a b', 'a\r\nSet-Cookie: x=1', 'a,b', '"a"']) {
+      expect(() => serializeCookie('n', value, { maxAge: 1, path: '/', secure: true })).toThrow();
+    }
+    expect(() => serializeCookie('n;m', 'v', { maxAge: 1, path: '/', secure: true })).toThrow();
+  });
+
+  it('parses a Cookie header, first occurrence wins', () => {
+    const jar = parseCookies('a=1; b=two; a=3; junk; =x');
+    expect(jar.get('a')).toBe('1');
+    expect(jar.get('b')).toBe('two');
+    expect(jar.size).toBe(2);
+    expect(parseCookies(null).size).toBe(0);
+    expect(parseCookies('a=' + 'x'.repeat(9000)).size).toBe(0);
+  });
+});
