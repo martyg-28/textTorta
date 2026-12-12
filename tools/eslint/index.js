@@ -1,0 +1,7 @@
+import { safeLogCalls } from './log-safety.js';
+
+/** The repository's local ESLint plugin. Registered as `texttorta` in eslint.config.js. */
+export default {
+  meta: { name: 'texttorta' },
+  rules: { 'safe-log-calls': safeLogCalls },
+};

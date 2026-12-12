@@ -6,7 +6,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
-          include: ['{apps,packages,e2e}/**/*.test.ts'],
+          include: ['{apps,packages,e2e}/**/*.test.ts', 'tools/**/*.test.js'],
           exclude: [
             '**/node_modules/**',
             '**/dist/**',
