@@ -1,6 +1,4 @@
 import { expect, test } from '@playwright/test';
-import { USERS } from '../support/users';
-import { signIn } from './helpers';
 
 test.describe('G10: no avoidable 404s', () => {
   test('/favicon.ico is an icon with the fixed security headers', async ({ request }) => {
