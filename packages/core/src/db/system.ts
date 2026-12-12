@@ -22,7 +22,15 @@ export interface InviteLookup {
 
 /** The enumerated cross-tenant operations. tt_system can do nothing else. */
 export interface SystemApi {
-  upsertUser(authSubject: string, email: string): Promise<{ userId: string; email: string }>;
+  /**
+   * Create or update the user for an identity-provider subject. `emailVerified` is the provider's
+   * assertion about `email` and is stored with it; the two are never written separately.
+   */
+  upsertUser(
+    authSubject: string,
+    email: string,
+    emailVerified: boolean,
+  ): Promise<{ userId: string; email: string; emailVerified: boolean }>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
   createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
@@ -43,15 +51,15 @@ async function call<R extends pg.QueryResultRow>(
 
 export function createSystemApi(pool: pg.Pool): SystemApi {
   return {
-    async upsertUser(authSubject, email) {
-      const rows = await call<{ o_user_id: string; o_email: string }>(
+    async upsertUser(authSubject, email, emailVerified) {
+      const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
         pool,
-        'select o_user_id, o_email from system_upsert_user($1, $2)',
-        [authSubject, email],
+        'select o_user_id, o_email, o_email_verified from system_upsert_user($1, $2, $3)',
+        [authSubject, email, emailVerified],
       );
       const row = rows[0];
       if (!row) throw new Error('system_upsert_user returned no row');
-      return { userId: row.o_user_id, email: row.o_email };
+      return { userId: row.o_user_id, email: row.o_email, emailVerified: row.o_email_verified };
     },
 
     async listMemberships(userId) {

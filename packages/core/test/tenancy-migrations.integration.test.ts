@@ -29,7 +29,7 @@ afterAll(async () => {
   });
 });
 
-const MIGRATION_COUNT = 4;
+const MIGRATION_COUNT = 5;
 
 describe('T9: migrations', () => {
   it('apply from zero and re-run as a no-op, leaving the roles intact', async () => {

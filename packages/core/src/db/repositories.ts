@@ -30,16 +30,19 @@ const toMembership = (r: MembershipDbRow): MembershipRow => ({
   status: r.status,
 });
 
+export const agencies = {
+  /** Rename the current agency (owner or admin; checked by the database, which writes the audit row). */
+  async rename(client: TenantClient, name: string): Promise<void> {
+    await client.query('select app_rename_agency($1)', [name]);
+  },
+};
+
 export const memberships = {
-  /** The user's membership row, locked for the rest of the transaction. */
-  async getForUpdate(
-    client: TenantClient,
-    agencyId: string,
-    userId: string,
-  ): Promise<MembershipRow | null> {
+  /** The user's membership row (any status). A plain read: the database decides under its own locks. */
+  async get(client: TenantClient, agencyId: string, userId: string): Promise<MembershipRow | null> {
     const { rows } = await client.query<MembershipDbRow>(
       `select agency_id, user_id, role, status from memberships
-        where agency_id = $1 and user_id = $2 for update`,
+        where agency_id = $1 and user_id = $2`,
       [agencyId, userId],
     );
     return rows[0] ? toMembership(rows[0]) : null;
@@ -64,20 +67,17 @@ export const memberships = {
     return rows.map(toMembership);
   },
 
-  async setRole(client: TenantClient, agencyId: string, userId: string, role: Role): Promise<void> {
-    await client.query(
-      `update memberships set role = $3, updated_at = now()
-        where agency_id = $1 and user_id = $2`,
-      [agencyId, userId, role],
-    );
+  /**
+   * Change a member's role. The agency and the acting user come from the tenant context; the database
+   * re-checks the actor and the role rules and writes the audit row.
+   */
+  async setRole(client: TenantClient, targetUserId: string, role: Role): Promise<void> {
+    await client.query('select app_change_member_role($1, $2)', [targetUserId, role]);
   },
 
-  async remove(client: TenantClient, agencyId: string, userId: string): Promise<void> {
-    await client.query(
-      `update memberships set status = 'removed', updated_at = now()
-        where agency_id = $1 and user_id = $2`,
-      [agencyId, userId],
-    );
+  /** Remove a member (status becomes `removed`); rules and audit row as for setRole. */
+  async remove(client: TenantClient, targetUserId: string): Promise<void> {
+    await client.query('select app_remove_member($1)', [targetUserId]);
   },
 };
 
@@ -112,41 +112,22 @@ const toInvite = (r: InviteDbRow): InviteRow => ({
 });
 
 export const invites = {
-  /** Insert an invite that expires `ttlDays` from now (database clock). Returns id and expiry. */
+  /**
+   * Create an invite that expires `ttlDays` from now (database clock), revoking older pending invites for
+   * the same address that the actor could have issued. The database normalises the address and writes
+   * the audit row. Returns id and expiry.
+   */
   async create(
     client: TenantClient,
-    input: {
-      agencyId: string;
-      email: string;
-      role: Role;
-      tokenHash: Buffer;
-      invitedBy: string;
-      ttlDays: number;
-    },
+    input: { email: string; role: Role; tokenHash: Buffer; ttlDays: number },
   ): Promise<{ id: string; expiresAt: Date }> {
-    const { rows } = await client.query<{ id: string; expires_at: Date }>(
-      `insert into invites (agency_id, email, role, token_hash, expires_at, invited_by)
-       values ($1, $2, $3, $4, now() + make_interval(days => $5::int), $6)
-       returning id, expires_at`,
-      [input.agencyId, input.email, input.role, input.tokenHash, input.ttlDays, input.invitedBy],
+    const { rows } = await client.query<{ o_invite_id: string; o_expires_at: Date }>(
+      'select o_invite_id, o_expires_at from app_invite_member($1, $2, $3, $4)',
+      [input.email, input.role, input.tokenHash, input.ttlDays],
     );
     const row = rows[0];
-    if (!row) throw new Error('invite insert returned no row');
-    return { id: row.id, expiresAt: row.expires_at };
-  },
-
-  /** Revoke still-pending invites for the same address so only the newest link works. */
-  async revokePendingForEmail(
-    client: TenantClient,
-    agencyId: string,
-    email: string,
-  ): Promise<number> {
-    const result = await client.query(
-      `update invites set revoked_at = now()
-        where agency_id = $1 and email = $2 and accepted_at is null and revoked_at is null`,
-      [agencyId, email],
-    );
-    return result.rowCount ?? 0;
+    if (!row) throw new Error('app_invite_member returned no row');
+    return { id: row.o_invite_id, expiresAt: row.o_expires_at };
   },
 
   async listPending(client: TenantClient, agencyId: string): Promise<InviteRow[]> {
@@ -159,13 +140,13 @@ export const invites = {
     return rows.map(toInvite);
   },
 
-  async revoke(client: TenantClient, agencyId: string, inviteId: string): Promise<boolean> {
-    const result = await client.query(
-      `update invites set revoked_at = now()
-        where agency_id = $1 and id = $2 and accepted_at is null and revoked_at is null`,
-      [agencyId, inviteId],
+  /** Revoke a pending invite of the current agency. False when there is no such pending invite. */
+  async revoke(client: TenantClient, inviteId: string): Promise<boolean> {
+    const { rows } = await client.query<{ revoked: boolean }>(
+      'select app_revoke_invite($1) as revoked',
+      [inviteId],
     );
-    return (result.rowCount ?? 0) > 0;
+    return rows[0]?.revoked === true;
   },
 };
 
@@ -179,21 +160,17 @@ export interface AuditEntry {
 }
 
 export const audit = {
-  /** Append an audit row. `detail` must not contain emails, phone numbers or tokens. */
+  /**
+   * Append an audit row for the current agency, attributed by the database to the acting user. `action`
+   * must not use a prefix reserved for the database functions (member., invite., agency., system., auth.).
+   * `detail` must not contain emails, phone numbers or tokens.
+   */
   async append(
     client: TenantClient,
-    entry: {
-      agencyId: string;
-      actorUserId: string | null;
-      action: string;
-      detail?: Record<string, unknown>;
-    },
+    action: string,
+    detail: Record<string, unknown> = {},
   ): Promise<void> {
-    await client.query(
-      `insert into audit_log (agency_id, actor_user_id, action, detail)
-       values ($1, $2, $3, $4::jsonb)`,
-      [entry.agencyId, entry.actorUserId, entry.action, JSON.stringify(entry.detail ?? {})],
-    );
+    await client.query('select app_audit_append($1, $2::jsonb)', [action, JSON.stringify(detail)]);
   },
 
   async list(client: TenantClient, agencyId: string, limit = 100): Promise<AuditEntry[]> {

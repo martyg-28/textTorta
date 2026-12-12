@@ -31,3 +31,13 @@ BEGIN
   END LOOP;
 END
 $$;
+
+-- Database hardening. By default every role may create temporary tables (and so a temporary schema that
+-- shadows objects on the search path) and, on PostgreSQL before 15, create objects in schema public.
+-- Runtime roles get neither. The migration role (the database owner) keeps both.
+DO $$
+BEGIN
+  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+END
+$$;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

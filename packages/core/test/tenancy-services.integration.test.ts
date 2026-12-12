@@ -68,14 +68,11 @@ const roleOf = async (agencyId: string, userId: string): Promise<string | undefi
     )
   ).rows.map((r) => `${r.role}/${r.status}`)[0];
 
+/** The audit trail as tt_app sees it from inside the agency (oldest first). */
 const auditActions = async (agencyId: string): Promise<string[]> =>
-  (
-    await withClient(t.ownerUrl, (c) =>
-      c.query<{ action: string }>('select action from audit_log where agency_id = $1 order by id', [
-        agencyId,
-      ]),
-    )
-  ).rows.map((r) => r.action);
+  (await db.withTenantNoActor(agencyId, (c) => audit.list(c, agencyId, 1000)))
+    .map((e) => e.action)
+    .reverse();
 
 describe('registerAgency', () => {
   it('creates the agency, the first owner membership and an audit row atomically', async () => {
@@ -119,7 +116,7 @@ describe('registerAgency', () => {
         name: 'Ghost',
         slug: unique('ghost').toLowerCase(),
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'not_found' });
     const after = await withClient(t.ownerUrl, (c) =>
       c.query<{ n: number }>('select count(*)::int as n from agencies'),
     );
@@ -200,11 +197,8 @@ describe('T7: service-level RBAC', () => {
       'member.removed',
       'invite.created',
     ]);
-    const detail = await withClient(t.ownerUrl, (c) =>
-      c.query<{ t: string }>(
-        "select string_agg(detail::text, ' ') as t from audit_log where agency_id = $1",
-        [x.agencyId],
-      ),
+    const detail = await db.withTenantNoActor(x.agencyId, (c) =>
+      c.query<{ t: string }>("select string_agg(detail::text, ' ') as t from audit_log"),
     );
     expect(detail.rows[0]?.t).not.toMatch(/secret\.person|example\.com/i);
     expect(detail.rows[0]?.t).not.toContain(inv.token);
@@ -261,7 +255,7 @@ describe('T7: service-level RBAC', () => {
       await code(
         inviteMember(db, actor(x.owner.userId, x.agencyId), { email: 'bad', role: 'agent' }),
       ),
-    ).toBe('invalid_input');
+    ).toBe('invalid_email');
     expect(
       await code(
         inviteMember(db, actor(x.owner.userId, x.agencyId), {
@@ -273,22 +267,36 @@ describe('T7: service-level RBAC', () => {
   });
 
   describe('the last owner is protected', () => {
-    it('a sole owner cannot be removed or demoted, by the service or by raw SQL as tt_app', async () => {
+    it('a sole owner cannot be removed, by the service or by the database function as tt_app', async () => {
       const { agencyId, owner } = await makeAgency(db, 'sole');
       const o = actor(owner.userId, agencyId);
       expect(await code(removeMember(db, o, { targetUserId: owner.userId }))).toBe('last_owner');
+      // Nobody changes their own role, so a sole owner cannot demote themselves either.
       expect(await code(changeRole(db, o, { targetUserId: owner.userId, role: 'admin' }))).toBe(
-        'last_owner',
+        'forbidden',
       );
       expect(await roleOf(agencyId, owner.userId)).toBe('owner/active');
+      await expect(
+        db.withTenant(agencyId, owner.userId, (c) =>
+          c.query('select app_remove_member($1)', [owner.userId]),
+        ),
+      ).rejects.toMatchObject({ code: 'last_owner' });
+      expect(await roleOf(agencyId, owner.userId)).toBe('owner/active');
+    });
+
+    it('the trigger itself refuses to drop the last owner, whatever the path', async () => {
+      const { agencyId, owner } = await makeAgency(db, 'trig');
       for (const sql of [
         "update memberships set status = 'removed' where user_id = $1",
         "update memberships set role = 'agent' where user_id = $1",
+        'delete from memberships where user_id = $1',
       ]) {
-        await expect(
-          db.withTenant(agencyId, (c) => c.query(sql, [owner.userId])),
-          sql,
-        ).rejects.toMatchObject({ code: 'last_owner' });
+        await withClient(t.ownerUrl, async (c) => {
+          await expect(c.query(sql, [owner.userId]), sql).rejects.toMatchObject({
+            code: 'TT002',
+            message: 'last_owner',
+          });
+        });
       }
       expect(await roleOf(agencyId, owner.userId)).toBe('owner/active');
     });
@@ -302,80 +310,81 @@ describe('T7: service-level RBAC', () => {
       expect(await code(removeMember(db, o, { targetUserId: x.owner.userId }))).toBe('last_owner');
     });
 
-    it('two concurrent removals of two owners: exactly one succeeds', async () => {
-      for (let i = 0; i < 6; i++) {
-        const { agencyId, owner } = await makeAgency(db, 'race');
-        const second = await makeUser(db, 'race2');
-        await addMember(t.ownerUrl, agencyId, second.userId, 'owner');
-        const results = await Promise.all([
-          code(removeMember(db, actor(owner.userId, agencyId), { targetUserId: second.userId })),
-          code(removeMember(db, actor(second.userId, agencyId), { targetUserId: owner.userId })),
-        ]);
-        expect(
-          results.filter((r) => r === 'ok'),
-          JSON.stringify(results),
-        ).toHaveLength(1);
-        expect(results.filter((r) => r === 'last_owner' || r === 'forbidden')).toHaveLength(1);
-        const owners = await withClient(t.ownerUrl, (c) =>
-          c.query<{ n: number }>(
-            "select count(*)::int as n from memberships where agency_id = $1 and role = 'owner' and status = 'active'",
-            [agencyId],
-          ),
-        );
-        expect(owners.rows[0]?.n).toBe(1);
-      }
-    });
-
-    it('two concurrent demotions of two owners: exactly one succeeds', async () => {
-      for (let i = 0; i < 6; i++) {
-        const { agencyId, owner } = await makeAgency(db, 'race');
-        const second = await makeUser(db, 'race2');
-        await addMember(t.ownerUrl, agencyId, second.userId, 'owner');
-        const results = await Promise.all([
-          code(
-            changeRole(db, actor(owner.userId, agencyId), {
-              targetUserId: second.userId,
-              role: 'agent',
-            }),
-          ),
-          code(
-            changeRole(db, actor(second.userId, agencyId), {
-              targetUserId: owner.userId,
-              role: 'agent',
-            }),
-          ),
-        ]);
-        expect(
-          results.filter((r) => r === 'ok'),
-          JSON.stringify(results),
-        ).toHaveLength(1);
-        const owners = await withClient(t.ownerUrl, (c) =>
-          c.query<{ n: number }>(
-            "select count(*)::int as n from memberships where agency_id = $1 and role = 'owner' and status = 'active'",
-            [agencyId],
-          ),
-        );
-        expect(owners.rows[0]?.n).toBe(1);
-      }
-    });
-
-    it('database level: with the first removal uncommitted, the second blocks, then fails on commit of the first', async () => {
-      const { agencyId, owner } = await makeAgency(db, 'lock');
-      const second = await makeUser(db, 'lock2');
+    const twoOwners = async (): Promise<{
+      agencyId: string;
+      a: string;
+      b: string;
+    }> => {
+      const { agencyId, owner } = await makeAgency(db, 'race');
+      const second = await makeUser(db, 'race2');
       await addMember(t.ownerUrl, agencyId, second.userId, 'owner');
+      return { agencyId, a: owner.userId, b: second.userId };
+    };
+    const activeOwners = async (agencyId: string): Promise<number> =>
+      (
+        await withClient(t.ownerUrl, (c) =>
+          c.query<{ n: number }>(
+            "select count(*)::int as n from memberships where agency_id = $1 and role = 'owner' and status = 'active'",
+            [agencyId],
+          ),
+        )
+      ).rows[0]?.n ?? -1;
+
+    it('two owners removing each other concurrently: exactly one ok, the other forbidden (no longer a member)', async () => {
+      for (let i = 0; i < 6; i++) {
+        const { agencyId, a, b } = await twoOwners();
+        const results = await Promise.all([
+          code(removeMember(db, actor(a, agencyId), { targetUserId: b })),
+          code(removeMember(db, actor(b, agencyId), { targetUserId: a })),
+        ]);
+        expect([...results].sort(), JSON.stringify(results)).toEqual(['forbidden', 'ok']);
+        expect(await activeOwners(agencyId)).toBe(1);
+      }
+    });
+
+    it('two owners demoting each other concurrently: exactly one ok, the other forbidden (no longer an owner)', async () => {
+      for (let i = 0; i < 6; i++) {
+        const { agencyId, a, b } = await twoOwners();
+        const results = await Promise.all([
+          code(changeRole(db, actor(a, agencyId), { targetUserId: b, role: 'agent' })),
+          code(changeRole(db, actor(b, agencyId), { targetUserId: a, role: 'agent' })),
+        ]);
+        expect([...results].sort(), JSON.stringify(results)).toEqual(['forbidden', 'ok']);
+        expect(await activeOwners(agencyId)).toBe(1);
+      }
+    });
+
+    it('two owners removing themselves concurrently: exactly one ok, the other last_owner', async () => {
+      for (let i = 0; i < 6; i++) {
+        const { agencyId, a, b } = await twoOwners();
+        const results = await Promise.all([
+          code(removeMember(db, actor(a, agencyId), { targetUserId: a })),
+          code(removeMember(db, actor(b, agencyId), { targetUserId: b })),
+        ]);
+        expect([...results].sort(), JSON.stringify(results)).toEqual(['last_owner', 'ok']);
+        expect(await activeOwners(agencyId)).toBe(1);
+      }
+    });
+
+    it('with the first removal uncommitted, the second blocks on the agency lock, then fails on the first commit', async () => {
+      const { agencyId, a, b } = await twoOwners();
       const c1 = await db.app.connect();
       const c2 = await db.app.connect();
       try {
-        for (const c of [c1, c2]) {
+        for (const [c, user] of [
+          [c1, a],
+          [c2, b],
+        ] as const) {
           await c.query('begin');
-          await c.query("select set_config('app.agency_id', $1, true)", [agencyId]);
+          await c.query(
+            "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
+            [agencyId, user],
+          );
         }
-        await c1.query("update memberships set status = 'removed' where user_id = $1", [
-          second.userId,
-        ]);
+        await c1.query('select app_remove_member($1)', [b]);
         let settled = false;
-        const second2 = c2
-          .query("update memberships set status = 'removed' where user_id = $1", [owner.userId])
+        const second = c2
+          .query('select app_remove_member($1)', [a])
           .then(
             () => 'ok',
             (e: unknown) => (e instanceof Error ? e.message : 'err'),
@@ -386,13 +395,15 @@ describe('T7: service-level RBAC', () => {
         await new Promise((r) => setTimeout(r, 400));
         expect(settled, 'second removal must wait for the first transaction').toBe(false);
         await c1.query('commit');
-        expect(await second2).toBe('last_owner');
+        // b was removed by the first transaction, so b is no longer an active member.
+        expect(await second).toBe('forbidden');
         await c2.query('rollback');
       } finally {
         c1.release();
         c2.release();
       }
-      expect(await roleOf(agencyId, owner.userId)).toBe('owner/active');
+      expect(await roleOf(agencyId, a)).toBe('owner/active');
+      expect(await roleOf(agencyId, b)).toBe('owner/removed');
     });
 
     it('an agency cannot be committed without an owner', async () => {
@@ -469,12 +480,12 @@ describe('T8: invites', () => {
     const x = await mkInvite();
     const y = await mkInvite();
     expect(x.token).not.toBe(y.token);
-    await expect(
-      db.withTenant(x.agencyId, (c) => c.query('select token_hash from invites')),
-    ).rejects.toThrow(/permission denied/);
-    await expect(
-      db.withTenant(x.agencyId, (c) => c.query('select * from invites')),
-    ).rejects.toThrow(/permission denied/);
+    for (const sql of ['select token_hash from invites', 'select * from invites']) {
+      await expect(
+        db.withTenantNoActor(x.agencyId, (c) => c.query(sql)),
+        sql,
+      ).rejects.toMatchObject({ code: '42501' });
+    }
   });
 
   it('the lookup works by hash and reports the status; unknown tokens give nothing', async () => {
@@ -514,8 +525,8 @@ describe('T8: invites', () => {
     ).toBe('invite_expired');
 
     const revoked = await mkInvite();
-    await db.withTenant(revoked.agencyId, (c) =>
-      invites.revoke(c, revoked.agencyId, revoked.inviteId),
+    await db.withTenant(revoked.agencyId, revoked.owner.userId, (c) =>
+      invites.revoke(c, revoked.inviteId),
     );
     expect(
       await code(acceptInvite(db, { userId: revoked.invitee.userId, token: revoked.token })),
@@ -563,7 +574,11 @@ describe('T8: invites', () => {
 
   it('matches the email case-insensitively', async () => {
     const { agencyId, owner } = await makeAgency(db, 'case');
-    const u = await db.system.upsertUser(unique('sub-case'), `${unique('MiXeD')}@Example.COM`);
+    const u = await db.system.upsertUser(
+      unique('sub-case'),
+      `${unique('MiXeD')}@Example.COM`,
+      true,
+    );
     const r = await inviteMember(db, actor(owner.userId, agencyId), {
       email: `  ${u.email.toUpperCase()} `,
       role: 'admin',
@@ -633,12 +648,14 @@ describe('T8: invites', () => {
   it('invites and their audit trail stay inside the agency', async () => {
     const x = await mkInvite();
     const other = await mkInvite();
-    const mine = await db.withTenant(x.agencyId, (c) => invites.listPending(c, x.agencyId));
+    const mine = await db.withTenant(x.agencyId, x.owner.userId, (c) =>
+      invites.listPending(c, x.agencyId),
+    );
     expect(mine.map((i) => i.id)).toEqual([x.inviteId]);
-    const trail = await db.withTenant(x.agencyId, (c) => audit.list(c, x.agencyId));
+    const trail = await db.withTenant(x.agencyId, x.owner.userId, (c) => audit.list(c, x.agencyId));
     expect(trail.every((e) => e.agencyId === x.agencyId)).toBe(true);
     expect(
-      await db.withTenant(x.agencyId, (c) => invites.revoke(c, x.agencyId, other.inviteId)),
+      await db.withTenant(x.agencyId, x.owner.userId, (c) => invites.revoke(c, other.inviteId)),
     ).toBe(false);
     expect((await db.system.lookupInvite(hashInviteToken(other.token)))?.status).toBe('pending');
   });

@@ -199,6 +199,18 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
       },
     );
 
+    it.each(TENANT_TABLES)(
+      '%s: with write privileges and no tenant context, INSERT fails on row-level security',
+      async (table) => {
+        await inTx(rlsDb.appUrl, null, async (c) => {
+          const { sql, values } = insertFor(table, a, u);
+          const r = await tryQuery(c, sql, values);
+          expect(r).toMatchObject({ ok: false, code: '42501' });
+          if (!r.ok) expect(r.message).toMatch(/row-level security/);
+        });
+      },
+    );
+
     it.each(TENANT_TABLES)('%s: UPDATE and DELETE of B rows affect 0 rows', async (table) => {
       await inTx(rlsDb.appUrl, a, async (c) => {
         const col =
@@ -255,11 +267,11 @@ describe('T2: tt_app with no tenant context sees nothing and cannot insert', () 
     });
   });
 
-  it('invites and audit_log inserts fail specifically on row-level security', async () => {
+  it('invites and audit_log inserts are refused by privilege (no INSERT grant)', async () => {
     for (const table of ['invites', 'audit_log'] as const) {
       await withClient(t.appUrl, async (c) => {
         const ins = insertFor(table, A, aOwner.userId);
-        await expect(c.query(ins.sql, ins.values)).rejects.toThrow(/row-level security/);
+        await expect(c.query(ins.sql, ins.values)).rejects.toMatchObject({ code: '42501' });
       });
     }
   });
@@ -291,7 +303,7 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
     (await one.app.query<{ p: number }>('select pg_backend_pid() as p')).rows[0]?.p ?? -1;
 
   it('withTenant(A) then a raw query on the same connection sees no rows', async () => {
-    const inside = await one.withTenant(A, async (c) => {
+    const inside = await one.withTenantNoActor(A, async (c) => {
       const rows = await c.query<{ n: number; p: number }>(
         'select (select count(*) from memberships where agency_id = $1)::int as n, pg_backend_pid() as p',
         [A],
@@ -309,7 +321,7 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
 
   it('withTenant(A) then withTenant(B) sees only B', async () => {
     const seen = async (agency: string): Promise<string[]> =>
-      one.withTenant(agency, async (c) => {
+      one.withTenantNoActor(agency, async (c) => {
         const r = await c.query<{ agency_id: string }>(
           'select distinct agency_id from memberships',
         );
@@ -323,7 +335,7 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
   it('a failing callback rolls back and leaves no context behind', async () => {
     const before = await pid();
     await expect(
-      one.withTenant(A, async (c) => {
+      one.withTenantNoActor(A, async (c) => {
         await c.query('select 1');
         throw new Error('boom');
       }),
@@ -335,7 +347,7 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
 
   it('a query error inside withTenant does not poison the connection or the context', async () => {
     await expect(
-      one.withTenant(A, (c) => c.query('select * from no_such_table')),
+      one.withTenantNoActor(A, (c) => c.query('select * from no_such_table')),
     ).rejects.toThrow();
     const raw = await one.app.query('select count(*)::int as n from memberships');
     expect(raw.rows[0]?.n).toBe(0);
@@ -348,15 +360,15 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
       `${A}'; drop table memberships; --`,
       '00000000-0000-0000-0000-00000000000g',
     ]) {
-      await expect(one.withTenant(bad, async () => 'ran')).rejects.toThrow(/UUID/);
+      await expect(one.withTenantNoActor(bad, async () => 'ran')).rejects.toThrow(/UUID/);
     }
-    await expect(one.withTenant(undefined as unknown as string, async () => 'ran')).rejects.toThrow(
-      /UUID/,
-    );
+    await expect(
+      one.withTenantNoActor(undefined as unknown as string, async () => 'ran'),
+    ).rejects.toThrow(/UUID/);
   });
 
   it('an unknown but well-formed agency id sees nothing', async () => {
-    const n = await one.withTenant(
+    const n = await one.withTenantNoActor(
       '00000000-0000-4000-8000-000000000000',
       async (c) => (await c.query('select count(*)::int as n from memberships')).rows[0]?.n,
     );
@@ -533,24 +545,24 @@ describe('T5: tt_app privilege boundaries', () => {
     });
   });
 
-  it('can append to audit_log for its own agency only', async () => {
+  it('cannot append to audit_log or write invites, memberships or agencies directly', async () => {
     await inTx(t.appUrl, A, async (c) => {
-      const ok = await tryQuery(
-        c,
-        "insert into audit_log (agency_id, action) values ($1, 'test.append')",
-        [A],
-      );
-      expect(ok.ok).toBe(true);
-      const bad = await tryQuery(
-        c,
-        "insert into audit_log (agency_id, action) values ($1, 'test.append')",
-        [B],
-      );
-      expect(bad.ok).toBe(false);
+      for (const stmt of [
+        "insert into audit_log (agency_id, action) values (current_setting('app.agency_id')::uuid, 'test.append')",
+        "insert into audit_log (agency_id, actor_user_id, action) select current_setting('app.agency_id')::uuid, id, 'test.append' from users limit 1",
+        "update memberships set role = 'owner'",
+        'update memberships set updated_at = now()',
+        'update invites set revoked_at = now()',
+        "update agencies set name = 'x'",
+        'update agencies set live_sending_enabled = true',
+      ]) {
+        const r = await tryQuery(c, stmt);
+        expect(r, stmt).toMatchObject({ ok: false, code: '42501' });
+      }
     });
   });
 
-  it('table privileges are minimal: no DELETE anywhere, no INSERT on agencies/memberships/users', async () => {
+  it('table privileges are read-only: no INSERT, UPDATE or DELETE anywhere', async () => {
     const rows = await withClient(t.appUrl, (c) =>
       c.query<{ t: string; priv: string; ok: boolean }>(
         `select t, priv, has_table_privilege('tt_app', t, priv) as ok
@@ -576,29 +588,10 @@ describe('T5: tt_app privilege boundaries', () => {
       const k = `${r.table_name}:${r.privilege_type}`;
       byKey.set(k, [...(byKey.get(k) ?? []), r.column_name]);
     }
-    expect(byKey.get('agencies:UPDATE')).toEqual(['name']);
-    expect(byKey.get('memberships:UPDATE')?.sort()).toEqual(['role', 'status', 'updated_at']);
-    expect(byKey.get('invites:UPDATE')).toEqual(['revoked_at']);
-    expect(byKey.get('invites:INSERT')?.sort()).toEqual([
-      'agency_id',
-      'email',
-      'expires_at',
-      'invited_by',
-      'role',
-      'token_hash',
-    ]);
-    expect(byKey.get('audit_log:INSERT')?.sort()).toEqual([
-      'action',
-      'actor_user_id',
-      'agency_id',
-      'detail',
-    ]);
-    expect(byKey.has('audit_log:UPDATE')).toBe(false);
-    expect(byKey.has('users:UPDATE')).toBe(false);
-    expect(byKey.has('users:INSERT')).toBe(false);
+    // Read-only: no column of any table is writable by tt_app. All writes go through app_* functions.
+    for (const k of byKey.keys()) expect(k, 'only SELECT column grants').toMatch(/:SELECT$/);
     expect(byKey.get('users:SELECT')?.sort()).toEqual(['created_at', 'email', 'id']);
     expect(byKey.get('invites:SELECT')).not.toContain('token_hash');
-    for (const k of byKey.keys()) expect(k).not.toMatch(/DELETE|TRUNCATE/);
   });
 
   describe('users exposure (the only intended path)', () => {
@@ -661,6 +654,14 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'system_lookup_invite',
     'system_upsert_user',
   ];
+  const APP_FUNCTIONS = [
+    'app_audit_append',
+    'app_change_member_role',
+    'app_invite_member',
+    'app_remove_member',
+    'app_rename_agency',
+    'app_revoke_invite',
+  ];
 
   it('cannot read or write any table directly, including schema_migrations', async () => {
     await withClient(t.systemUrl, async (c) => {
@@ -713,15 +714,17 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     );
     const executableBySystem = rows.rows.filter((r) => r.sys).map((r) => r.proname);
     expect(executableBySystem).toEqual(SYSTEM_FUNCTIONS);
-    // tt_app can execute none of the application functions (system or trigger).
-    expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual([]);
-    // Every system function is SECURITY DEFINER and owned by the table owner.
+    // tt_app can execute exactly the app_* functions: no system function, no trigger, no helper.
+    expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual(APP_FUNCTIONS);
+    // Every system and app function is SECURITY DEFINER and owned by the table owner.
     const tableOwner = await withClient(t.systemUrl, (c) =>
       c.query<{ o: string }>(
         "select tableowner as o from pg_tables where tablename = 'memberships'",
       ),
     );
-    for (const f of rows.rows.filter((r) => SYSTEM_FUNCTIONS.includes(r.proname))) {
+    for (const f of rows.rows.filter((r) =>
+      [...SYSTEM_FUNCTIONS, ...APP_FUNCTIONS].includes(r.proname),
+    )) {
       expect(f.definer, f.proname).toBe(true);
       expect(f.owner, f.proname).toBe(tableOwner.rows[0]?.o);
     }
@@ -732,15 +735,24 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
           where n.nspname = 'public' and p.prosecdef order by 1`,
       ),
     );
-    expect(cfg.rowCount).toBeGreaterThanOrEqual(7);
-    for (const f of cfg.rows)
-      expect(f.proconfig, f.proname).toContain('search_path=pg_catalog, public');
+    expect(cfg.rows.map((f) => f.proname)).toEqual(
+      [
+        ...APP_FUNCTIONS,
+        'agencies_require_owner',
+        'memberships_keep_owner',
+        'memberships_revoke_invites',
+        ...SYSTEM_FUNCTIONS,
+      ].sort(),
+    );
+    for (const f of cfg.rows) {
+      expect(f.proconfig, f.proname).toEqual(['search_path=pg_catalog, public, pg_temp']);
+    }
   });
 
   it('tt_app cannot call any system function; tt_system cannot call trigger functions', async () => {
     await withClient(t.appUrl, async (c) => {
       const calls = [
-        ['select * from system_upsert_user($1, $2)', ['s', 'e@example.com']],
+        ['select * from system_upsert_user($1, $2, $3)', ['s', 'e@example.com', true]],
         ['select * from system_list_memberships($1)', [aOwner.userId]],
         ['select system_create_agency($1, $2, $3)', [aOwner.userId, 'n', 'nn']],
         ['select * from system_lookup_invite($1)', [Buffer.alloc(32)]],
@@ -753,12 +765,38 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
       }
     });
     await withClient(t.systemUrl, async (c) => {
-      await expect(c.query('select memberships_keep_owner()')).rejects.toThrow(
-        /permission denied for function/,
-      );
-      await expect(c.query('select agencies_require_owner()')).rejects.toThrow(
-        /permission denied for function/,
-      );
+      for (const sql of [
+        'select memberships_keep_owner()',
+        'select agencies_require_owner()',
+        'select memberships_revoke_invites()',
+        'select app_remove_member($1)',
+        'select app_audit_append($1)',
+        'select internal_lock_agency($1)',
+      ]) {
+        await expect(
+          c.query(sql, sql.includes('$1') ? [aOwner.userId] : []),
+          sql,
+        ).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
+    });
+    await withClient(t.appUrl, async (c) => {
+      for (const sql of [
+        'select internal_lock_agency($1)',
+        'select internal_actor_context()',
+        'select internal_actor_role($1, $1)',
+        'select internal_authorize_manager($1, $1)',
+        'select normalize_email($1)',
+        'select memberships_keep_owner()',
+      ]) {
+        await expect(
+          c.query(sql, sql.includes('$1') ? [aOwner.userId] : []),
+          sql,
+        ).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
     });
   });
 

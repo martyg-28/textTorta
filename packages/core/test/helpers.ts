@@ -21,9 +21,10 @@ export const unique = (prefix: string): string =>
 export async function makeUser(
   db: Database,
   label = 'user',
+  emailVerified = true,
 ): Promise<{ userId: string; email: string }> {
   const tag = unique(label);
-  return db.system.upsertUser(`sub-${tag}`, `${tag}@Example.com`);
+  return db.system.upsertUser(`sub-${tag}`, `${tag}@Example.com`, emailVerified);
 }
 
 export async function makeAgency(

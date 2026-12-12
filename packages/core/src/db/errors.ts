@@ -13,6 +13,10 @@ export const DOMAIN_ERROR_CODES = [
   'invite_expired',
   'invite_email_mismatch',
   'already_member',
+  'invalid_email',
+  'email_not_ascii',
+  'email_not_verified',
+  'reserved_audit_action',
 ] as const;
 export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 

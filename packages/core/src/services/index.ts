@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { DomainError, assertUuid, audit, invites, memberships } from '../db';
+import { DomainError, agencies, assertUuid, invites, memberships } from '../db';
 import type { Database, TenantClient } from '../db';
 import { ROLES, can, type Action, type Role } from '../rbac';
 
@@ -16,15 +16,8 @@ export interface Actor {
 }
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const isRole = (value: unknown): value is Role =>
   typeof value === 'string' && (ROLES as readonly string[]).includes(value);
-
-export function normaliseEmail(email: string): string {
-  const value = email.trim().toLowerCase();
-  if (value.length > 254 || !EMAIL_RE.test(value)) throw new DomainError('invalid_input');
-  return value;
-}
 
 /** sha256 of the token string; the plaintext token is never stored. */
 export function hashInviteToken(token: string): Buffer {
@@ -74,6 +67,11 @@ export interface InviteResult {
   expiresAt: Date;
 }
 
+/**
+ * Invite `email` as `role`. The email is normalised and validated by the database (invalid_email,
+ * email_not_ascii), the only place that does it. The TypeScript check here is the first line of defence;
+ * the database re-checks the actor and the role rules under the agency lock.
+ */
 export async function inviteMember(
   db: Database,
   actor: Actor,
@@ -82,25 +80,15 @@ export async function inviteMember(
   const agencyId = assertUuid(actor.agencyId, 'agencyId');
   const userId = assertUuid(actor.userId, 'userId');
   if (!isRole(input.role)) throw new DomainError('invalid_input');
-  const email = normaliseEmail(input.email);
-  return db.withTenant(agencyId, async (client) => {
+  return db.withTenant(agencyId, userId, async (client) => {
     const actorRole = await requireActor(client, { userId, agencyId }, 'member.invite');
     if (input.role === 'owner') requireAllowed(actorRole, 'agency.transfer_ownership');
     const token = generateInviteToken();
-    await invites.revokePendingForEmail(client, agencyId, email);
     const created = await invites.create(client, {
-      agencyId,
-      email,
+      email: input.email,
       role: input.role,
       tokenHash: hashInviteToken(token),
-      invitedBy: userId,
       ttlDays: INVITE_TTL_DAYS,
-    });
-    await audit.append(client, {
-      agencyId,
-      actorUserId: userId,
-      action: 'invite.created',
-      detail: { invite_id: created.id, role: input.role },
     });
     return { inviteId: created.id, token, expiresAt: created.expiresAt };
   });
@@ -127,22 +115,18 @@ export async function changeRole(
   const userId = assertUuid(actor.userId, 'userId');
   const targetUserId = assertUuid(input.targetUserId, 'targetUserId');
   if (!isRole(input.role)) throw new DomainError('invalid_input');
-  await db.withTenant(agencyId, async (client) => {
+  await db.withTenant(agencyId, userId, async (client) => {
     const actorRole = await requireActor(client, { userId, agencyId }, 'member.change_role');
-    const target = await memberships.getForUpdate(client, agencyId, targetUserId);
+    // Nobody changes their own role: owners cannot demote themselves out of the last-owner check and
+    // admins cannot promote themselves.
+    if (targetUserId === userId) throw new DomainError('forbidden');
+    const target = await memberships.get(client, agencyId, targetUserId);
     if (target === null || target.status !== 'active') throw new DomainError('not_found');
     // Granting or taking away ownership is an ownership transfer, owner-only.
     if (target.role === 'owner' || input.role === 'owner') {
       requireAllowed(actorRole, 'agency.transfer_ownership');
     }
-    if (target.role === input.role) return;
-    await memberships.setRole(client, agencyId, targetUserId, input.role);
-    await audit.append(client, {
-      agencyId,
-      actorUserId: userId,
-      action: 'member.role_changed',
-      detail: { user_id: targetUserId, from: target.role, to: input.role },
-    });
+    await memberships.setRole(client, targetUserId, input.role);
   });
 }
 
@@ -154,17 +138,21 @@ export async function removeMember(
   const agencyId = assertUuid(actor.agencyId, 'agencyId');
   const userId = assertUuid(actor.userId, 'userId');
   const targetUserId = assertUuid(input.targetUserId, 'targetUserId');
-  await db.withTenant(agencyId, async (client) => {
+  await db.withTenant(agencyId, userId, async (client) => {
     const actorRole = await requireActor(client, { userId, agencyId }, 'member.remove');
-    const target = await memberships.getForUpdate(client, agencyId, targetUserId);
+    const target = await memberships.get(client, agencyId, targetUserId);
     if (target === null || target.status !== 'active') throw new DomainError('not_found');
     if (target.role === 'owner') requireAllowed(actorRole, 'member.remove_owner');
-    await memberships.remove(client, agencyId, targetUserId);
-    await audit.append(client, {
-      agencyId,
-      actorUserId: userId,
-      action: 'member.removed',
-      detail: { user_id: targetUserId, role: target.role },
-    });
+    await memberships.remove(client, targetUserId);
+  });
+}
+
+/** Rename the agency. Owners and admins only; the database writes the audit row. */
+export async function renameAgency(db: Database, actor: Actor, name: string): Promise<void> {
+  const agencyId = assertUuid(actor.agencyId, 'agencyId');
+  const userId = assertUuid(actor.userId, 'userId');
+  await db.withTenant(agencyId, userId, async (client) => {
+    await requireActor(client, { userId, agencyId }, 'agency.update');
+    await agencies.rename(client, name);
   });
 }
