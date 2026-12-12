@@ -18,6 +18,32 @@ const USER = '3f1c1a52-8f1e-4a40-9a54-0d2f0c1a9b11';
 const T0 = new Date('2026-01-01T00:00:00Z');
 const after = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
 
+describe('G11: secret rotation', () => {
+  it('opens a session sealed with the previous secret, but only when it is listed', () => {
+    const old = createSession(OTHER_SECRET, USER, T0);
+    expect(readSession(old, SECRET, after(5))).toBeNull();
+    expect(readSession(old, [SECRET, OTHER_SECRET], after(5))?.userId).toBe(USER);
+  });
+
+  it('a value sealed with the current secret opens whichever position it is in', () => {
+    const fresh = createSession(SECRET, USER, T0);
+    expect(readSession(fresh, [SECRET, OTHER_SECRET], after(5))?.userId).toBe(USER);
+    expect(readSession(fresh, [OTHER_SECRET, SECRET], after(5))?.userId).toBe(USER);
+  });
+
+  it('a value sealed with a third secret never opens', () => {
+    const stray = createSession('c'.repeat(40), USER, T0);
+    expect(readSession(stray, [SECRET, OTHER_SECRET], after(5))).toBeNull();
+  });
+
+  it('the sign-in flow cookie rotates the same way', () => {
+    const flow = { state: 's', nonce: 'n', codeVerifier: 'v', returnTo: '/team' };
+    const old = createFlow(OTHER_SECRET, flow, T0);
+    expect(readFlow(old, SECRET, after(5))).toBeNull();
+    expect(readFlow(old, [SECRET, OTHER_SECRET], after(5))).toEqual(flow);
+  });
+});
+
 describe('session cookie', () => {
   it('round-trips the user id and an 8 hour expiry, and holds nothing else', () => {
     const value = createSession(SECRET, USER, T0);

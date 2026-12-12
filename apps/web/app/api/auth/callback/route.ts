@@ -5,6 +5,7 @@ import {
   isDomainError,
   parseCookies,
   readFlow,
+  verificationSecrets,
 } from '@texttorta/core';
 import { clearAgencyCookie, clearFlowCookie, sessionCookie } from '../../../../lib/auth';
 import { publicRoute, redirectTo } from '../../../../lib/http';
@@ -23,7 +24,7 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
   const url = new URL(request.url);
   if (url.searchParams.has('error')) return fail('signin_failed');
   const jar = parseCookies(request.headers.get('cookie'));
-  const flow = readFlow(jar.get(FLOW_COOKIE), app.auth.sessionSecret);
+  const flow = readFlow(jar.get(FLOW_COOKIE), verificationSecrets(app.auth));
   if (flow === null) return fail('signin_expired');
   try {
     const identity = await app.oidc.completeAuthorization(

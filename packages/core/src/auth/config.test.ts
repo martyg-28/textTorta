@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../config';
-import { isCognitoIssuer, loadAuthConfig, parseCognitoIssuer } from './config';
+import {
+  isCognitoIssuer,
+  loadAuthConfig,
+  parseCognitoIssuer,
+  sessionSecretProblem,
+  verificationSecrets,
+} from './config';
 
-const SECRET = 'x'.repeat(32);
+/** 32 distinct bytes, base64url: 43 characters. */
+const SECRET = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 7 + 3)).toString('base64url');
+const OTHER_SECRET = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 5 + 9)).toString(
+  'base64url',
+);
 const COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz';
 
 const dev = {
@@ -114,6 +124,65 @@ describe('production issuer rule', () => {
   });
 });
 
+describe('G11: SESSION_SECRET strength', () => {
+  const hex32 = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 + 1)).toString('hex');
+  const accepted: [string, string][] = [
+    [
+      '`openssl rand -base64 48` style (64 base64 characters)',
+      Buffer.alloc(48, 1).fill('abc').toString('base64'),
+    ],
+    ['32 random bytes as base64url (43 characters)', SECRET],
+    ['32 bytes as hex (64 characters)', hex32],
+    [
+      '43 characters with at least 16 distinct ones',
+      'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG!?',
+    ],
+  ];
+  it.each(accepted)('accepts %s', (_, value) => {
+    expect(sessionSecretProblem(value)).toBeNull();
+    expect(loadAuthConfig({ ...dev, SESSION_SECRET: value }).sessionSecret).toBe(value);
+  });
+
+  const rejected: [string, string][] = [
+    ['an empty-looking short value', 'short-secret'],
+    ['one repeated character, however long', 'x'.repeat(100)],
+    ['one repeated byte as hex', 'ab'.repeat(40)],
+    ['one repeated byte as base64', 'AAAA'.repeat(20)],
+    [
+      '42 characters (one short of the character rule)',
+      'abcdefghijklmnopqrstuvwxyz0123456789ABCDEF'.slice(0, 42),
+    ],
+    ['43 characters with only 15 distinct ones', 'abcdefghijklmn!'.repeat(3).slice(0, 43)],
+    [
+      '20 bytes of hex (40 characters)',
+      Buffer.from(Array.from({ length: 20 }, (_, i) => i + 1)).toString('hex'),
+    ],
+    ['32 plain characters (the old rule)', 'x1'.repeat(16)],
+    ['multi-byte characters that only reach 32 bytes', 'é'.repeat(16)],
+  ];
+  it.each(rejected)('rejects %s, without echoing the value', (_, value) => {
+    expect(sessionSecretProblem(value)).not.toBeNull();
+    const issues = issuesOf({ ...dev, SESSION_SECRET: value });
+    expect(issues.join()).toMatch(/SESSION_SECRET: invalid/);
+    expect(issues.join()).toContain('openssl rand -base64 48');
+    expect(issues.join()).not.toContain(value);
+  });
+
+  it('accepts an optional previous secret with the same rules, and it must differ', () => {
+    expect(loadAuthConfig(dev).previousSessionSecret).toBeUndefined();
+    const rotated = loadAuthConfig({ ...dev, SESSION_SECRET_PREVIOUS: OTHER_SECRET });
+    expect(rotated.previousSessionSecret).toBe(OTHER_SECRET);
+    expect(verificationSecrets(rotated)).toEqual([SECRET, OTHER_SECRET]);
+    expect(verificationSecrets(loadAuthConfig(dev))).toEqual([SECRET]);
+    expect(issuesOf({ ...dev, SESSION_SECRET_PREVIOUS: 'weak' }).join()).toMatch(
+      /SESSION_SECRET_PREVIOUS: invalid/,
+    );
+    expect(issuesOf({ ...dev, SESSION_SECRET_PREVIOUS: SECRET }).join()).toMatch(
+      /SESSION_SECRET_PREVIOUS.*differ/,
+    );
+  });
+});
+
 describe('authentication config validation', () => {
   it('lists every missing variable by name and never echoes a value', () => {
     let error: unknown;
@@ -136,16 +205,9 @@ describe('authentication config validation', () => {
     expect(text).not.toContain('AUTH_CLIENT_SECRET');
   });
 
-  it('has no default for the session secret and requires 32 bytes', () => {
+  it('has no default for the session secret', () => {
     const without: Record<string, string | undefined> = { ...dev, SESSION_SECRET: undefined };
     expect(issuesOf(without).join()).toContain('SESSION_SECRET: missing');
-    const short = issuesOf({ ...dev, SESSION_SECRET: 'short-secret' });
-    expect(short.join()).toMatch(/SESSION_SECRET.*32 bytes/);
-    expect(short.join()).not.toContain('short-secret');
-    expect(loadAuthConfig({ ...dev, SESSION_SECRET: 'é'.repeat(16) }).sessionSecret).toHaveLength(
-      16,
-    );
-    expect(issuesOf({ ...dev, SESSION_SECRET: 'x'.repeat(31) }).join()).toMatch(/SESSION_SECRET/);
   });
 
   it('treats AUTH_CLIENT_SECRET as optional', () => {

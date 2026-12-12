@@ -32,12 +32,23 @@ export function seal(
   ].join('.');
 }
 
-/** The sealed object, or null for anything that is not exactly a value sealed with this secret and purpose. */
+/**
+ * The sealed object, or null for anything that is not exactly a value sealed with this secret and purpose.
+ * `secret` may be a list (the current secret and the previous one, during a rotation): the value opens if any
+ * of them opens it.
+ */
 export function open(
   value: string,
-  secret: string,
+  secret: string | readonly string[],
   purpose: string,
 ): Record<string, unknown> | null {
+  if (typeof secret !== 'string') {
+    for (const candidate of secret) {
+      const opened = open(value, candidate, purpose);
+      if (opened !== null) return opened;
+    }
+    return null;
+  }
   if (value.length > 4096) return null;
   const parts = value.split('.');
   if (parts.length !== 4 || parts[0] !== VERSION) return null;

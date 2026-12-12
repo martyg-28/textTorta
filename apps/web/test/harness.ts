@@ -38,7 +38,7 @@ export interface ApiHarness {
  * logger that keeps its lines. The route handlers are then called with real Request objects.
  */
 export async function startHarness(
-  options: { identityKind?: 'none' | 'cognito' } = {},
+  options: { identityKind?: 'none' | 'cognito'; previousSecret?: string } = {},
 ): Promise<ApiHarness> {
   const t = await createTenancyTestDatabase();
   const sessionSecret = randomBytes(32).toString('base64url');
@@ -52,6 +52,9 @@ export async function startHarness(
     AUTH_REDIRECT_URI: `${BASE_URL}/api/auth/callback`,
     SESSION_SECRET: sessionSecret,
     APP_BASE_URL: BASE_URL,
+    ...(options.previousSecret === undefined
+      ? {}
+      : { SESSION_SECRET_PREVIOUS: options.previousSecret }),
     ...(options.identityKind === 'cognito'
       ? { COGNITO_USER_POOL_ID: 'us-east-1_TestPool', AWS_REGION: 'us-east-1' }
       : {}),

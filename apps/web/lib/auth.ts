@@ -8,6 +8,7 @@ import {
   parseCookies,
   readSession,
   serializeCookie,
+  verificationSecrets,
 } from '@texttorta/core';
 import type { App } from './app';
 
@@ -27,7 +28,7 @@ export async function authenticate(
   cookieHeader: string | null,
 ): Promise<SessionUser | null> {
   const jar = parseCookies(cookieHeader);
-  const session = readSession(jar.get(SESSION_COOKIE), app.auth.sessionSecret);
+  const session = readSession(jar.get(SESSION_COOKIE), verificationSecrets(app.auth));
   if (session === null) return null;
   return app.db.system.getUser(session.userId);
 }

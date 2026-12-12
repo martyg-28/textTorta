@@ -29,6 +29,45 @@ export function isLoopbackHttp(url: URL): boolean {
 }
 
 export const SESSION_SECRET_MIN_BYTES = 32;
+/** A secret that is not base64 or hex must be at least this long (43 base64 characters hold 32 bytes)... */
+export const SESSION_SECRET_MIN_CHARS = 43;
+/** ...and use at least this many different characters. */
+export const SESSION_SECRET_MIN_DISTINCT = 16;
+
+const HEX_RE = /^(?:[0-9a-fA-F]{2})+$/;
+const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+
+const SECRET_ADVICE = `must decode (hex or base64) to at least ${SESSION_SECRET_MIN_BYTES} bytes, or be at least ${SESSION_SECRET_MIN_CHARS} characters using at least ${SESSION_SECRET_MIN_DISTINCT} different ones; generate one with: openssl rand -base64 48`;
+
+/**
+ * Why `value` is not acceptable as a session secret, or null when it is. Accepted: a value that decodes (hex,
+ * or base64 and base64url) to at least 32 bytes, OR one of at least 43 characters with at least 16 distinct
+ * characters. Never accepted: a single repeated character or byte, however long. The text never contains
+ * the value.
+ */
+export function sessionSecretProblem(value: string): string | null {
+  if (new Set(value).size < 2) return `must not be one repeated character; ${SECRET_ADVICE}`;
+  let decoded: Buffer | null = null;
+  if (HEX_RE.test(value)) decoded = Buffer.from(value, 'hex');
+  else if (BASE64_RE.test(value)) decoded = Buffer.from(value, 'base64');
+  if (decoded !== null && decoded.length >= SESSION_SECRET_MIN_BYTES) {
+    return new Set(decoded).size < 2
+      ? `must not decode to one repeated byte; ${SECRET_ADVICE}`
+      : null;
+  }
+  if (
+    value.length >= SESSION_SECRET_MIN_CHARS &&
+    new Set(value).size >= SESSION_SECRET_MIN_DISTINCT
+  ) {
+    return null;
+  }
+  return SECRET_ADVICE;
+}
+
+const sessionSecret = z.string().superRefine((value, ctx) => {
+  const problem = sessionSecretProblem(value);
+  if (problem !== null) ctx.addIssue({ code: 'custom', message: problem });
+});
 
 /** The fixed path of the OpenID Connect callback route. */
 export const CALLBACK_PATH = '/api/auth/callback';
@@ -52,11 +91,12 @@ export const authConfigSchema = z
     AUTH_CLIENT_ID: z.string().min(1),
     AUTH_CLIENT_SECRET: z.string().min(1).optional(),
     AUTH_REDIRECT_URI: urlString,
-    SESSION_SECRET: z
-      .string()
-      .refine((v) => Buffer.byteLength(v, 'utf8') >= SESSION_SECRET_MIN_BYTES, {
-        message: `must be at least ${SESSION_SECRET_MIN_BYTES} bytes`,
-      }),
+    SESSION_SECRET: sessionSecret,
+    /**
+     * The secret in use before the last rotation. Sessions and sign-in flows sealed with it are still accepted;
+     * everything new is sealed with SESSION_SECRET. Remove it once the longest session (8 hours) has passed.
+     */
+    SESSION_SECRET_PREVIOUS: sessionSecret.optional(),
     APP_BASE_URL: urlString,
     /** When set, invited users are created in this Cognito pool; when absent the `none` adapter is used. */
     COGNITO_USER_POOL_ID: z.string().min(1).optional(),
@@ -68,6 +108,13 @@ export const authConfigSchema = z
     const fail = (path: string, message: string): void => {
       ctx.addIssue({ code: 'custom', path: [path], message });
     };
+
+    if (
+      env.SESSION_SECRET_PREVIOUS !== undefined &&
+      env.SESSION_SECRET_PREVIOUS === env.SESSION_SECRET
+    ) {
+      fail('SESSION_SECRET_PREVIOUS', 'must differ from SESSION_SECRET');
+    }
 
     const base = tryUrl(env.APP_BASE_URL);
     if (base === null) {
@@ -141,12 +188,22 @@ export interface AuthConfig {
   clientSecret: string | undefined;
   redirectUri: string;
   sessionSecret: string;
+  /** The secret before the last rotation: accepted for verification only, never used to seal. */
+  previousSessionSecret: string | undefined;
   /** The origin of the application, without a trailing slash. */
   appBaseUrl: string;
   /** Cookies carry `Secure` unless the origin is http://localhost or http://127.0.0.1 outside production. */
   secureCookies: boolean;
   identityProvider: IdentityProviderConfig;
 }
+
+/** The secrets a sealed cookie may have been sealed with, newest first (see SESSION_SECRET_PREVIOUS). */
+export const verificationSecrets = (
+  config: Pick<AuthConfig, 'sessionSecret' | 'previousSessionSecret'>,
+): string[] =>
+  config.previousSessionSecret === undefined
+    ? [config.sessionSecret]
+    : [config.sessionSecret, config.previousSessionSecret];
 
 /**
  * Validate the authentication variables; throws ConfigError naming every bad variable (never echoing a
@@ -169,6 +226,7 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
     clientSecret: v.AUTH_CLIENT_SECRET,
     redirectUri: v.AUTH_REDIRECT_URI,
     sessionSecret: v.SESSION_SECRET,
+    previousSessionSecret: v.SESSION_SECRET_PREVIOUS,
     appBaseUrl: base.origin,
     secureCookies,
     identityProvider,

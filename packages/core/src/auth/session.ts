@@ -31,7 +31,7 @@ export function createSession(secret: string, userId: string, now: Date = new Da
 /** The session, or null when the value is missing, forged, altered, sealed with another secret or expired. */
 export function readSession(
   value: string | undefined,
-  secret: string,
+  secret: string | readonly string[],
   now: Date = new Date(),
 ): Session | null {
   if (value === undefined || value === '') return null;
@@ -68,7 +68,7 @@ export function createFlow(secret: string, flow: FlowState, now: Date = new Date
 /** The sign-in flow state from its cookie, or null when missing, altered or older than 10 minutes. */
 export function readFlow(
   value: string | undefined,
-  secret: string,
+  secret: string | readonly string[],
   now: Date = new Date(),
 ): FlowState | null {
   if (value === undefined || value === '') return null;

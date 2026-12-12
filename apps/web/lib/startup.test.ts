@@ -21,7 +21,7 @@ const good = {
   AUTH_ISSUER: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz',
   AUTH_CLIENT_ID: 'client',
   AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',
-  SESSION_SECRET: 'k'.repeat(40),
+  SESSION_SECRET: 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6',
   APP_BASE_URL: 'https://app.example.com',
 };
 
