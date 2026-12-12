@@ -45,6 +45,15 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
 
 ### Fixed
 
+- Fix round (F1-F8). Migration `0016`: the text search no longer ranks every match before the cap (the CI timing failure,
+  214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
+  recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
+  `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed
+  `app.user_id` or `app.agency_id` is `forbidden`, not a raw cast error; more than five words is `too_many_terms`. A search
+  past its own 2 s statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`) is HTTP 503 `search_timeout` with `Retry-After`. The
+  logger emits one `dropped_fields` per line and replaces a message that holds an `@` or 7 digits with `message_redacted`.
+  `texttorta/no-console` and `texttorta/no-raw-output` also catch `globalThis.console`, aliases of `process` and
+  `import { stdout } from 'node:process'`. New oracle test comparing the paged search with a brute-force query.
 - Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
   `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
   bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.

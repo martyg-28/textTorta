@@ -383,6 +383,18 @@ describe('contacts API: validation', () => {
   });
 });
 
+describe('F8: POST /contacts/search with more than five words', () => {
+  it('F8: answers 400 too_many_terms with its own message', async () => {
+    const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search-terms');
+    const res = await search(t, t.owner, { q: 'aa bb cc dd ee ff' });
+    expect([res.status, errorOf(res).code]).toEqual([400, 'too_many_terms']);
+    expect(errorOf(res).message).toBe(
+      'Use at most 5 words in a search. Remove some words and try again.',
+    );
+    expect((await search(t, t.owner, { q: 'aa bb cc dd ee' })).status).toBe(200);
+  });
+});
+
 describe('K1: POST /contacts/search', () => {
   it('finds by substring, answers query_too_short, and puts nothing the user typed in a URL', async () => {
     const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search');

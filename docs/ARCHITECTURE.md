@@ -321,11 +321,28 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   `app.agency_id` of the transaction, and the caller must pass `internal_actor_access()` (an active member, or the explicit
   read-only system actor; anyone else gets `forbidden`). Every statement filters `agency_id` and `deleted_at IS NULL`
   itself, it returns only values from columns `tt_app` can already read (never the search document), it contains no write,
-  and it builds no SQL from its input. The search document is one generated column, `search_doc`, with a GIN
-  `(agency_id, search_doc gin_trgm_ops)` index (`btree_gin` for the agency column).
-- Measured on 200,000 contacts in one agency (plus 5,000 in another), first page, function execution time (median of 5): a
-  phone or email prefix a few milliseconds, an exact company about 10 ms, a first name shared by 5% of rows about 60 ms, and
-  a 3-letter term present in every row about 160 ms (the budget is 200 ms; see `DEVELOPMENT_STATUS.md`).
+  and it builds no SQL from its input. The search document is one generated column, `search_doc`; `search_key` (migration
+  `0016`) is the same text with field marks as spaces and every other non-alphanumeric removed, because `pg_trgm` treats all
+  punctuation as a word boundary, which made "starts a word" no more selective than a substring. The GIN index is
+  `(agency_id, search_key gin_trgm_ops)` (`btree_gin` for the agency column) and `search_doc` is what every match is finally
+  checked against. A malformed `app.user_id` or `app.agency_id` is `forbidden` (`internal_actor_access` answers NULL).
+- **Bounded text search (migration `0016`).** The first design tiered and sorted every match before the 10,000 cap, on every
+  page: 214 ms in CI for a term in every row. Now each tier is fetched on its own, in tier order, and fetching stops when
+  the cap is filled. A sample of the newest 1,000 contacts decides how: a tier that holds one row in ten or whose trigram
+  condition passes one in ten is walked newest first on `contacts_agency_created_id_idx` and stopped at the first rows
+  needed; any other is looked up through the trigram index (at most 30,000 verified rows, then a walk). The planner is not
+  trusted for this choice (its LIKE estimate ignores how common a term is); the decision changes speed, never the result.
+  Similarity is computed only for the 10,000 kept rows of tiers 0 to 2 and rows of tiers before the cursor's are not scored.
+  `tenancy-contacts-oracle` compares the whole paged output with a brute-force query.
+  Folding also applies NFKC (fullwidth `ＳＭＩＴＨ` is `smith`) and maps the apostrophes U+2018, U+2019, U+02BC and U+FF07 to
+  `'`, for the document and the query alike; "obrien" does not find "O'Brien" (accepted). A search has its own statement
+  timeout (`SEARCH_STATEMENT_TIMEOUT_MS`, 2 s); SQLSTATE 57014 becomes `search_timeout`, HTTP 503 with `Retry-After`. More than
+  five words is `too_many_terms`.
+- Measured on 200,000 contacts in one agency (plus 5,000 in another), function execution time as `EXPLAIN ANALYZE` (median
+  of 5), first page and a page 1,000 matches deep: phone or email prefix 3 to 19 ms; "com" (in every row) 72 / 71 ms; "ann"
+  103 / 96; "omp" 48 / 51; "company 49" 138 / 134; "example.test" 35 / 35; "company 4999" 36 / 34; "ex ex ex ex ex" 36 / 34;
+  "e x a m p" 29 / 32; "exa" 33 / 35; "ar" 42 / 46; ". . . . ." 102 / 105 (budget 200 ms; the 100 ms goal is missed by "ann",
+  "company 49" and ". . . . ." where the last tier must read every row of the agency; see `DEVELOPMENT_STATUS.md`).
   `tenancy-contacts-scale` shows index use two ways: the building blocks are inlined `LANGUAGE sql` functions, so
   `EXPLAIN` of them as the owner is the plan the function runs, and through the real function, as `tt_app`, the
   transaction's scan counters (`pg_stat_get_xact_numscans`) show no sequential scan of `contacts`. The plain listing is
@@ -416,8 +433,11 @@ Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTR
   full phone numbers. Enforced in three layers, the last of which does not depend on how the call was written:
   1. **Run time (the guarantee).** Every line passes `packages/core/src/logger/sanitize.ts`: a key outside the allowlist is
      dropped, a value that does not fit its key (id, finite number, enum, route template, masked phone or email, the fixed
-     `issues` vocabulary) becomes `"[dropped]"`, `dropped_fields` counts both, and the message is scrubbed of phone numbers,
-     cut at the first run of 7 or more digits or at an `@`, and capped at 200 characters. This applies to `logger.*`,
+     `issues` vocabulary) becomes `"[dropped]"`, `dropped_fields` (one per line, the total including a `child`'s) counts both,
+     and the message is scrubbed of phone numbers and capped at 200 characters; a message that still holds an `@` or 7 or more
+     digits is replaced whole by `message_redacted`. The sanitiser guarantees the SHAPE of a line (keys, value patterns,
+     length), not its content: ID-typed keys, `error_name`, `route` and the message can carry short free text if a caller
+     passes it, and it is the lint rule (literal messages, typed fields) that prevents that. This applies to `logger.*`,
      `child`, `logLine`, `logFailure` and `logError`, so a variable fields object, an alias or a cast cannot put a
      non-allowlisted key or an invalid value in a line. `error_message` and `error_stack` are not public fields: `logError`
      logs the error's name, kind, code and `error_class` (one of a fixed list, never text from the message), and only in a
@@ -425,8 +445,10 @@ Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTR
      the logger module. The command-line entrypoints report through `logFailure` (a fixed message and the error class).
   2. **Types.** `Logger` methods take a literal message and `LogFields` (`packages/core/src/logger/fields.ts`); a phone or
      email can only be logged as the branded `MaskedPhone` or `MaskedEmail`.
-  3. **Lint.** `no-console` and a ban on `process.stdout/stderr` (`texttorta/no-raw-output`) everywhere except
-     `logger/sink.ts`; `texttorta/safe-log-calls` (`tools/eslint`) requires a literal message and fields that are an object
+  3. **Lint.** `texttorta/no-console` and `texttorta/no-raw-output` everywhere except `logger/sink.ts` (they follow the
+     console through `globalThis`/`window` chains and aliases, and `process` through aliases, destructuring and
+     `import { stdout } from 'node:process'`; a logger or `process` returned from a function, held in an array or class
+     property or re-exported under another name is a documented limit); `texttorta/safe-log-calls` (`tools/eslint`) requires a literal message and fields that are an object
      literal of allowlisted keys or a call to `logFields` / `errorFields`, and refuses aliasing, destructuring, storing in an
      object, bracket access and `.call`/`.apply`/`.bind` of a logger, a non-`Logger` logger parameter, and `console.dir` and
      `console.table`. No `eslint-disable` comment exists.
