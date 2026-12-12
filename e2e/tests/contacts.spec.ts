@@ -83,7 +83,7 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   // One character is too short: the message is shown.
   await owner.getByLabel('Search by name, phone or email').fill('g');
   await owner.getByRole('button', { name: 'Search' }).click();
-  await expect(owner.getByRole('alert')).toContainText('Type at least 2 characters');
+  await expect(owner.locator('p[role="alert"]')).toContainText('Type at least 2 characters');
   await owner.getByLabel('Search by name, phone or email').fill('nobody');
   await owner.getByRole('button', { name: 'Search' }).click();
   await expect(owner.getByTestId('contacts-empty')).toContainText('No contacts match');
