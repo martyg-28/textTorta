@@ -20,7 +20,8 @@
     "test:integration": "vitest run --project integration",
     "build": "npm run build --workspaces --if-present",
     "db:create": "tsx --env-file-if-exists=.env packages/core/src/migrate/create-db-cli.ts",
-    "db:migrate": "tsx --env-file-if-exists=.env packages/core/src/migrate/cli.ts"
+    "db:migrate": "tsx --env-file-if-exists=.env packages/core/src/migrate/cli.ts",
+    "db:provision-logins": "tsx --env-file-if-exists=.env packages/core/src/migrate/provision-logins-cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
