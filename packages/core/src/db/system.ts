@@ -31,6 +31,10 @@ export interface SystemApi {
     email: string,
     emailVerified: boolean,
   ): Promise<{ userId: string; email: string; emailVerified: boolean }>;
+  /** The user's current email and verified flag, or null when no such user exists (never the auth subject). */
+  getUser(
+    userId: string,
+  ): Promise<{ userId: string; email: string; emailVerified: boolean } | null>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
   createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
@@ -59,6 +63,17 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
       );
       const row = rows[0];
       if (!row) throw new Error('system_upsert_user returned no row');
+      return { userId: row.o_user_id, email: row.o_email, emailVerified: row.o_email_verified };
+    },
+
+    async getUser(userId) {
+      const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
+        pool,
+        'select o_user_id, o_email, o_email_verified from system_get_user($1)',
+        [userId],
+      );
+      const row = rows[0];
+      if (!row) return null;
       return { userId: row.o_user_id, email: row.o_email, emailVerified: row.o_email_verified };
     },
 

@@ -847,6 +847,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
   const SYSTEM_FUNCTIONS = [
     'system_accept_invite',
     'system_create_agency',
+    'system_get_user',
     'system_list_memberships',
     'system_lookup_invite',
     'system_upsert_user',
@@ -960,6 +961,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     await withClient(t.appUrl, async (c) => {
       const calls = [
         ['select * from system_upsert_user($1, $2, $3)', ['s', 'e@example.com', true]],
+        ['select * from system_get_user($1)', [aOwner.userId]],
         ['select * from system_list_memberships($1)', [aOwner.userId]],
         ['select system_create_agency($1, $2, $3)', [aOwner.userId, 'n', 'nn']],
         ['select * from system_lookup_invite($1)', [Buffer.alloc(32)]],

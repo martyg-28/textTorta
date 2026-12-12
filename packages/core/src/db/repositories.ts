@@ -30,7 +30,35 @@ const toMembership = (r: MembershipDbRow): MembershipRow => ({
   status: r.status,
 });
 
+export interface AgencyRow {
+  id: string;
+  name: string;
+  slug: string;
+  liveSendingEnabled: boolean;
+}
+
+export interface MemberRow {
+  userId: string;
+  email: string;
+  role: Role;
+  joinedAt: Date;
+}
+
 export const agencies = {
+  /** The current agency (column-by-column readable by tt_app), or null when the context does not match. */
+  async get(client: TenantClient, agencyId: string): Promise<AgencyRow | null> {
+    const { rows } = await client.query<{
+      id: string;
+      name: string;
+      slug: string;
+      live_sending_enabled: boolean;
+    }>('select id, name, slug, live_sending_enabled from agencies where id = $1', [agencyId]);
+    const row = rows[0];
+    return row
+      ? { id: row.id, name: row.name, slug: row.slug, liveSendingEnabled: row.live_sending_enabled }
+      : null;
+  },
+
   /** Rename the current agency (owner or admin; checked by the database, which writes the audit row). */
   async rename(client: TenantClient, name: string): Promise<void> {
     await client.query('select app_rename_agency($1)', [name]);
@@ -56,6 +84,31 @@ export const memberships = {
       [agencyId, userId],
     );
     return rows[0]?.role ?? null;
+  },
+
+  /**
+   * Active members with their email. users is readable by tt_app only for active members of the current
+   * agency, so the join cannot show anyone else.
+   */
+  async listActive(client: TenantClient, agencyId: string): Promise<MemberRow[]> {
+    const { rows } = await client.query<{
+      user_id: string;
+      email: string;
+      role: Role;
+      created_at: Date;
+    }>(
+      `select m.user_id, u.email, m.role, m.created_at
+         from memberships m join users u on u.id = m.user_id
+        where m.agency_id = $1 and m.status = 'active'
+        order by m.created_at, m.user_id`,
+      [agencyId],
+    );
+    return rows.map((r) => ({
+      userId: r.user_id,
+      email: r.email,
+      role: r.role,
+      joinedAt: r.created_at,
+    }));
   },
 
   async list(client: TenantClient, agencyId: string): Promise<MembershipRow[]> {
