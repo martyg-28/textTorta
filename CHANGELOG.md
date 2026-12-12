@@ -22,6 +22,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `npm audit`, and gitleaks.
 - Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.
 
+- M1a tenancy (database half): migrations `0002_roles` (NOLOGIN `tt_app` and `tt_system`, NOBYPASSRLS,
+  race-safe across databases on one cluster), `0003_tenancy_tables` (`agencies`, `users`, `memberships`,
+  `invites`, `audit_log` with ENABLE and FORCE row-level security, minimal grants, last-owner trigger) and
+  `0004_system_functions` (SECURITY DEFINER functions for `tt_system`).
+- `npm run db:provision-logins` and `DATABASE_URL_SYSTEM`; production config rejects a runtime URL whose
+  user is `tt_owner` or `postgres`.
+- `packages/core`: app and system pools, `withTenant(agencyId, fn)` (transaction-local tenant context),
+  typed `system` functions, tenant-scoped repositories, the RBAC permission matrix `can(role, action)` and
+  the services `registerAgency`, `inviteMember`, `acceptInvite`, `changeRole`, `removeMember`.
+- Integration tests that connect as real `tt_app` and `tt_system` logins; a catalog check that fails when a
+  tenant table lacks forced RLS or a USING plus WITH CHECK policy.
+- CI provisions the logins with non-superuser roles; `postgres` is used only to create `tt_owner`.
+
+### Changed
+
+- `DATABASE_URL_SYSTEM` is now a required runtime variable (web and worker).
+
 ### Fixed
 
 - Logger redaction now covers Error message, stack and cause, child bindings, numeric values under

@@ -28,20 +28,27 @@ infra               AWS CDK app (placeholder until M7)
 
 ## Local setup
 
-Three database URLs, three jobs:
+Database URLs and their jobs:
 
-| Variable             | Purpose                                                                                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL_ADMIN` | Maintenance database (`/postgres`) on a role with `CREATEDB`. Used by `npm run db:create` and by the integration tests, which create and drop throwaway `tt_test_*` databases. |
-| `DATABASE_URL_OWNER` | The application database (`/texttorta`), as its owner. The target of `npm run db:migrate`.                                                                                     |
-| `DATABASE_URL`       | The application database as the runtime connection used by web and worker.                                                                                                     |
+| Variable              | Purpose                                                                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL_ADMIN`  | Maintenance database (`/postgres`) on a role with `CREATEDB` and `CREATEROLE`. Used by `npm run db:create`, `npm run db:provision-logins` and by the integration tests, which create and drop throwaway `tt_test_*` databases. |
+| `DATABASE_URL_OWNER`  | The application database (`/texttorta`), as its owner. The target of `npm run db:migrate`.                                                                                                                                     |
+| `DATABASE_URL`        | Runtime connection for tenant-scoped work: a login that is a member of the `tt_app` group role (row-level security applies). Never the owner or `postgres`.                                                                    |
+| `DATABASE_URL_SYSTEM` | Runtime connection for the enumerated cross-tenant functions: a login that is a member of `tt_system`. Never the owner or `postgres`.                                                                                          |
 
 ```
 npm ci
 cp .env.example .env     # defaults match the local dev role tt_owner/tt_owner on 127.0.0.1:5432
 npm run db:create        # creates the database named in DATABASE_URL_OWNER (texttorta) if missing
-npm run db:migrate       # applies db/migrations to it
+npm run db:migrate       # applies db/migrations to it (also creates the NOLOGIN roles tt_app and tt_system)
+npm run db:provision-logins   # creates/updates the login roles named in DATABASE_URL and DATABASE_URL_SYSTEM
 ```
+
+`db:provision-logins` takes each login's name and password from those two URLs, makes the first a member of
+`tt_app` and the second of `tt_system`, and is safe to re-run (it also rotates a changed password). The roles
+are cluster-wide; the group roles are created by the migrations, the logins by this command. When
+`TT_ENV=production`, config validation rejects a runtime URL whose user is `tt_owner` or `postgres`.
 
 `db:create` and `db:migrate` read `.env` if present; variables already set in the environment win.
 Tests only need `DATABASE_URL_ADMIN` (for example `DATABASE_URL_ADMIN=postgres://... npm test`).
@@ -55,25 +62,26 @@ PORT=3000 HOSTNAME=127.0.0.1 node apps/web/.next/standalone/apps/web/server.js
 curl http://127.0.0.1:3000/api/health      # {"status":"ok"}
 ```
 
-Run the worker (needs `TT_ENV` and `DATABASE_URL`):
+Run the worker (needs `TT_ENV`, `DATABASE_URL` and `DATABASE_URL_SYSTEM`):
 
 ```
-TT_ENV=development DATABASE_URL=postgres://... node apps/worker/dist/main.js
+TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://... node apps/worker/dist/main.js
 ```
 
 ## Scripts
 
-| Script                     | What it does                                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `npm run format:check`     | Prettier check (`npm run format` rewrites)                                                            |
-| `npm run lint`             | ESLint flat config with typescript-eslint                                                             |
-| `npm run typecheck`        | `tsc` strict across all workspaces                                                                    |
-| `npm test`                 | Vitest unit and integration tests; integration needs `DATABASE_URL_ADMIN` and fails loudly without it |
-| `npm run test:unit`        | Unit tests only                                                                                       |
-| `npm run test:integration` | Integration tests only (real PostgreSQL)                                                              |
-| `npm run build`            | Builds the web standalone output and the worker bundle                                                |
-| `npm run db:create`        | Creates the database named in `DATABASE_URL_OWNER` if missing (via `DATABASE_URL_ADMIN`)              |
-| `npm run db:migrate`       | Applies pending migrations to `DATABASE_URL_OWNER`                                                    |
+| Script                        | What it does                                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `npm run format:check`        | Prettier check (`npm run format` rewrites)                                                              |
+| `npm run lint`                | ESLint flat config with typescript-eslint                                                               |
+| `npm run typecheck`           | `tsc` strict across all workspaces                                                                      |
+| `npm test`                    | Vitest unit and integration tests; integration needs `DATABASE_URL_ADMIN` and fails loudly without it   |
+| `npm run test:unit`           | Unit tests only                                                                                         |
+| `npm run test:integration`    | Integration tests only (real PostgreSQL)                                                                |
+| `npm run build`               | Builds the web standalone output and the worker bundle                                                  |
+| `npm run db:create`           | Creates the database named in `DATABASE_URL_OWNER` if missing (via `DATABASE_URL_ADMIN`)                |
+| `npm run db:migrate`          | Applies pending migrations to `DATABASE_URL_OWNER`                                                      |
+| `npm run db:provision-logins` | Creates or updates the `tt_app` / `tt_system` login roles from `DATABASE_URL` and `DATABASE_URL_SYSTEM` |
 
 ## Contributing
 

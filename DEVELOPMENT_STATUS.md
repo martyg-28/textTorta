@@ -1,6 +1,6 @@
 # Development status
 
-Milestone reached: **M0 (foundations)**. A claim in the Implemented or Tested columns is only made where a
+Milestone reached: **M0 (foundations)**, plus **M1a (tenancy schema, database roles, row-level security)**. A claim in the Implemented or Tested columns is only made where a
 named test or a stated check exists. Anything else is Incomplete.
 
 Column meaning: **Implemented** = working code exists on this branch. **Tested** = the named automated test
@@ -9,25 +9,27 @@ accounts, carrier approvals, real AWS). **Incomplete** = work remains.
 
 ## Product requirements
 
-All 15 product requirements are Incomplete at M0. None of them has been started.
+Requirements 1, 2 and 15 have their database half in place after M1a (see the table and the M1a section
+below). HTTP auth, sessions and every UI are not done, so only requirement 15 is marked Implemented, and only
+for the data layer. The other 12 are Incomplete and not started.
 
-| #   | Requirement                                                     | Implemented | Tested | Externally blocked | Incomplete |
-| --- | --------------------------------------------------------------- | ----------- | ------ | ------------------ | ---------- |
-| 1   | Multi-tenant agency accounts                                    | No          | None   | No                 | Yes (M1)   |
-| 2   | Authentication and RBAC                                         | No          | None   | No                 | Yes (M1)   |
-| 3   | Indexed searchable contact database                             | No          | None   | No                 | Yes (M2)   |
-| 4   | Large CSV imports with dedup                                    | No          | None   | No                 | Yes (M2)   |
-| 5   | Business market discovery via permitted public/licensed sources | No          | None   | No                 | Yes (M3)   |
-| 6   | Phone verification and DNC screening                            | No          | None   | No                 | Yes (M3)   |
-| 7   | Consent and suppression management                              | No          | None   | No                 | Yes (M3)   |
-| 8   | Registered business numbers via approved SMS provider           | No          | None   | No                 | Yes (M4)   |
-| 9   | Two-way SMS                                                     | No          | None   | No                 | Yes (M5)   |
-| 10  | Bulk campaigns                                                  | No          | None   | No                 | Yes (M5)   |
-| 11  | Real-time shared agent inbox                                    | No          | None   | No                 | Yes (M6)   |
-| 12  | Delivery tracking                                               | No          | None   | No                 | Yes (M5)   |
-| 13  | Automatic opt-out enforcement                                   | No          | None   | No                 | Yes (M5)   |
-| 14  | Usage ledger and cost analytics                                 | No          | None   | No                 | Yes (M6)   |
-| 15  | Agency-level data isolation                                     | No          | None   | No                 | Yes (M1)   |
+| #   | Requirement                                                     | Implemented                    | Tested                                     | Externally blocked | Incomplete                                    |
+| --- | --------------------------------------------------------------- | ------------------------------ | ------------------------------------------ | ------------------ | --------------------------------------------- |
+| 1   | Multi-tenant agency accounts                                    | Database only                  | Database only (M1a tests)                  | No                 | Yes (M1: registration endpoint and UI)        |
+| 2   | Authentication and RBAC                                         | Matrix and service checks only | Matrix and service checks only (M1a tests) | No                 | Yes (M1: JWT/OIDC verification, sessions, UI) |
+| 3   | Indexed searchable contact database                             | No                             | None                                       | No                 | Yes (M2)                                      |
+| 4   | Large CSV imports with dedup                                    | No                             | None                                       | No                 | Yes (M2)                                      |
+| 5   | Business market discovery via permitted public/licensed sources | No                             | None                                       | No                 | Yes (M3)                                      |
+| 6   | Phone verification and DNC screening                            | No                             | None                                       | No                 | Yes (M3)                                      |
+| 7   | Consent and suppression management                              | No                             | None                                       | No                 | Yes (M3)                                      |
+| 8   | Registered business numbers via approved SMS provider           | No                             | None                                       | No                 | Yes (M4)                                      |
+| 9   | Two-way SMS                                                     | No                             | None                                       | No                 | Yes (M5)                                      |
+| 10  | Bulk campaigns                                                  | No                             | None                                       | No                 | Yes (M5)                                      |
+| 11  | Real-time shared agent inbox                                    | No                             | None                                       | No                 | Yes (M6)                                      |
+| 12  | Delivery tracking                                               | No                             | None                                       | No                 | Yes (M5)                                      |
+| 13  | Automatic opt-out enforcement                                   | No                             | None                                       | No                 | Yes (M5)                                      |
+| 14  | Usage ledger and cost analytics                                 | No                             | None                                       | No                 | Yes (M6)                                      |
+| 15  | Agency-level data isolation                                     | Yes (database layer)           | Yes (M1a tests)                            | No                 | Yes (M1: HTTP routes must use `withTenant`)   |
 
 "Externally blocked" is No for every row today: nothing is waiting on an outside party yet. Verification
 against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md`).
@@ -49,4 +51,28 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 | CI workflow                                                                | Implemented | `.github/workflows/ci.yml`; not yet run on GitHub, so unverified there                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `0001_baseline.sql` (pgcrypto, pg_trgm)                                    | Implemented | Verified by the first migration test above; `tt_owner` is not a superuser and the extensions installed without it (both are trusted extensions)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
-Not yet delivered: tenancy, auth, contacts, providers, queues, infrastructure (CDK), end-to-end tests.
+## M1a: tenancy schema, roles and row-level security
+
+All tests below connect through real `tt_app` / `tt_system` login roles on a throwaway database; setup
+that needs table ownership runs as the migration owner and is never used for the assertions.
+
+| Capability                                                                  | Status      | Proof                                                                                                                                                                                         |
+| --------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cross-tenant SELECT/INSERT/UPDATE/DELETE blocked on every tenant table (T1) | Implemented | `packages/core/test/tenancy-rls.integration.test.ts`, "T1: ..." (including the sub-suite that grants write privileges temporarily to prove the policies, not only the GRANTs, block agency B) |
+| No context means zero rows and rejected inserts (T2)                        | Implemented | same file, "T2: ..."                                                                                                                                                                          |
+| Context cannot leak through a pooled connection (T3)                        | Implemented | same file, "T3: ..." (pool of size 1)                                                                                                                                                         |
+| Catalog check for forced RLS and USING plus WITH CHECK policy (T4)          | Implemented | same file, "T4: ..."; `findUnprotectedTenantTables` in `packages/core/src/testing`                                                                                                            |
+| `tt_app` privilege boundaries, `users` exposure (T5)                        | Implemented | same file, "T5: ..." and "users exposure"                                                                                                                                                     |
+| `tt_system` has no table access, only five definer functions (T6)           | Implemented | same file, "T6: ..."                                                                                                                                                                          |
+| RBAC matrix, service-level RBAC, last owner under concurrency (T7)          | Implemented | `packages/core/src/rbac/rbac.test.ts` (every role x action pair); `packages/core/test/tenancy-services.integration.test.ts`, "T7: ..."                                                        |
+| Invites: hashed token, expiry, revoke, wrong email, concurrent accept (T8)  | Implemented | same file, "T8: invites"                                                                                                                                                                      |
+| Migrations from zero, no-op re-run, concurrent databases, role race (T9)    | Implemented | `packages/core/test/tenancy-migrations.integration.test.ts`, "T9: migrations"; `db:provision-logins` in "db:provision-logins"                                                                 |
+| Production config rejects `tt_owner` / `postgres` runtime users             | Implemented | `packages/core/src/config/config.test.ts`, "production database users"                                                                                                                        |
+
+Not done in M1a, deliberately: HTTP routes, session handling, JWT/OIDC verification (requirement 2), any UI,
+and the `IdentityProvider` port. `upsertUser` trusts the caller to pass an IdP-verified subject and email;
+invite acceptance relies on that email being verified by the IdP. The CI workflow changes are not yet run on
+GitHub, so unverified there. Audit rows are append-only for the runtime roles by grant; the migration owner
+can still alter them.
+
+Not yet delivered: HTTP auth, contacts, providers, queues, infrastructure (CDK), end-to-end tests.

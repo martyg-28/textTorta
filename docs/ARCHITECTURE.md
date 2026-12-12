@@ -50,6 +50,25 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     agency, claim outbox rows, DNC snapshot loads, membership lookup at login). Access is granted through
     `SECURITY DEFINER` functions or column-limited grants, not blanket table access.
 - The application also filters by agency in every query. RLS is the backstop, not the only control.
+- Implementation notes (M1a):
+  - The policy expression is `agency_id = nullif(current_setting('app.agency_id', true), '')::uuid`. After a
+    transaction-local `set_config` ends, the setting reads as `''`, not NULL; the `nullif` makes that
+    match no rows instead of raising a cast error. `agencies` is keyed on `id`.
+  - `FORCE ROW LEVEL SECURITY` also binds the table owner, and the `SECURITY DEFINER` functions run as the
+    owner. Each tenant table therefore also has an `owner_access` policy (`TO CURRENT_USER`, always true) so
+    those functions and the last-owner trigger can work. This does not widen runtime access: the owner is
+    never a runtime role and production config rejects it (and `postgres`) as a runtime user.
+  - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email` and
+    `created_at` of users who have a membership row (any status) in the current agency, and nothing else.
+  - `tt_app` has no INSERT on `agencies`/`memberships` and no DELETE anywhere; those writes go through the
+    `system_*` functions. `audit_log` is append-only for runtime roles by grant. `live_sending_enabled` is not
+    tenant-writable.
+  - `tt_system` has no table privileges. The enumerated functions so far: `system_upsert_user`,
+    `system_list_memberships`, `system_create_agency`, `system_lookup_invite`, `system_accept_invite`.
+  - An agency keeps at least one active owner: a trigger on `memberships` serialises on the agency row, so
+    two concurrent removals or demotions of different owners cannot both succeed.
+  - Login roles are not created by migrations. `npm run db:provision-logins` creates them from
+    `DATABASE_URL` / `DATABASE_URL_SYSTEM` and adds them to `tt_app` / `tt_system`.
 
 ## 5. Identity and access
 
