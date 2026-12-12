@@ -1,13 +1,10 @@
+import { createSession, isAuthError, isDomainError } from '@texttorta/core';
 import {
-  FLOW_COOKIE,
-  createSession,
-  isAuthError,
-  isDomainError,
-  parseCookies,
-  readFlow,
-  verificationSecrets,
-} from '@texttorta/core';
-import { clearAgencyCookie, clearFlowCookie, sessionCookie } from '../../../../lib/auth';
+  clearAgencyCookie,
+  clearFlowCookie,
+  readFlowCookie,
+  sessionCookie,
+} from '../../../../lib/auth';
 import { publicRoute, redirectTo } from '../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
@@ -23,8 +20,8 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
     redirectTo(`/?error=${name}`, { status: 302, cookies: [clearFlowCookie(app)] });
   const url = new URL(request.url);
   if (url.searchParams.has('error')) return fail('signin_failed');
-  const jar = parseCookies(request.headers.get('cookie'));
-  const flow = readFlow(jar.get(FLOW_COOKIE), verificationSecrets(app.auth));
+  // Missing, altered, expired, or sent twice (a planted copy): all the same refusal.
+  const flow = readFlowCookie(app, request.headers.get('cookie'));
   if (flow === null) return fail('signin_expired');
   try {
     const identity = await app.oidc.completeAuthorization(

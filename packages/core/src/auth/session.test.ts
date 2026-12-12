@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearCookie, parseCookies, serializeCookie } from './cookies';
+import { clearCookie, cookieNames, flowCookiePath, parseCookies, serializeCookie } from './cookies';
 import { safeReturnPath } from './redirect';
 import { open, seal } from './sealed';
 import {
@@ -226,9 +226,10 @@ describe('cookie serialisation', () => {
     expect(() => serializeCookie('n;m', 'v', { maxAge: 1, path: '/', secure: true })).toThrow();
   });
 
-  it('parses a Cookie header, first occurrence wins', () => {
+  it('parses a Cookie header; a name sent more than once has no value (it is ambiguous)', () => {
     const jar = parseCookies('a=1; b=two; a=3; junk; =x');
-    expect(jar.get('a')).toBe('1');
+    expect(jar.get('a')).toBeUndefined();
+    expect(jar.all('a')).toEqual(['1', '3']);
     expect(jar.get('b')).toBe('two');
     expect(jar.size).toBe(2);
     expect(parseCookies(null).size).toBe(0);
@@ -250,5 +251,55 @@ describe('error guards across module copies', () => {
     expect(isAuthError(new AuthError2())).toBe(true);
     expect(isAuthError(new Error('AuthError'))).toBe(false);
     expect(isAuthError({ name: 'AuthError', code: 'invalid_token' })).toBe(false);
+  });
+});
+
+describe('G3: __Host- cookie names', () => {
+  it('uses the prefix exactly when the cookies are Secure', () => {
+    expect(cookieNames(true)).toEqual({
+      session: '__Host-tt_session',
+      agency: '__Host-tt_agency',
+      flow: '__Host-tt_oidc_flow',
+    });
+    expect(cookieNames(false)).toEqual({
+      session: 'tt_session',
+      agency: 'tt_agency',
+      flow: 'tt_oidc_flow',
+    });
+  });
+
+  it('puts the flow cookie at Path=/ when it is prefixed, and under /api/auth otherwise', () => {
+    expect(flowCookiePath(true)).toBe('/');
+    expect(flowCookiePath(false)).toBe('/api/auth');
+  });
+
+  it('refuses to serialise a __Host- cookie that is not Secure with Path=/', () => {
+    const ok = { maxAge: 10, path: '/', secure: true };
+    expect(serializeCookie('__Host-tt_session', 'v', ok)).toBe(
+      '__Host-tt_session=v; Path=/; Max-Age=10; HttpOnly; SameSite=Lax; Secure',
+    );
+    expect(() => serializeCookie('__Host-tt_session', 'v', { ...ok, secure: false })).toThrow();
+    expect(() =>
+      serializeCookie('__Host-tt_oidc_flow', 'v', { ...ok, path: '/api/auth' }),
+    ).toThrow();
+    expect(() => clearCookie('__Host-tt_session', '/api', true)).toThrow();
+    expect(clearCookie('__Host-tt_session', '/', true)).toContain('Max-Age=0');
+  });
+
+  it('sets no Domain attribute on any cookie', () => {
+    for (const secure of [true, false]) {
+      expect(
+        serializeCookie(cookieNames(secure).session, 'v', { maxAge: 1, path: '/', secure }),
+      ).not.toMatch(/domain/i);
+    }
+  });
+
+  it('a duplicated name hides its value, and hasDuplicate names the problem', () => {
+    const jar = parseCookies('__Host-tt_session=a; other=1; __Host-tt_session=b');
+    expect(jar.get('__Host-tt_session')).toBeUndefined();
+    expect(jar.hasDuplicate()).toBe(true);
+    expect(parseCookies('__Host-tt_session=a; other=1; other=2').hasDuplicate()).toBe(false);
+    expect(parseCookies('tt_agency=a; tt_agency=a').hasDuplicate()).toBe(true);
+    expect(parseCookies('tt_oidc_flow=a; tt_oidc_flow=b').hasDuplicate()).toBe(true);
   });
 });

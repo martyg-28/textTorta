@@ -27,7 +27,7 @@ export async function getViewer(): Promise<Viewer | null> {
   const user = await authenticate(app, cookieHeader);
   if (user === null) return null;
   const memberships = await app.db.system.listMemberships(user.userId);
-  const selected = selectedAgencyId(cookieHeader);
+  const selected = selectedAgencyId(app, cookieHeader);
   const chosen = memberships.find((m) => m.agencyId === selected) ?? memberships[0];
   let active: AgencyView | null = null;
   if (chosen !== undefined) {

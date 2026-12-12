@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 /** The signed-in user and their active memberships, read from the database now. */
 export const GET = authedRoute({ route: '/api/me' }, async ({ app, user, request }) => {
   const memberships = await app.db.system.listMemberships(user.userId);
-  const selected = selectedAgencyId(request.headers.get('cookie'));
+  const selected = selectedAgencyId(app, request.headers.get('cookie'));
   const active = memberships.find((m) => m.agencyId === selected) ?? memberships[0];
   return json({
     user: { id: user.userId, email: user.email, emailVerified: user.emailVerified },
