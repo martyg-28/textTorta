@@ -3,7 +3,8 @@ import { createDatabase, inviteMember, type Database } from '../src';
 import {
   cleanupTestResources,
   createTenancyTestDatabase,
-  findUnprotectedTenantTables,
+  findRlsProblems,
+  listExposedRelations,
   type TenancyTestDatabase,
 } from '../src/testing';
 import { addMember, inTx, makeAgency, makeUser, tryQuery, withClient } from './helpers';
@@ -382,21 +383,29 @@ describe('T3: the tenant context never leaks through a pooled connection', () =>
   });
 });
 
-describe('T4: catalog check that every tenant table is protected', () => {
-  it('finds no unprotected tenant table in the migrated schema', async () => {
-    const found = await withClient(t.appUrl, (c) => findUnprotectedTenantTables(c));
+describe('T4: catalog check that every exposed table is protected (D9)', () => {
+  it('finds no problem in the migrated schema, and covers every table the runtime roles can touch', async () => {
+    const found = await withClient(t.appUrl, (c) => findRlsProblems(c));
     expect(found).toEqual([]);
-    const seen = await withClient(t.appUrl, async (c) => {
-      const r = await c.query<{ relname: string }>(
-        `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-          where n.nspname = 'public' and c.relkind = 'r'
-            and (c.relname = 'agencies' or exists (select 1 from pg_attribute a
-                 where a.attrelid = c.oid and a.attname = 'agency_id' and not a.attisdropped))
-          order by 1`,
-      );
-      return r.rows.map((x) => x.relname);
-    });
-    expect(seen).toEqual(['agencies', 'audit_log', 'invites', 'memberships']);
+    const exposed = await withClient(t.appUrl, (c) => listExposedRelations(c));
+    expect(exposed).toEqual(['agencies', 'audit_log', 'invites', 'memberships', 'users']);
+    // Nothing else in schema public is a table the runtime roles can reach.
+    const all = await withClient(t.appUrl, async (c) =>
+      (
+        await c.query<{ relname: string }>(
+          `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relkind in ('r','p','v','m','f') order by 1`,
+        )
+      ).rows.map((r) => r.relname),
+    );
+    expect(all).toEqual([
+      'agencies',
+      'audit_log',
+      'invites',
+      'memberships',
+      'schema_migrations',
+      'users',
+    ]);
   });
 
   it('users and the agency-keyed tables all have RLS enabled and forced', async () => {
@@ -413,45 +422,201 @@ describe('T4: catalog check that every tenant table is protected', () => {
     }
   });
 
-  describe('the checker reports deliberately unprotected tables', () => {
+  describe('the checker reports what is wrong, on deliberately broken tables', () => {
     let scratch: TenancyTestDatabase;
+    const KEYED = `agency_id = nullif(current_setting('app.agency_id', true), '')::uuid`;
     beforeAll(async () => {
       scratch = await createTenancyTestDatabase();
       dbs.push(scratch);
     });
-
-    it('reports a table with agency_id and no RLS, one without FORCE, and one lacking WITH CHECK', async () => {
-      await withClient(scratch.ownerUrl, async (c) => {
-        await c.query('create table naked (id int, agency_id uuid not null)');
-        await c.query('create table unforced (id int, agency_id uuid not null)');
-        await c.query('alter table unforced enable row level security');
-        await c.query(`create policy p on unforced for all to tt_app
-          using (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)
-          with check (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)`);
-        await c.query('create table nocheck (id int, agency_id uuid not null)');
-        await c.query('alter table nocheck enable row level security');
-        await c.query('alter table nocheck force row level security');
-        await c.query(`create policy p on nocheck for all to tt_app
-          using (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid)`);
-        await c.query('create table wrongpolicy (id int, agency_id uuid not null)');
-        await c.query('alter table wrongpolicy enable row level security');
-        await c.query('alter table wrongpolicy force row level security');
-        await c.query(
-          'create policy p on wrongpolicy for all to tt_app using (true) with check (true)',
-        );
-        const found = await findUnprotectedTenantTables(c);
-        const byTable = Object.fromEntries(found.map((f) => [f.table, f.problems.join(' | ')]));
-        expect(Object.keys(byTable).sort()).toEqual([
-          'naked',
-          'nocheck',
-          'unforced',
-          'wrongpolicy',
-        ]);
-        expect(byTable.naked).toMatch(/not enabled/);
-        expect(byTable.unforced).toMatch(/not forced/);
-        expect(byTable.nocheck).toMatch(/WITH CHECK/);
-        expect(byTable.wrongpolicy).toMatch(/WITH CHECK/);
+    const problemsOf = async (
+      setup: string[],
+      options?: Parameters<typeof findRlsProblems>[1],
+    ): Promise<Record<string, string>> => {
+      const found = await withClient(scratch.ownerUrl, async (c) => {
+        await c.query('begin');
+        try {
+          for (const stmt of setup) await c.query(stmt);
+          return await findRlsProblems(c, options);
+        } finally {
+          await c.query('rollback');
+        }
       });
+      return Object.fromEntries(found.map((f) => [f.object, f.problems.join(' | ')]));
+    };
+    const keyedTable = (name: string): string[] => [
+      `create table ${name} (id int, agency_id uuid not null)`,
+      `grant select, insert on ${name} to tt_app`,
+      `alter table ${name} enable row level security`,
+      `alter table ${name} force row level security`,
+    ];
+    const goodPolicy = (name: string): string =>
+      `create policy p on ${name} for all to tt_app using (${KEYED}) with check (${KEYED})`;
+
+    it('a keyed table with no RLS, one without FORCE, and one lacking WITH CHECK', async () => {
+      const found = await problemsOf([
+        'create table naked (id int, agency_id uuid not null)',
+        'grant select on naked to tt_app',
+        'create table unforced (id int, agency_id uuid not null)',
+        'grant select on unforced to tt_app',
+        'alter table unforced enable row level security',
+        goodPolicy('unforced'),
+        ...keyedTable('nocheck'),
+        `create policy p on nocheck for all to tt_app using (${KEYED})`,
+        ...keyedTable('wrongpolicy'),
+        'create policy p on wrongpolicy for all to tt_app using (true) with check (true)',
+      ]);
+      expect(Object.keys(found).sort()).toEqual([
+        'table naked',
+        'table nocheck',
+        'table unforced',
+        'table wrongpolicy',
+      ]);
+      expect(found['table naked']).toMatch(/not enabled/);
+      expect(found['table unforced']).toMatch(/not forced/);
+      expect(found['table nocheck']).toMatch(
+        /WITH CHECK is not the expected tenant predicate: \(none\)/,
+      );
+      expect(found['table wrongpolicy']).toMatch(
+        /USING is not the expected tenant predicate: true/,
+      );
+    });
+
+    it('a policy with `... OR true` is detected, however it is spaced or cased', async () => {
+      const found = await problemsOf([
+        ...keyedTable('sneaky'),
+        `create policy p on sneaky for all to tt_app using (${KEYED} OR true) with check (${KEYED})`,
+        ...keyedTable('sneaky2'),
+        `create policy p on sneaky2 for all to tt_app using (${KEYED}) with check (${KEYED} or  TRUE)`,
+        ...keyedTable('widened'),
+        `create policy p on widened for all to tt_app using (agency_id is not null or ${KEYED}) with check (${KEYED})`,
+        ...keyedTable('fine'),
+        goodPolicy('fine'),
+      ]);
+      expect(Object.keys(found).sort()).toEqual(['table sneaky', 'table sneaky2', 'table widened']);
+      expect(found['table sneaky']).toMatch(/USING is not the expected tenant predicate/);
+      expect(found['table sneaky2']).toMatch(/WITH CHECK is not the expected tenant predicate/);
+      expect(found['table widened']).toMatch(/USING is not the expected tenant predicate/);
+    });
+
+    it('an extra permissive policy for tt_app, a restrictive or non-ALL one, and a missing one', async () => {
+      const found = await problemsOf([
+        ...keyedTable('extra'),
+        goodPolicy('extra'),
+        'create policy more on extra for select to tt_app using (true)',
+        ...keyedTable('restrictive'),
+        `create policy p on restrictive as restrictive for all to tt_app using (${KEYED}) with check (${KEYED})`,
+        ...keyedTable('selectonly'),
+        `create policy p on selectonly for select to tt_app using (${KEYED})`,
+        ...keyedTable('nopolicy'),
+      ]);
+      expect(found['table extra']).toMatch(/policy "more"/);
+      expect(found['table restrictive']).toMatch(/restrictive/);
+      expect(found['table selectonly']).toMatch(/not FOR ALL/);
+      expect(found['table nopolicy']).toMatch(/no policy applies to tt_app/);
+    });
+
+    it('a permissive policy granted to PUBLIC is detected, on a table with or without tt_app privileges', async () => {
+      const found = await problemsOf([
+        ...keyedTable('leaky'),
+        goodPolicy('leaky'),
+        'create policy open on leaky for select to public using (true)',
+        // No privilege for the runtime roles at all, but a policy for everybody.
+        'create table hidden (id int)',
+        'alter table hidden enable row level security',
+        'create policy open on hidden for all to public using (true)',
+        // A policy for some other role is not PUBLIC.
+        'create table quiet (id int)',
+        'alter table quiet enable row level security',
+        'create policy mine on quiet for all to current_user using (true)',
+      ]);
+      expect(found['table leaky']).toMatch(/permissive policy "open" is granted to PUBLIC/);
+      expect(found['table hidden']).toMatch(/permissive policy "open" is granted to PUBLIC/);
+      expect(found['table quiet']).toBeUndefined();
+    });
+
+    it('a new global table granted to tt_app is detected unless it is on the allowlist with a reason', async () => {
+      const setup = ['create table plans (id int, name text)', 'grant select on plans to tt_app'];
+      const found = await problemsOf(setup);
+      expect(found['table plans']).toMatch(/not enabled/);
+      expect(found['table plans']).toMatch(/no agency_id column and no known tenant policy/);
+      const allowed = await problemsOf(setup, {
+        globalTables: { plans: 'price list shared by all agencies' },
+      });
+      expect(allowed['table plans']).toBeUndefined();
+      // The allowlist never excuses a PUBLIC grant.
+      const stillBad = await problemsOf([...setup, 'grant select on plans to public'], {
+        globalTables: { plans: 'price list shared by all agencies' },
+      });
+      expect(stillBad['table plans']).toMatch(/PUBLIC holds SELECT/);
+    });
+
+    it('column-level privileges, a tt_system privilege, views and foreign-key privileges all put a table in scope', async () => {
+      const found = await problemsOf([
+        'create table colonly (id int, v int)',
+        'grant select (v) on colonly to tt_app',
+        'create table sys (id int, agency_id uuid)',
+        'grant select on sys to tt_system',
+        'create table base (id int)',
+        'create view exposed as select * from base',
+        'grant select on exposed to tt_app',
+        'create table refd (id int primary key)',
+        'grant references on refd to tt_app',
+        'create table untouched (id int)',
+      ]);
+      expect(found['table colonly']).toMatch(/not enabled/);
+      expect(found['table sys']).toMatch(/tt_system holds a privilege/);
+      expect(found['view exposed']).toMatch(/bypass row-level security/);
+      expect(found['table refd']).toMatch(/not enabled/);
+      expect(found['table untouched']).toBeUndefined();
+      expect(found['table base']).toBeUndefined();
+    });
+
+    it('the users policy loses its active-membership condition: detected (D4 cannot silently regress)', async () => {
+      const found = await problemsOf([
+        'drop policy agency_members_only on users',
+        `create policy agency_members_only on users for all to tt_app
+           using (exists (select 1 from memberships m where m.user_id = users.id and m.${KEYED}))
+           with check (false)`,
+      ]);
+      expect(found['table users']).toMatch(/USING is not the expected tenant predicate/);
+      expect(Object.keys(found)).toEqual(['table users']);
+    });
+
+    it('a table readable through PUBLIC is in scope even with no grant to tt_app by name', async () => {
+      const found = await problemsOf([
+        'create table shared (id int)',
+        'grant select on shared to public',
+      ]);
+      expect(found['table shared']).toMatch(/PUBLIC holds SELECT/);
+      expect(found['table shared']).toMatch(/not enabled/);
+    });
+
+    it('PUBLIC privileges on sequences, functions and columns are detected; extension functions are not', async () => {
+      const found = await problemsOf([
+        'create sequence open_seq',
+        'grant usage on sequence open_seq to public',
+        'create function open_fn() returns int language sql as $$ select 1 $$',
+        'grant execute on function open_fn() to public',
+        'create function closed_fn() returns int language sql as $$ select 1 $$',
+        'create table cols (id int, v int)',
+        'grant update (v) on cols to public',
+      ]);
+      expect(found['sequence open_seq']).toMatch(/PUBLIC holds USAGE/);
+      expect(found['function open_fn()']).toMatch(/PUBLIC holds EXECUTE/);
+      expect(found['function closed_fn()']).toBeUndefined();
+      expect(found['table cols']).toMatch(/PUBLIC holds UPDATE \(column v\)/);
+      expect(Object.keys(found).filter((k) => k.startsWith('function '))).toEqual([
+        'function open_fn()',
+      ]);
+    });
+
+    it('a function created with the PostgreSQL default (EXECUTE for PUBLIC) is detected', async () => {
+      const found = await problemsOf([
+        'alter default privileges grant execute on functions to public',
+        'create function default_fn() returns int language sql as $$ select 1 $$',
+      ]);
+      expect(found['function default_fn()']).toMatch(/PUBLIC holds EXECUTE/);
     });
   });
 });

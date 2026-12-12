@@ -142,48 +142,4 @@ export async function createTenancyTestDatabase(env = process.env): Promise<Tena
   };
 }
 
-export interface UnprotectedTable {
-  table: string;
-  problems: string[];
-}
-
-/**
- * Catalog check for tenant isolation: every table in schema public that has an agency_id column, plus
- * `agencies`, must have ENABLE and FORCE ROW LEVEL SECURITY and a policy for tt_app that has both
- * USING and WITH CHECK referring to app.agency_id. Returns the tables that fall short.
- */
-export async function findUnprotectedTenantTables(client: pg.Client): Promise<UnprotectedTable[]> {
-  const { rows } = await client.query<{
-    relname: string;
-    relrowsecurity: boolean;
-    relforcerowsecurity: boolean;
-    has_policy: boolean;
-  }>(`
-    SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
-      EXISTS (
-        SELECT 1 FROM pg_policy p
-        WHERE p.polrelid = c.oid
-          AND p.polcmd = '*'
-          AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL
-          AND pg_get_expr(p.polqual, p.polrelid) LIKE '%app.agency_id%'
-          AND pg_get_expr(p.polwithcheck, p.polrelid) LIKE '%app.agency_id%'
-          AND (p.polroles = '{0}'::oid[]
-               OR (SELECT oid FROM pg_roles WHERE rolname = 'tt_app') = ANY (p.polroles))
-      ) AS has_policy
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-      AND (c.relname = 'agencies'
-           OR EXISTS (SELECT 1 FROM pg_attribute a
-                      WHERE a.attrelid = c.oid AND a.attname = 'agency_id'
-                        AND a.attnum > 0 AND NOT a.attisdropped))
-    ORDER BY c.relname`);
-  return rows.flatMap((r) => {
-    const problems: string[] = [];
-    if (!r.relrowsecurity) problems.push('row level security is not enabled');
-    if (!r.relforcerowsecurity) problems.push('row level security is not forced');
-    if (!r.has_policy)
-      problems.push('no tt_app policy with both USING and WITH CHECK on app.agency_id');
-    return problems.length > 0 ? [{ table: r.relname, problems }] : [];
-  });
-}
+export * from './rls-check';
