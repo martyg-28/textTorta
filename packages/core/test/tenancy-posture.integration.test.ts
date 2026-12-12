@@ -181,27 +181,96 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
   it('rejects a connection whose role was switched behind the URL (session user differs)', async () => {
     const target = await mkRole('switch', 'nologin', ['tt_app']);
     const login = await mkRole('switcher', 'login', ['tt_app', target]);
-    const message = await rejection(
-      `${urlFor(login)}?options=-c%20role%3D${target}`,
-      GOOD_SYSTEM(),
+    // A per-role default (not a URL parameter, which the guard now refuses) switches the role at login.
+    await withClient(DATABASE_URL_ADMIN, (c) =>
+      c.query(`alter role "${login}" set role = "${target}"`),
     );
+    const message = await rejection(urlFor(login), GOOD_SYSTEM());
     expect(message).toMatch(/not the session user/);
+  });
+
+  it('F6: rejects a login whose membership of tt_app does not inherit (pg_has_role USAGE, not just MEMBER)', async () => {
+    const login = await mkRole('noinherit', 'login');
+    await withClient(DATABASE_URL_ADMIN, (c) =>
+      c.query(`grant tt_app to "${login}" with inherit false`),
+    );
+    const member = await withClient(DATABASE_URL_ADMIN, (c) =>
+      c.query<{ m: boolean; u: boolean }>(
+        `select pg_has_role($1, 'tt_app', 'MEMBER') as m, pg_has_role($1, 'tt_app', 'USAGE') as u`,
+        [login],
+      ),
+    );
+    // The point of the test: MEMBER alone would have accepted this login.
+    expect(member.rows[0]).toEqual({ m: true, u: false });
+    expect(await rejection(urlFor(login), GOOD_SYSTEM())).toMatch(
+      /does not inherit its privileges \(pg_has_role USAGE is false\)/,
+    );
+  });
+
+  it('F6: rejects a connection that starts with the tenant context already set (PGOPTIONS)', async () => {
+    const app = await mkRole('preset', 'login', ['tt_app']);
+    const agency = '00000000-0000-4000-8000-0000000000aa';
+    const saved = process.env.PGOPTIONS;
+    const settings = ['app.actor_kind', 'app.agency_id', 'app.user_id'];
+    try {
+      process.env.PGOPTIONS = `-c app.agency_id=${agency} -c app.user_id=${agency} -c app.actor_kind=system`;
+      const message = await rejection(urlFor(app), GOOD_SYSTEM());
+      expect(message).toContain(
+        `starts with ${settings.join(', ')} already set on a fresh connection`,
+      );
+      expect(message).not.toContain(agency);
+      // The system pool is checked the same way.
+      process.env.PGOPTIONS = '-c app.agency_id=x';
+      expect(await rejection(GOOD_SYSTEM(), GOOD_SYSTEM())).toMatch(
+        /the tt_system pool.*starts with app\.agency_id already set/,
+      );
+    } finally {
+      if (saved === undefined) delete process.env.PGOPTIONS;
+      else process.env.PGOPTIONS = saved;
+    }
+    // Without it the same login is accepted, and readPosture sees nothing preset.
+    const db = await createDatabase({
+      DATABASE_URL: urlFor(app),
+      DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
+    });
+    try {
+      expect(await readPosture(db.app)).toMatchObject({
+        presetContext: [],
+        inheritsFrom: ['tt_app'],
+      });
+    } finally {
+      await db.close();
+    }
   });
 
   it('rejects URLs that override user, password or host, or name no user, before connecting', async () => {
     const good = urlFor(roleName('ok'));
     for (const [url, expected] of [
-      [`${good}?user=${t.name}`, /DATABASE_URL must not override user/],
-      [`${good}?password=x`, /must not override password/],
-      [`${good}?host=127.0.0.2`, /must not override host/],
+      [`${good}?user=${t.name}`, /DATABASE_URL must not use the query parameter\(s\) user/],
+      [`${good}?password=x`, /must not use the query parameter\(s\) password/],
+      [`${good}?host=127.0.0.2`, /must not use the query parameter\(s\) host/],
+      [
+        `${good}?options=-c%20app.agency_id%3D00000000-0000-4000-8000-000000000001`,
+        /DATABASE_URL must not use the query parameter\(s\) options/,
+      ],
+      [`${good}?statement_timeout=0`, /must not use the query parameter\(s\) statement_timeout/],
       ['postgres://127.0.0.1:5432/x', /DATABASE_URL must name a database user/],
       ['postgres://:pw@127.0.0.1:5432/x', /DATABASE_URL must name a database user/],
     ] as const) {
       expect(await rejection(url, GOOD_SYSTEM()), url.replace(/pw/, '***')).toMatch(expected);
     }
     expect(await rejection(good, `${GOOD_SYSTEM()}?user=postgres`)).toMatch(
-      /DATABASE_URL_SYSTEM must not override user/,
+      /DATABASE_URL_SYSTEM must not use the query parameter\(s\) user/,
     );
+    expect(await rejection(good, `${GOOD_SYSTEM()}?options=-c%20app.user_id%3Dx`)).toMatch(
+      /DATABASE_URL_SYSTEM must not use the query parameter\(s\) options/,
+    );
+    // The allowlisted parameters are accepted.
+    const db = await createDatabase({
+      DATABASE_URL: `${good}?application_name=tt-test&connect_timeout=5&sslmode=disable`,
+      DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
+    });
+    await db.close();
   });
 
   it('closes the pools it opened when it refuses', async () => {

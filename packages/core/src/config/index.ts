@@ -30,27 +30,24 @@ export function databaseUserOf(url: string): string {
 }
 
 /**
- * Query parameters that would change who a runtime connection logs in as, or where it goes, behind the
- * back of the user, password and host that are visible in the URL (`?user=postgres` overrides the
- * authority part). Runtime URLs may not carry them.
+ * The only query parameters a runtime connection string may carry. node-postgres forwards unknown
+ * parameters to the server as startup settings, so a deny-list cannot be right: `?options=-c
+ * app.agency_id=<uuid>` would give every raw query a default tenant, `?user=` would change who connects,
+ * `?host=` where it goes. Everything not listed here is refused.
  */
-export const FORBIDDEN_RUNTIME_URL_PARAMS = [
-  'user',
-  'password',
-  'host',
-  'hostaddr',
-  'port',
-  'dbname',
-  'database',
-  'service',
-  'passfile',
+export const ALLOWED_RUNTIME_URL_PARAMS = [
+  'sslmode',
+  'sslrootcert',
+  'application_name',
+  'connect_timeout',
 ] as const;
 
 /**
  * Reasons a runtime connection string is unacceptable, without echoing any part of it: an empty user
  * name (the client library would then fall back to the operating-system user or PGUSER) or a query
- * parameter that overrides user, password, host or database. Empty when it is fine. Which database
- * user the URL finally logs in as is judged by the database itself, when the pool is created.
+ * parameter outside ALLOWED_RUNTIME_URL_PARAMS. Empty when it is fine. Which database user the URL
+ * finally logs in as, and whether any session state was preset, is judged by the database itself when
+ * the pool is created.
  */
 export function runtimeUrlProblems(url: string): string[] {
   let parsed: URL;
@@ -61,14 +58,15 @@ export function runtimeUrlProblems(url: string): string[] {
   }
   const problems: string[] = [];
   if (databaseUserOf(url) === '') problems.push('must name a database user');
-  const overrides = new Set<string>();
+  const unknown = new Set<string>();
   for (const key of parsed.searchParams.keys()) {
-    if ((FORBIDDEN_RUNTIME_URL_PARAMS as readonly string[]).includes(key.toLowerCase())) {
-      overrides.add(key.toLowerCase());
-    }
+    const lower = key.toLowerCase();
+    if (!(ALLOWED_RUNTIME_URL_PARAMS as readonly string[]).includes(lower)) unknown.add(lower);
   }
-  if (overrides.size > 0) {
-    problems.push(`must not override ${[...overrides].sort().join(', ')} through query parameters`);
+  if (unknown.size > 0) {
+    problems.push(
+      `must not use the query parameter(s) ${[...unknown].sort().join(', ')} (allowed: ${ALLOWED_RUNTIME_URL_PARAMS.join(', ')})`,
+    );
   }
   return problems;
 }

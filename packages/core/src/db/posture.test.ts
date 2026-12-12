@@ -14,6 +14,8 @@ const clean = (group: 'tt_app' | 'tt_system'): PoolPosture => ({
   ownedSchemas: 0,
   ownsDatabase: false,
   memberOf: [group],
+  inheritsFrom: [group],
+  presetContext: [],
 });
 
 describe('evaluatePosture', () => {
@@ -46,6 +48,16 @@ describe('evaluatePosture', () => {
       /also a member of pg_read_all_data/,
     ],
     ['both groups', { memberOf: ['tt_app', 'tt_system'] }, /also a member of tt_system/],
+    [
+      'a membership that does not inherit',
+      { inheritsFrom: [] },
+      /does not inherit its privileges \(pg_has_role USAGE is false\)/,
+    ],
+    [
+      'a preset tenant context',
+      { presetContext: ['app.agency_id', 'app.user_id'] },
+      /starts with app\.agency_id, app\.user_id already set/,
+    ],
   ] as const)('rejects %s', (_label, change, expected) => {
     const problems = evaluatePosture({ ...clean('tt_app'), ...change }, 'tt_app');
     expect(problems.length).toBeGreaterThan(0);

@@ -16,7 +16,22 @@ export interface PoolPosture {
   ownsDatabase: boolean;
   /** Every role the user is a member of, directly or through other roles, in name order. */
   memberOf: readonly string[];
+  /**
+   * The subset of `memberOf` whose privileges the user actually holds without SET ROLE
+   * (`pg_has_role(user, role, 'USAGE')`): a membership granted WITH INHERIT FALSE is a member but does
+   * not inherit.
+   */
+  inheritsFrom: readonly string[];
+  /**
+   * The tenant-context settings that are set to a non-empty value on a FRESH connection, by name. They
+   * must all be unset: a value there (for example from `?options=-c app.agency_id=...` or the PGOPTIONS
+   * environment variable) would give every raw query a default tenant. Values are never reported.
+   */
+  presetContext: readonly string[];
 }
+
+/** The session settings that carry the tenant context. */
+export const CONTEXT_SETTINGS = ['app.agency_id', 'app.user_id', 'app.actor_kind'] as const;
 
 export type PoolGroup = 'tt_app' | 'tt_system';
 
@@ -59,6 +74,16 @@ export function evaluatePosture(posture: PoolPosture, group: PoolGroup): string[
   }
   if (posture.ownsDatabase) problems.push(`${who} owns the database`);
   if (!posture.memberOf.includes(group)) problems.push(`${who} is not a member of ${group}`);
+  else if (!posture.inheritsFrom.includes(group)) {
+    problems.push(
+      `${who} is a member of ${group} but does not inherit its privileges (pg_has_role USAGE is false)`,
+    );
+  }
+  if (posture.presetContext.length > 0) {
+    problems.push(
+      `${who} starts with ${posture.presetContext.join(', ')} already set on a fresh connection`,
+    );
+  }
   const others = posture.memberOf.filter((r) => r !== group);
   if (others.length > 0) {
     problems.push(`${who} is also a member of ${others.join(', ')} (must be only ${group})`);
@@ -77,12 +102,21 @@ const POSTURE_SQL = `
            AS "ownsDatabase",
          ARRAY (SELECT g.rolname::text FROM pg_roles g
                  WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER')
-                 ORDER BY g.rolname::text) AS "memberOf"
+                 ORDER BY g.rolname::text) AS "memberOf",
+         ARRAY (SELECT g.rolname::text FROM pg_roles g
+                 WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'USAGE')
+                 ORDER BY g.rolname::text) AS "inheritsFrom",
+         ARRAY (SELECT s.name FROM unnest($1::text[]) AS s (name)
+                 WHERE coalesce(current_setting(s.name, true), '') <> ''
+                 ORDER BY s.name) AS "presetContext"
     FROM pg_roles r WHERE r.rolname = current_user`;
 
-/** Ask the database what the pool's role is. */
+/**
+ * Ask the database what the pool's role is. Meant to run on a connection that has not been used yet
+ * (the first query of a new pool), because that is where startup parameters show.
+ */
 export async function readPosture(pool: pg.Pool): Promise<PoolPosture> {
-  const { rows } = await pool.query<PoolPosture>(POSTURE_SQL);
+  const { rows } = await pool.query<PoolPosture>(POSTURE_SQL, [[...CONTEXT_SETTINGS]]);
   const row = rows[0];
   if (!row) throw new PostureError(['the connected role is not visible in pg_roles']);
   return row;

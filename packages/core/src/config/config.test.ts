@@ -135,11 +135,23 @@ describe('admin config', () => {
       ['?port=5433', `${ok}?port=5433`],
       ['?dbname=other', `${ok}?dbname=other`],
       ['?sslmode=require&user=x', `${ok}?sslmode=require&user=x`],
-    ])('rejects a query-parameter override: %s', (_label, url) => {
+      // F6: pg forwards every other parameter to the server as a startup setting.
+      [
+        '?options=-c app.agency_id=<uuid>',
+        `${ok}?options=-c%20app.agency_id%3D00000000-0000-4000-8000-000000000001`,
+      ],
+      ['?OPTIONS= (any case)', `${ok}?OPTIONS=-c%20search_path%3Dpublic`],
+      ['a percent-encoded key (%6Fptions)', `${ok}?%6Fptions=-c%20app.user_id%3Dx`],
+      ['?statement_timeout=0', `${ok}?statement_timeout=0`],
+      ['?client_encoding=SQL_ASCII', `${ok}?client_encoding=SQL_ASCII`],
+      ['?replication=database', `${ok}?replication=database`],
+      ['?fallback_application_name=x', `${ok}?fallback_application_name=x`],
+      ['?ssl=true (not on the allowlist)', `${ok}?ssl=true`],
+    ])('rejects a query parameter that is not allowlisted: %s', (_label, url) => {
       for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
         for (const TT_ENV of ['development', 'production']) {
           expect(() => loadRuntimeConfig({ ...valid, TT_ENV, [key]: url })).toThrow(
-            new RegExp(`${key}: invalid \\(must not override`),
+            new RegExp(`${key}: invalid \\(must not use the query parameter`),
           );
         }
       }
@@ -170,16 +182,22 @@ describe('admin config', () => {
       } catch (e) {
         message = (e as Error).message;
       }
-      expect(message).toMatch(/must not override user/);
+      expect(message).toMatch(/must not use the query parameter\(s\) user/);
       expect(message).not.toContain('hunter2');
       expect(message).not.toContain('sneaky');
     });
 
     it('lists every offending parameter once', () => {
       expect(runtimeUrlProblems(`${ok}?user=a&host=b&user=c`)).toEqual([
-        'must not override host, user through query parameters',
+        'must not use the query parameter(s) host, user (allowed: sslmode, sslrootcert, application_name, connect_timeout)',
       ]);
       expect(runtimeUrlProblems(ok)).toEqual([]);
+    });
+
+    it('accepts exactly the allowlisted parameters', () => {
+      const url = `${ok}?sslmode=require&sslrootcert=%2Fetc%2Fca.pem&application_name=tt-web&connect_timeout=5`;
+      expect(runtimeUrlProblems(url)).toEqual([]);
+      expect(loadRuntimeConfig({ ...valid, DATABASE_URL: url }).DATABASE_URL).toBe(url);
     });
   });
 
