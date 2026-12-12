@@ -453,7 +453,7 @@ describe('K1: how a query is judged', () => {
 
   it('refuses more than five words', async () => {
     expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij kl' }))).toBe(
-      'invalid_input',
+      'too_many_terms',
     );
     expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij' }))).toBe('ok');
   });
@@ -733,6 +733,14 @@ describe('K1: the search function and who may call it', () => {
     });
   });
 
+  it('the application role cannot read the search key directly either', async () => {
+    await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
+      expect(await pgError(c.query('select search_key from contacts limit 1'))).toMatchObject({
+        code: '42501',
+      });
+    });
+  });
+
   it('has none of the old prefix columns and indexes, and has the new ones', async () => {
     await withClient(t.ownerUrl, async (c) => {
       const cols = await c.query<{ column_name: string }>(
@@ -743,12 +751,14 @@ describe('K1: the search function and who may call it', () => {
         expect(names, gone).not.toContain(gone);
       }
       expect(names).toContain('search_doc');
+      expect(names).toContain('search_key');
       const idx = await c.query<{ indexname: string; indexdef: string }>(
         `select indexname, indexdef from pg_indexes where tablename = 'contacts' order by 1`,
       );
       const byName = new Map(idx.rows.map((r) => [r.indexname, r.indexdef]));
       expect([...byName.keys()].sort()).toEqual(
         [
+          'contacts_agency_created_id_idx',
           'contacts_agency_created_idx',
           'contacts_agency_id_idx',
           'contacts_agency_phone_key',

@@ -3,6 +3,7 @@ import { appendFileSync } from 'node:fs';
 import {
   contacts,
   createContact,
+  decodeCursor,
   createDatabase,
   listContacts,
   searchContacts,
@@ -175,11 +176,15 @@ function expectOnlyIndexScans(all: PlanNode[], indexNames: string[]): void {
 }
 
 /** The plan nodes of `sql` as the migration owner (EXPLAIN, not executed). */
-async function ownerPlan(sql: string): Promise<PlanNode[]> {
+async function ownerPlan(sql: string, settings: string[] = []): Promise<PlanNode[]> {
   return withClient(t.ownerUrl, async (c) => {
+    // The planner switches the search function itself sets around the same statements.
+    await c.query('begin');
+    for (const setting of settings) await c.query(`set local ${setting}`);
     const { rows } = await c.query<{ 'QUERY PLAN': { Plan: PlanNode }[] }>(
       `explain (format json) ${sql}`,
     );
+    await c.query('rollback');
     const root = rows[0]?.['QUERY PLAN'][0]?.Plan;
     if (root === undefined) throw new Error('EXPLAIN returned no plan');
     return nodes(root);
@@ -187,22 +192,6 @@ async function ownerPlan(sql: string): Promise<PlanNode[]> {
 }
 
 const lit = (value: string): string => `'${value.replace(/'/g, "''")}'`;
-
-/** The call app_contact_search makes to the ranked building block for a text query of the given terms. */
-function rankedCall(
-  agencyId: string,
-  terms: string[],
-  limit: number,
-  after = 'null, null, null, null',
-): string {
-  const pad = (xs: (string | null)[]): string =>
-    `array[${[...xs, null, null, null, null, null]
-      .slice(0, 5)
-      .map((x) => (x === null ? 'null' : lit(x)))
-      .join(', ')}]::text[]`;
-  return `select * from internal_contact_search_ranked(${lit(agencyId)}::uuid, ${lit(terms.join(' '))},
-    ${pad(terms)}, ${pad(terms.map((x) => `%${x}%`))}, false, null, null, ${after}, 10000, ${limit})`;
-}
 
 /** The median of five runs after one warm-up. */
 async function median(label: string, run: () => Promise<number>): Promise<number> {
@@ -244,6 +233,7 @@ async function scansDuring(
       'contacts_email_idx',
       'contacts_pkey',
       'contacts_agency_created_idx',
+      'contacts_agency_created_id_idx',
     ];
     const seq = await c.query<{ n: string }>(
       "select pg_stat_get_xact_numscans('contacts'::regclass)::text as n",
@@ -380,34 +370,116 @@ describe('K1: search on 200,000 contacts uses the indexes and the first page tak
     }
   });
 
-  it.each([
-    ['a 3-letter term that is in every row', 'com', ['com']],
-    ['a common 3-letter first name', 'ann', ['ann']],
-    ['a fragment of a word', 'omp', ['omp']],
-    ['a mid-company word with a number', 'company 49', ['company', '49']],
-    ['an email domain', 'example.test', ['example.test']],
-    ['an exact company', 'company 4999', ['company', '4999']],
-  ])(
-    'text search for %s: bitmap scan of the trigram index, no seq scan',
-    async (label, q, terms) => {
-      const plan = await ownerPlan(rankedCall(big.agencyId, terms, 51));
-      expectOnlyIndexScans(plan, ['contacts_search_idx']);
-      expect(
-        plan.some(
-          (n) =>
-            n['Node Type'] === 'Bitmap Index Scan' &&
-            n['Index Name'] === 'contacts_search_idx' &&
-            /search_doc ~~/.test(n['Index Cond'] ?? ''),
-        ),
-        'the LIKE condition is the index condition',
-      ).toBe(true);
+  /** Every query the timing table covers: the first page and a page 1,000 matches deep. */
+  const TEXT_CASES: [string, string][] = [
+    ['a 3-letter term that is in every row', 'com'],
+    ['a common 3-letter first name', 'ann'],
+    ['a fragment of a word', 'omp'],
+    ['a mid-company word with a number', 'company 49'],
+    ['an email domain', 'example.test'],
+    ['an exact company', 'company 4999'],
+    ['the same short term five times', 'ex ex ex ex ex'],
+    ['five single letters', 'e x a m p'],
+    ['a 3-letter prefix', 'exa'],
+    ['a 2-letter term', 'ar'],
+    ['five punctuation terms', '. . . . .'],
+  ];
+
+  /** The cursor object of the page `depth` pages (of 50) into the search, or null when it ends sooner. */
+  async function deepCursor(q: string, depth = 20): Promise<Record<string, unknown> | null> {
+    let cursor: string | null = null;
+    for (let i = 0; i < depth; i += 1) {
+      const page = await searchContacts(db, actor(), {
+        q,
+        limit: 50,
+        ...(cursor === null ? {} : { cursor }),
+      });
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    return cursor === null ? null : decodeCursor(q, cursor);
+  }
+
+  it.each(TEXT_CASES)(
+    'text search for %s: no seq scan, first page and a deep page are inside the budget',
+    async (label, q) => {
       const real = await scansDuring(q);
       expect(real.contactsSeq, 'seq scans of contacts').toBe(0);
-      expect(real.indexes.contacts_search_idx, 'trigram index scans').toBeGreaterThan(0);
-      const ms = await timed(label, q);
-      expect(ms, `${label}: ${q}`).toBeLessThan(BUDGET_MS);
+      const first = await median(`search first page ${label} (${q})`, async () => functionMs(q));
+      expect(first, `${label}: ${q}`).toBeLessThan(BUDGET_MS);
+      const after = await deepCursor(q);
+      if (after !== null) {
+        const deep = await median(`search deep page ${label} (${q})`, async () =>
+          functionMs(q, after),
+        );
+        expect(deep, `deep page of ${label}: ${q}`).toBeLessThan(BUDGET_MS);
+      }
     },
   );
+
+  /** Index tuples read in this transaction by one real search as tt_app. */
+  async function tuplesDuring(q: string): Promise<{ trigramScans: number; recencyTuples: number }> {
+    return inTxAs(t.appUrl, big.agencyId, big.owner.userId, async (c) => {
+      await c.query('select count(*) from app_contact_search($1, null, 51)', [q]);
+      const r = await c.query<{ scans: string; tuples: string }>(
+        `select pg_stat_get_xact_numscans('contacts_search_idx'::regclass)::text as scans,
+                pg_stat_get_xact_tuples_returned('contacts_agency_created_id_idx'::regclass)::text as tuples`,
+      );
+      return {
+        trigramScans: Number(r.rows[0]?.scans),
+        recencyTuples: Number(r.rows[0]?.tuples),
+      };
+    });
+  }
+
+  it('a term in 1 to 5 rows is answered from the trigram index and never walks the recency index', async () => {
+    // u199999 is in one address, u19999 in eleven (so it is not a 1-5 row term); u1999999 in none.
+    const rows = await withClient(t.ownerUrl, (c) =>
+      c.query<{ n: number }>(
+        `select count(*)::int as n from contacts where agency_id = $1 and email like 'u199999@%'`,
+        [big.agencyId],
+      ),
+    );
+    expect(rows.rows[0]?.n).toBeLessThanOrEqual(5);
+    expect(rows.rows[0]?.n).toBeGreaterThanOrEqual(1);
+    const real = await tuplesDuring('u199999');
+    expect(real.trigramScans, 'trigram index scans').toBeGreaterThan(0);
+    // The only recency-index reads are the 1,000-row sample that picks the strategy, never a walk.
+    expect(real.recencyTuples, 'recency index tuples read').toBeLessThanOrEqual(1_000);
+    const plan = await ownerPlan(
+      `select * from internal_contact_search_probe(${lit(big.agencyId)}::uuid, 3, 'u199999',
+         array['u199999', null, null, null, null], 'u199999', array['u199999', null, null, null, null],
+         false, null, null, 30000)`,
+      ['enable_seqscan = off', 'enable_indexscan = off'],
+    );
+    expectOnlyIndexScans(plan, ['contacts_search_idx']);
+    expect(
+      plan.some(
+        (n) =>
+          n['Node Type'] === 'Bitmap Index Scan' &&
+          n['Index Name'] === 'contacts_search_idx' &&
+          /search_key ~~/.test(n['Index Cond'] ?? ''),
+      ),
+      'the LIKE condition on the key is the index condition',
+    ).toBe(true);
+  });
+
+  it('a term that is in every row is answered by walking the recency index, stopping early', async () => {
+    const real = await tuplesDuring('com');
+    // Newest first, stopping once the cap of 10,000 best matches is gathered: far fewer than 200,000.
+    expect(real.recencyTuples, 'recency index tuples read').toBeGreaterThan(10_000);
+    expect(real.recencyTuples, 'recency index tuples read').toBeLessThan(BIG / 2);
+    const plan = await ownerPlan(
+      `select * from internal_contact_search_walk(${lit(big.agencyId)}::uuid, 0, 'com',
+         array['com', null, null, null, null], false, null, null, 10001)`,
+      ['enable_seqscan = off', 'enable_bitmapscan = off', 'enable_sort = off'],
+    );
+    expectOnlyIndexScans(plan, ['contacts_agency_created_id_idx']);
+    expect(
+      plan.some((n) => n['Node Type'] === 'Limit'),
+      'the walk is bounded by a LIMIT',
+    ).toBe(true);
+  });
 
   it('a common term still returns a full first page with a cursor, newest tier-1 matches first', async () => {
     const page = await searchContacts(db, actor(), { q: 'com', limit: 50 });

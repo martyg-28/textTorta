@@ -711,6 +711,7 @@ describe('M2a: audit and shape', () => {
       'updated_at',
       'deleted_at',
       'search_doc',
+      'search_key',
     ]);
     expect(
       cols.filter((n) => /consent|opt|messag|subscri|status|eligib|dnc|suppress/i.test(n)),
@@ -729,6 +730,7 @@ describe('M2a: audit and shape', () => {
     );
     const defs = Object.fromEntries(idx.map((i) => [i.indexname, i.indexdef.replace(/\s+/g, ' ')]));
     expect(Object.keys(defs).sort()).toEqual([
+      'contacts_agency_created_id_idx',
       'contacts_agency_created_idx',
       'contacts_agency_id_idx',
       'contacts_agency_phone_key',
@@ -743,7 +745,8 @@ describe('M2a: audit and shape', () => {
     );
     expect(defs.contacts_email_idx).toMatch(/\(agency_id, email text_pattern_ops, id\)/);
     expect(defs.contacts_agency_created_idx).toMatch(/\(agency_id, created_at DESC, id DESC\)/);
-    expect(defs.contacts_search_idx).toMatch(/USING gin \(agency_id, search_doc gin_trgm_ops\)/);
+    expect(defs.contacts_search_idx).toMatch(/USING gin \(agency_id, search_key gin_trgm_ops\)/);
+    expect(defs.contacts_agency_created_id_idx).toMatch(/\(agency_id, created_at DESC, id\)/);
   });
 });
 

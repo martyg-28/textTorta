@@ -1,0 +1,261 @@
+import { copyFile, mkdir, mkdtemp, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDatabase, DomainError, searchContacts, type Database } from '../src';
+import { migrate } from '../src/migrate';
+import {
+  cleanupTestResources,
+  createTenancyTestDatabase,
+  createTestDatabase,
+  type TenancyTestDatabase,
+  type TestDatabase,
+} from '../src/testing';
+import { asActor, code, inTx, makeTeam, pgError, withClient, type Team } from './helpers';
+
+const dbs: (TenancyTestDatabase | TestDatabase)[] = [];
+const dirs: string[] = [];
+let t: TenancyTestDatabase;
+let db: Database;
+let A: Team;
+
+beforeAll(async () => {
+  t = await createTenancyTestDatabase();
+  dbs.push(t);
+  db = await createDatabase(
+    { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
+    { max: 4 },
+  );
+  A = await makeTeam(db, t.ownerUrl, 'fixes-a');
+});
+
+afterAll(async () => {
+  await db.close();
+  await cleanupTestResources(dbs, dirs);
+});
+
+const owner = (team: Team) => asActor(team.owner.userId, team.agencyId);
+
+async function seed(
+  team: Team,
+  rows: { phone: string; first?: string; last?: string; company?: string; email?: string }[],
+): Promise<void> {
+  await withClient(t.ownerUrl, async (c) => {
+    for (const r of rows) {
+      await c.query(
+        `insert into contacts (agency_id, phone_e164, first_name, last_name, company, email, source, created_by)
+         values ($1, $2, $3, $4, $5, $6, 'manual', $7)`,
+        [
+          team.agencyId,
+          r.phone,
+          r.first ?? null,
+          r.last ?? null,
+          r.company ?? null,
+          r.email ?? null,
+          team.owner.userId,
+        ],
+      );
+    }
+  });
+}
+
+const found = async (team: Team, q: string): Promise<string[]> =>
+  (await searchContacts(db, owner(team), { q })).contacts.map((c) => c.phone);
+
+describe('F2: a search that runs past its own short timeout', () => {
+  it('F2: a cancelled search is DomainError search_timeout, with no partial data', async () => {
+    const team = await makeTeam(db, t.ownerUrl, 'fixes-timeout');
+    await withClient(t.ownerUrl, (c) =>
+      c.query(
+        `insert into contacts (agency_id, phone_e164, first_name, source, created_by, created_at)
+         select $1, '+1212' || (220 + n / 10000)::text || lpad((n % 10000)::text, 4, '0'),
+                'Zed' || n, 'manual', $2, clock_timestamp() - make_interval(secs => n)
+           from generate_series(1, 30000) n`,
+        [team.agencyId, team.owner.userId],
+      ),
+    );
+    let failure: unknown;
+    try {
+      await searchContacts(db, owner(team), { q: 'zed' }, { statementTimeoutMs: 1 });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(DomainError);
+    expect((failure as DomainError).code).toBe('search_timeout');
+    // The same search with the default budget works and the pool is still usable.
+    const page = await searchContacts(db, owner(team), { q: 'zed', limit: 5 });
+    expect(page.contacts).toHaveLength(5);
+  });
+
+  it('F2: other failures of a search are not turned into search_timeout', async () => {
+    expect(await code(searchContacts(db, owner(A), { q: 'x' }))).toBe('query_too_short');
+  });
+});
+
+describe('F8: more than five words', () => {
+  it('F8: is refused with too_many_terms, not the generic invalid_input', async () => {
+    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee ff' }))).toBe(
+      'too_many_terms',
+    );
+    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee' }))).toBe('ok');
+    // Repeated words count once, as before.
+    expect(await code(searchContacts(db, owner(A), { q: 'aa aa aa aa aa' }))).toBe('ok');
+  });
+});
+
+describe('F7: a malformed context is forbidden, never a raw cast error', () => {
+  const calls: [string, string, unknown[]][] = [
+    ['app_contact_search', 'select * from app_contact_search($1, null, 10)', ['smith']],
+    ['app_contact_delete', 'select app_contact_delete($1::uuid)', [crypto.randomUUID()]],
+    ['app_rename_agency', 'select app_rename_agency($1)', ['New name']],
+    ['app_audit_append', 'select app_audit_append($1)', ['contact.create']],
+  ];
+
+  it.each(calls)('F7: %s with a malformed app.user_id raises forbidden', async (_n, sql, args) => {
+    await inTx(
+      t.appUrl,
+      A.agencyId,
+      async (c) => {
+        const e = await pgError(c.query(sql, args));
+        expect(e).toMatchObject({ code: 'TT001', message: 'forbidden' });
+      },
+      'zzz',
+    );
+  });
+
+  it.each(calls)(
+    'F7: %s with a malformed app.agency_id raises forbidden',
+    async (_n, sql, args) => {
+      await inTx(
+        t.appUrl,
+        'not-a-uuid',
+        async (c) => {
+          const e = await pgError(c.query(sql, args));
+          expect(e).toMatchObject({ code: 'TT001', message: 'forbidden' });
+        },
+        A.owner.userId,
+      );
+    },
+  );
+
+  it('F7: an empty context is forbidden too, and a well-formed one still works', async () => {
+    await inTx(t.appUrl, null, async (c) => {
+      expect(
+        await pgError(c.query('select * from app_contact_search($1, null, 10)', ['smith'])),
+      ).toMatchObject({ code: 'TT001', message: 'forbidden' });
+    });
+    await inTx(
+      t.appUrl,
+      A.agencyId,
+      async (c) => {
+        const r = await c.query('select * from app_contact_search($1, null, 10)', ['smith']);
+        expect(r.rows).toEqual([]);
+      },
+      A.owner.userId,
+    );
+  });
+});
+
+describe('F6: typographic apostrophes and full-width letters fold', () => {
+  it('F6: the fold function maps each apostrophe to ASCII, applies NFKC and keeps the old folds', async () => {
+    const cases: [string, string][] = [
+      ['O’Brien', "o'brien"],
+      ['O‘Brien', "o'brien"],
+      ['OʼBrien', "o'brien"],
+      ['O＇Brien', "o'brien"],
+      ['ＳＭＩＴＨ', 'smith'],
+      ['İstanbul', 'istanbul'],
+      ['ırmak', 'irmak'],
+      ['Straße', 'strasse'],
+      ['Łukasz', 'lukasz'],
+      ['Müller', 'muller'],
+    ];
+    await withClient(t.ownerUrl, async (c) => {
+      for (const [input, want] of cases) {
+        const r = await c.query<{ f: string }>('select contact_fold($1) as f', [input]);
+        expect(r.rows[0]?.f, JSON.stringify(input)).toBe(want);
+      }
+    });
+  });
+
+  it("F6: a curly apostrophe finds a straight one and the reverse; obrien does not find O'Brien (accepted)", async () => {
+    const team = await makeTeam(db, t.ownerUrl, 'fixes-fold');
+    await seed(team, [
+      { phone: '+12125550101', last: 'O’Hara' },
+      { phone: '+12125550102', last: "O'Neil" },
+      { phone: '+12125550103', last: 'ＳＭＩＴＨ' },
+      { phone: '+12125550104', last: 'Smith' },
+    ]);
+    expect(await found(team, "o'hara")).toEqual(['+12125550101']);
+    expect(await found(team, 'o’hara')).toEqual(['+12125550101']);
+    expect(await found(team, 'o＇neil')).toEqual(['+12125550102']);
+    expect((await found(team, 'smith')).sort()).toEqual(['+12125550103', '+12125550104']);
+    expect((await found(team, 'ＳＭＩＴＨ')).sort()).toEqual(['+12125550103', '+12125550104']);
+    // Accepted limit: the apostrophe is not dropped, so "ohara" is not a prefix of "o'hara".
+    expect(await found(team, 'ohara')).toEqual([]);
+  });
+
+  it('F6: migrating 0015 to 0016 refolds rows that were already stored, so they are found', async () => {
+    const src = path.resolve(__dirname, '../../../db/migrations');
+    const dir = await mkdtemp(path.join(tmpdir(), 'tt-mig15-'));
+    dirs.push(dir);
+    await mkdir(dir, { recursive: true });
+    for (const f of (await readdir(src)).filter((n) => n < '0016')) {
+      await copyFile(path.join(src, f), path.join(dir, f));
+    }
+    const mig = await createTestDatabase();
+    dbs.push(mig);
+    const first = await migrate({ databaseUrl: mig.url, dir });
+    expect(first.applied.at(-1)).toBe('0015_contact_search.sql');
+    const ids = await withClient(mig.url, async (c) => {
+      const u = await c.query<{ id: string }>(
+        `insert into users (auth_subject, email) values ('sub-f6', 'f6@example.test') returning id`,
+      );
+      await c.query('begin');
+      const a = await c.query<{ id: string }>(
+        `insert into agencies (name, slug) values ('F6 agency', 'f6-agency') returning id`,
+      );
+      await c.query(
+        `insert into memberships (agency_id, user_id, role, status) values ($1, $2, 'owner', 'active')`,
+        [a.rows[0]?.id, u.rows[0]?.id],
+      );
+      await c.query('commit');
+      for (const [i, last] of ['O’Hara', 'ＳＭＩＴＨ', 'Smith'].entries()) {
+        await c.query(
+          `insert into contacts (agency_id, phone_e164, last_name, source, created_by)
+           values ($1, $2, $3, 'manual', $4)`,
+          [a.rows[0]?.id, `+1212555020${i}`, last, u.rows[0]?.id],
+        );
+      }
+      return { agency: a.rows[0]?.id as string, user: u.rows[0]?.id as string };
+    });
+    const before = await withClient(mig.url, async (c) => {
+      await c.query('begin');
+      await c.query(
+        "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
+        [ids.agency, ids.user],
+      );
+      const r = await c.query("select * from app_contact_search('smith', null, 10)");
+      await c.query('rollback');
+      return r.rowCount;
+    }).catch(() => -1);
+    expect(before).toBe(1);
+    const second = await migrate({ databaseUrl: mig.url, dir: src });
+    expect(second.applied).toEqual(['0016_contact_search_bounded.sql']);
+    const after = await withClient(mig.url, async (c) => {
+      await c.query('begin');
+      await c.query(
+        "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
+        [ids.agency, ids.user],
+      );
+      const out: Record<string, number> = {};
+      for (const q of ["o'hara", 'smith']) {
+        const r = await c.query('select * from app_contact_search($1, null, 10)', [q]);
+        out[q] = r.rowCount ?? 0;
+      }
+      await c.query('rollback');
+      return out;
+    });
+    expect(after).toEqual({ "o'hara": 1, smith: 2 });
+  });
+});
