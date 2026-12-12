@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
+import { loadAdminConfig } from '../src/config';
 import { migrate, MigrationError } from '../src/migrate';
+import { createDatabaseIfMissing } from '../src/migrate/create-db';
 import { createTestDatabase, type TestDatabase } from '../src/testing';
 
 async function query<T extends pg.QueryResultRow>(url: string, sql: string): Promise<T[]> {
@@ -48,8 +50,8 @@ describe('migration runner (real PostgreSQL)', () => {
     for (const dir of dirs) await rm(dir, { recursive: true, force: true });
   });
 
-  it('fails loudly instead of skipping when DATABASE_URL_OWNER is not set', async () => {
-    await expect(createTestDatabase({})).rejects.toThrow(/DATABASE_URL_OWNER: missing/);
+  it('fails loudly instead of skipping when DATABASE_URL_ADMIN is not set', async () => {
+    await expect(createTestDatabase({})).rejects.toThrow(/DATABASE_URL_ADMIN: missing/);
   });
 
   it('migrates a fresh database from zero with the real baseline and installs the extensions', async () => {
@@ -156,5 +158,24 @@ describe('migration runner (real PostgreSQL)', () => {
     expect(rows[0]?.n).toBe('4');
     const seeded = await query<{ n: string }>(db.url, 'SELECT count(*) AS n FROM a');
     expect(seeded[0]?.n).toBe('1');
+  });
+});
+
+describe('db:create helper (real PostgreSQL)', () => {
+  it('creates the database named in DATABASE_URL_OWNER once, then leaves it alone', async () => {
+    const admin = loadAdminConfig();
+    const throwaway = await createTestDatabase();
+    // Reuse the throwaway name as an unused target: drop it, then let createDatabaseIfMissing recreate it.
+    await throwaway.drop();
+    try {
+      const first = await createDatabaseIfMissing(admin.DATABASE_URL_ADMIN, throwaway.url);
+      expect(first).toEqual({ name: throwaway.name, created: true });
+      const second = await createDatabaseIfMissing(admin.DATABASE_URL_ADMIN, throwaway.url);
+      expect(second).toEqual({ name: throwaway.name, created: false });
+      const result = await migrate({ databaseUrl: throwaway.url });
+      expect(result.applied).toEqual(['0001_baseline.sql']);
+    } finally {
+      await throwaway.drop();
+    }
   });
 });

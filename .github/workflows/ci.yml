@@ -68,7 +68,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL_OWNER: postgres://tt_owner:tt_owner@127.0.0.1:5432/postgres
+      DATABASE_URL_ADMIN: postgres://tt_owner:tt_owner@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

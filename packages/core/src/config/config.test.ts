@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadOwnerConfig, loadRuntimeConfig } from './index';
+import { ConfigError, loadAdminConfig, loadOwnerConfig, loadRuntimeConfig } from './index';
 
 const valid = {
   TT_ENV: 'test',
@@ -82,5 +82,16 @@ describe('config database URL shape', () => {
     expect(() => loadRuntimeConfig({ ...base, DATABASE_URL: 'postgres://' })).toThrow(
       /DATABASE_URL: invalid/,
     );
+  });
+});
+
+describe('admin config', () => {
+  it('requires DATABASE_URL_ADMIN, separate from DATABASE_URL_OWNER', () => {
+    expect(() => loadAdminConfig({ DATABASE_URL_OWNER: 'postgres://o:p@h/db' })).toThrow(
+      /DATABASE_URL_ADMIN: missing/,
+    );
+    expect(loadAdminConfig({ DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres' })).toEqual({
+      DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres',
+    });
   });
 });

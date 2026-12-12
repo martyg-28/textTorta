@@ -28,15 +28,24 @@ infra               AWS CDK app (placeholder until M7)
 
 ## Local setup
 
+Three database URLs, three jobs:
+
+| Variable             | Purpose                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL_ADMIN` | Maintenance database (`/postgres`) on a role with `CREATEDB`. Used by `npm run db:create` and by the integration tests, which create and drop throwaway `tt_test_*` databases. |
+| `DATABASE_URL_OWNER` | The application database (`/texttorta`), as its owner. The target of `npm run db:migrate`.                                                                                     |
+| `DATABASE_URL`       | The application database as the runtime connection used by web and worker.                                                                                                     |
+
 ```
 npm ci
-cp .env.example .env        # adjust values; .env is git-ignored
-export DATABASE_URL_OWNER=postgres://tt_owner:tt_owner@127.0.0.1:5432/postgres
-npm run db:migrate          # applies db/migrations to the database named in DATABASE_URL_OWNER
+cp .env.example .env     # defaults match the local dev role tt_owner/tt_owner on 127.0.0.1:5432
+npm run db:create        # creates the database named in DATABASE_URL_OWNER (texttorta) if missing
+npm run db:migrate       # applies db/migrations to it
 ```
 
-`npm run db:migrate` reads `DATABASE_URL_OWNER` from the process environment (it does not load `.env`
-itself; export it or use `node --env-file=.env`). Point it at the database you want to migrate.
+`db:create` and `db:migrate` read `.env` if present; variables already set in the environment win.
+Tests only need `DATABASE_URL_ADMIN` (for example `DATABASE_URL_ADMIN=postgres://... npm test`).
+Migration files are read from `MIGRATIONS_DIR`, else `<cwd>/db/migrations`.
 
 Run the web app from a production build:
 
@@ -59,11 +68,12 @@ TT_ENV=development DATABASE_URL=postgres://... node apps/worker/dist/main.js
 | `npm run format:check`     | Prettier check (`npm run format` rewrites)                                                            |
 | `npm run lint`             | ESLint flat config with typescript-eslint                                                             |
 | `npm run typecheck`        | `tsc` strict across all workspaces                                                                    |
-| `npm test`                 | Vitest unit and integration tests; integration needs `DATABASE_URL_OWNER` and fails loudly without it |
+| `npm test`                 | Vitest unit and integration tests; integration needs `DATABASE_URL_ADMIN` and fails loudly without it |
 | `npm run test:unit`        | Unit tests only                                                                                       |
 | `npm run test:integration` | Integration tests only (real PostgreSQL)                                                              |
 | `npm run build`            | Builds the web standalone output and the worker bundle                                                |
-| `npm run db:migrate`       | Applies pending migrations using `DATABASE_URL_OWNER`                                                 |
+| `npm run db:create`        | Creates the database named in `DATABASE_URL_OWNER` if missing (via `DATABASE_URL_ADMIN`)              |
+| `npm run db:migrate`       | Applies pending migrations to `DATABASE_URL_OWNER`                                                    |
 
 ## Contributing
 

@@ -19,7 +19,8 @@
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "build": "npm run build --workspaces --if-present",
-    "db:migrate": "tsx packages/core/src/migrate/cli.ts"
+    "db:create": "tsx --env-file-if-exists=.env packages/core/src/migrate/create-db-cli.ts",
+    "db:migrate": "tsx --env-file-if-exists=.env packages/core/src/migrate/cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

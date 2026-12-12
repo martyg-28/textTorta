@@ -33,7 +33,7 @@ Use one of these prefixes, then a short kebab-case description:
 npm run format:check
 npm run lint
 npm run typecheck
-DATABASE_URL_OWNER=postgres://... npm test
+DATABASE_URL_ADMIN=postgres://... npm test
 npm run build
 ```
 

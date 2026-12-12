@@ -27,3 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Logger redaction now covers Error message, stack and cause, child bindings, numeric values under
   phone keys, printf-style arguments, URL-encoded and prefixed numbers, and body-like keys at any depth;
   ISO timestamps, epoch milliseconds and Dates pass through untouched. Documented as best-effort.
+- Database configuration split into `DATABASE_URL_ADMIN` (create/drop databases; tests and
+  `npm run db:create`), `DATABASE_URL_OWNER` (migration target, the application database) and
+  `DATABASE_URL` (runtime). Added `npm run db:create`.
+- `DATABASE_URL` and the other database URLs must include a host and a database name.
