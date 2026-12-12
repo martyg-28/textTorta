@@ -179,6 +179,12 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* An address the identity provider has not verified: visibly different, and not by colour alone. */
+.badge.unverified {
+  border-style: dashed;
+  font-style: italic;
+}
+
 code.link,
 input.link {
   width: 100%;

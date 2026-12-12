@@ -16,5 +16,10 @@ export const USERS = {
   // Amazon Cognito sends email_verified as the string "true" in some tokens.
   errCognitoStyle: { sub: 'e-cognito', email: 'cognito.errors@e2e.example', emailVerified: 'true' },
   multiOwner: { sub: 'm-owner', email: 'owner.multi@e2e.example', emailVerified: true },
+  unverifiedOwner: {
+    sub: 'u-owner',
+    email: 'owner.unverified@e2e.example',
+    emailVerified: false,
+  },
   authUser: { sub: 'a-user', email: 'user.auth@e2e.example', emailVerified: true },
 } as const satisfies Record<string, TestOidcUser>;

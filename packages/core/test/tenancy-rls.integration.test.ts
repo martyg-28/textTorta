@@ -787,7 +787,12 @@ describe('T5: tt_app privilege boundaries', () => {
     }
     // Read-only: no column of any table is writable by tt_app. All writes go through app_* functions.
     for (const k of byKey.keys()) expect(k, 'only SELECT column grants').toMatch(/:SELECT$/);
-    expect(byKey.get('users:SELECT')?.sort()).toEqual(['created_at', 'email', 'id']);
+    expect(byKey.get('users:SELECT')?.sort()).toEqual([
+      'created_at',
+      'email',
+      'email_verified',
+      'id',
+    ]);
     expect(byKey.get('invites:SELECT')).not.toContain('token_hash');
   });
 

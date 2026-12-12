@@ -81,6 +81,18 @@ export default async function TeamPage() {
                   <td>
                     {m.email}
                     {isSelf ? <span className="muted"> (you)</span> : null}
+                    {m.emailVerified ? null : (
+                      <>
+                        {' '}
+                        <span
+                          className="badge unverified"
+                          data-testid="unverified-badge"
+                          title="The identity provider has not verified this email address"
+                        >
+                          unverified
+                        </span>
+                      </>
+                    )}
                   </td>
                   <td>{ROLE_LABEL[m.role]}</td>
                   {showActions ? (

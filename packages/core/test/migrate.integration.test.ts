@@ -36,6 +36,7 @@ const REAL_MIGRATIONS = [
   '0006_agency_name_visible.sql',
   '0007_system_get_user.sql',
   '0008_quotas.sql',
+  '0009_keep_verified_email.sql',
 ];
 
 const FIXTURE = {

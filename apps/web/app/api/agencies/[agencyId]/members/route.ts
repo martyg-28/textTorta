@@ -13,6 +13,7 @@ export const GET = authedRoute<{ agencyId: string }>(
       members: members.map((m) => ({
         userId: m.userId,
         email: m.email,
+        emailVerified: m.emailVerified,
         role: m.role,
         joinedAt: m.joinedAt.toISOString(),
       })),

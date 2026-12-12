@@ -40,6 +40,8 @@ export interface AgencyRow {
 export interface MemberRow {
   userId: string;
   email: string;
+  /** Whether the identity provider has verified `email` (never true for an address it did not vouch for). */
+  emailVerified: boolean;
   role: Role;
   joinedAt: Date;
 }
@@ -94,10 +96,11 @@ export const memberships = {
     const { rows } = await client.query<{
       user_id: string;
       email: string;
+      email_verified: boolean;
       role: Role;
       created_at: Date;
     }>(
-      `select m.user_id, u.email, m.role, m.created_at
+      `select m.user_id, u.email, u.email_verified, m.role, m.created_at
          from memberships m join users u on u.id = m.user_id
         where m.agency_id = $1 and m.status = 'active'
         order by m.created_at, m.user_id`,
@@ -106,6 +109,7 @@ export const memberships = {
     return rows.map((r) => ({
       userId: r.user_id,
       email: r.email,
+      emailVerified: r.email_verified,
       role: r.role,
       joinedAt: r.created_at,
     }));
