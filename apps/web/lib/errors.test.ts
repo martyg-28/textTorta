@@ -11,6 +11,8 @@ describe('error mapping', () => {
     invalid_phone: 400,
     invalid_region: 400,
     query_too_short: 400,
+    too_many_terms: 400,
+    search_timeout: 503,
     reserved_audit_action: 400,
     contact_exists: 409,
     forbidden: 403,

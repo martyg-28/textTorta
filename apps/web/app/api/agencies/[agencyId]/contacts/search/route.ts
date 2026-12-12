@@ -15,7 +15,9 @@ export const POST = authedRoute<{ agencyId: string }>(
     const agencyId = agencyIdParam(params.agencyId);
     bindAgency(agencyId);
     const body = await readJson(request, searchContactsSchema);
-    const page = await searchContacts(app.db, { userId: user.userId, agencyId }, body);
+    const page = await searchContacts(app.db, { userId: user.userId, agencyId }, body, {
+      statementTimeoutMs: app.runtime.SEARCH_STATEMENT_TIMEOUT_MS,
+    });
     return json({
       contacts: page.contacts.map(contactJson),
       hasMore: page.hasMore,

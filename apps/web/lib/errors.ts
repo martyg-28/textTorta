@@ -63,6 +63,14 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
     status: 400,
     message: 'Type at least 2 characters (or 3 digits of a phone number) to search.',
   },
+  too_many_terms: {
+    status: 400,
+    message: 'Use at most 5 words in a search. Remove some words and try again.',
+  },
+  search_timeout: {
+    status: 503,
+    message: 'The search took too long. Try a more specific search in a moment.',
+  },
   contact_exists: { status: 409, message: 'A contact with this phone number already exists.' },
   reserved_audit_action: { status: 400, message: 'The request is invalid.' },
   forbidden: { status: 403, message: 'You do not have permission to do that.' },
@@ -109,6 +117,7 @@ const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set([
   'serialization_failure',
   'deadlock_detected',
   'lock_timeout',
+  'search_timeout',
 ]);
 
 /** "about 12 minutes" / "less than a minute", rounded up so the person is never told too short a wait. */

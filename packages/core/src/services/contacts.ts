@@ -12,6 +12,9 @@ import { can, type Action } from '../rbac';
 import { hasNoHiddenCharacters, isCleanText } from '../text';
 import type { Actor } from './index';
 
+/** How long one search may run in the database (statement_timeout) unless the caller passes another. */
+export const SEARCH_STATEMENT_TIMEOUT_MS = 2_000;
+
 /**
  * Contacts. A contact has no consent and is not messageable: nothing here (or in the table) records
  * permission to send, and a later eligibility check, not a contact's existence, decides who may be messaged.
@@ -116,6 +119,7 @@ export async function searchContacts(
   db: Database,
   actor: Actor,
   input: SearchContactsInput,
+  options: { statementTimeoutMs?: number } = {},
 ): Promise<ContactPage> {
   const agencyId = uuidArg(actor.agencyId);
   const userId = uuidArg(actor.userId);
@@ -125,10 +129,24 @@ export async function searchContacts(
     throw new DomainError('invalid_input');
   }
   if (!hasNoHiddenCharacters(q)) throw new DomainError('invalid_input');
-  return db.withTenantRetry(agencyId, userId, async (client) => {
-    requireContactAction(client, 'contact.read');
-    return contacts.search(client, q, cursor, limit);
-  });
+  try {
+    return await db.withTenantRetry(
+      agencyId,
+      userId,
+      async (client) => {
+        requireContactAction(client, 'contact.read');
+        return contacts.search(client, q, cursor, limit);
+      },
+      { statementTimeoutMs: options.statementTimeoutMs ?? SEARCH_STATEMENT_TIMEOUT_MS },
+    );
+  } catch (error) {
+    // SQLSTATE 57014: the search ran past its own short timeout and was cancelled; the transaction rolled
+    // back, so nothing partial is returned.
+    if (error instanceof Error && (error as { code?: unknown }).code === '57014') {
+      throw new DomainError('search_timeout', { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** One contact of the agency; DomainError('not_found') for an unknown, deleted or other agency's id. */
