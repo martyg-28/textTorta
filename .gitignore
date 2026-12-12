@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+cdk.out/
+coverage/
+.env
+.env.*
+!.env.example
+*.sqlite3
+__pycache__/
+.venv/
+test-results/
+playwright-report/
+*.tsbuildinfo
