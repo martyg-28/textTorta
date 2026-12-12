@@ -41,7 +41,8 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       },
     },
   };
-  const logger = options.destination ? pino(pinoOptions, options.destination) : pino(pinoOptions);
+  // Explicit synchronous stdout: lines are never lost or reordered when a process exits right after logging.
+  const logger = pino(pinoOptions, options.destination ?? pino.destination({ fd: 1, sync: true }));
   // pino's formatters.bindings does not run for child bindings, so redact them here. Children are
   // created with Object.create(parent), so this own property is inherited by every descendant.
   const originalChild = logger.child;

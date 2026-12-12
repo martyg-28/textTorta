@@ -38,3 +38,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<cwd>/db/migrations`; `.gitattributes` forces LF in `.sql` files.
 - Test helper: cleanup continues past a failed drop and reports all failures; stale `tt_test_*`
   databases older than one hour are swept before the integration project runs.
+- Worker: `pg`, `pino` and `zod` declared as dependencies; explicit shutdown with a timeout; automated
+  process test for SIGTERM and for missing config. Logger writes to stdout synchronously.
