@@ -7,7 +7,7 @@ export async function newTenancyDb(
 ): Promise<{ t: TenancyTestDatabase; db: Database }> {
   const t = await createTenancyTestDatabase();
   dbs.push(t);
-  const db = createDatabase(
+  const db = await createDatabase(
     { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
     { max: 8 },
   );

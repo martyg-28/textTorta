@@ -20,9 +20,6 @@ const postgresUrl = z
     { message: 'must be a postgres:// URL with a host and a database name' },
   );
 
-/** Database users a runtime process must never connect as: the migration owner and the superuser. */
-export const FORBIDDEN_RUNTIME_DB_USERS = ['tt_owner', 'postgres'] as const;
-
 /** The (decoded) user name in a postgres:// URL, or '' when there is none. */
 export function databaseUserOf(url: string): string {
   try {
@@ -33,31 +30,66 @@ export function databaseUserOf(url: string): string {
 }
 
 /**
+ * Query parameters that would change who a runtime connection logs in as, or where it goes, behind the
+ * back of the user, password and host that are visible in the URL (`?user=postgres` overrides the
+ * authority part). Runtime URLs may not carry them.
+ */
+export const FORBIDDEN_RUNTIME_URL_PARAMS = [
+  'user',
+  'password',
+  'host',
+  'hostaddr',
+  'port',
+  'dbname',
+  'database',
+  'service',
+  'passfile',
+] as const;
+
+/**
+ * Reasons a runtime connection string is unacceptable, without echoing any part of it: an empty user
+ * name (the client library would then fall back to the operating-system user or PGUSER) or a query
+ * parameter that overrides user, password, host or database. Empty when it is fine. Which database
+ * user the URL finally logs in as is judged by the database itself, when the pool is created.
+ */
+export function runtimeUrlProblems(url: string): string[] {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return ['is not a URL'];
+  }
+  const problems: string[] = [];
+  if (databaseUserOf(url) === '') problems.push('must name a database user');
+  const overrides = new Set<string>();
+  for (const key of parsed.searchParams.keys()) {
+    if ((FORBIDDEN_RUNTIME_URL_PARAMS as readonly string[]).includes(key.toLowerCase())) {
+      overrides.add(key.toLowerCase());
+    }
+  }
+  if (overrides.size > 0) {
+    problems.push(`must not override ${[...overrides].sort().join(', ')} through query parameters`);
+  }
+  return problems;
+}
+
+const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
+  for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
+});
+
+/**
  * Variables every runtime process (web, worker) needs. No defaults for secrets.
  * DATABASE_URL is the `tt_app` login (tenant-scoped work); DATABASE_URL_SYSTEM is the `tt_system`
- * login (enumerated cross-tenant functions only). In production neither may connect as the
- * migration owner or the superuser.
+ * login (enumerated cross-tenant functions only). Whether those logins really are unprivileged members
+ * of exactly their group role is not decided by their names but by the database, when each pool is
+ * created (see createDatabase), in every environment.
  */
-export const runtimeConfigSchema = z
-  .object({
-    TT_ENV: z.enum(TT_ENVS),
-    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-    DATABASE_URL: postgresUrl,
-    DATABASE_URL_SYSTEM: postgresUrl,
-  })
-  .superRefine((value, ctx) => {
-    if (value.TT_ENV !== 'production') return;
-    for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
-      const user = databaseUserOf(value[key]).toLowerCase();
-      if ((FORBIDDEN_RUNTIME_DB_USERS as readonly string[]).includes(user)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: [key],
-          message: 'must not connect as the migration owner or a superuser in production',
-        });
-      }
-    }
-  });
+export const runtimeConfigSchema = z.object({
+  TT_ENV: z.enum(TT_ENVS),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  DATABASE_URL: runtimePostgresUrl,
+  DATABASE_URL_SYSTEM: runtimePostgresUrl,
+});
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI: the owner connection to the application database. */

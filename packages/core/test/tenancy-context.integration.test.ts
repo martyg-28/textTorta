@@ -17,7 +17,10 @@ beforeAll(async () => {
   A = await makeTeam(setup, t.ownerUrl, 'ctx-a');
   B = await makeTeam(setup, t.ownerUrl, 'ctx-b');
   // One connection only: any second connection a bug takes, or any reuse of a stale handle, shows.
-  one = createDatabase({ DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl }, { max: 1 });
+  one = await createDatabase(
+    { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
+    { max: 1 },
+  );
 });
 
 afterAll(async () => {

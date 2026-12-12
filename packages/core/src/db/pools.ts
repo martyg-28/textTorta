@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
-import type { RuntimeConfig } from '../config';
+import { runtimeUrlProblems, type RuntimeConfig } from '../config';
 import { mapPgError } from './errors';
+import { PostureError, evaluatePosture, readPosture } from './posture';
 import { createSystemApi, type SystemApi } from './system';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -154,12 +155,41 @@ export async function withTenantOn<T>(
   });
 }
 
-export function createDatabase(
+/**
+ * Open the app and system pools and check, with the database itself, that they are what they claim to
+ * be, in every TT_ENV. Fails (PostureError, after closing both pools) unless each pool's role is an
+ * unprivileged member of exactly its group role that owns nothing, and the two pools use different
+ * users. Connection strings that override user, password or host through query parameters, or name no
+ * user, are refused before anything connects.
+ */
+export async function createDatabase(
   config: Pick<RuntimeConfig, 'DATABASE_URL' | 'DATABASE_URL_SYSTEM'>,
   options: PoolOptions = {},
-): Database {
+): Promise<Database> {
+  const urlProblems = [
+    ...runtimeUrlProblems(config.DATABASE_URL).map((p) => `DATABASE_URL ${p}`),
+    ...runtimeUrlProblems(config.DATABASE_URL_SYSTEM).map((p) => `DATABASE_URL_SYSTEM ${p}`),
+  ];
+  if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const app = makePool(config.DATABASE_URL, options);
   const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
+  try {
+    const [appPosture, systemPosture] = await Promise.all([
+      readPosture(app),
+      readPosture(systemPool),
+    ]);
+    const problems = [
+      ...evaluatePosture(appPosture, 'tt_app'),
+      ...evaluatePosture(systemPosture, 'tt_system'),
+    ];
+    if (appPosture.user === systemPosture.user) {
+      problems.push('the app and system pools must connect as different users');
+    }
+    if (problems.length > 0) throw new PostureError(problems);
+  } catch (error) {
+    await Promise.allSettled([app.end(), systemPool.end()]);
+    throw error;
+  }
   return {
     app,
     systemPool,

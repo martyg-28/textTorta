@@ -6,6 +6,7 @@ import {
   loadOwnerConfig,
   loadProvisionConfig,
   loadRuntimeConfig,
+  runtimeUrlProblems,
 } from './index';
 
 const valid = {
@@ -109,40 +110,76 @@ describe('admin config', () => {
     );
   });
 
-  describe('production database users', () => {
-    const prod = { ...valid, TT_ENV: 'production' };
+  describe('runtime URL guard (any TT_ENV)', () => {
+    const ok = 'postgres://tt_app_login:p@localhost:5432/db';
 
-    it('accepts non-owner runtime logins', () => {
-      expect(loadRuntimeConfig(prod).TT_ENV).toBe('production');
+    it.each(['development', 'test', 'production'])('accepts a plain URL in %s', (TT_ENV) => {
+      expect(loadRuntimeConfig({ ...valid, TT_ENV }).DATABASE_URL).toBe(valid.DATABASE_URL);
     });
 
-    it.each(['tt_owner', 'postgres', 'TT_OWNER', 'Postgres'])(
-      'rejects a runtime URL whose user is %s',
-      (user) => {
+    it('no longer judges by user name: the database-side posture check does that', () => {
+      for (const user of ['tt_owner', 'postgres', 'anything']) {
         const url = `postgres://${user}:p@localhost:5432/db`;
-        expect(() => loadRuntimeConfig({ ...prod, DATABASE_URL: url })).toThrow(
-          /DATABASE_URL: invalid/,
-        );
-        expect(() => loadRuntimeConfig({ ...prod, DATABASE_URL_SYSTEM: url })).toThrow(
-          /DATABASE_URL_SYSTEM: invalid/,
-        );
-      },
-    );
+        expect(
+          loadRuntimeConfig({ ...valid, TT_ENV: 'production', DATABASE_URL: url }).DATABASE_URL,
+        ).toBe(url);
+      }
+    });
 
-    it('rejects a percent-encoded forbidden user without echoing the URL', () => {
+    it.each([
+      ['?user=postgres', `${ok}?user=postgres`],
+      ['?USER=postgres', `${ok}?USER=postgres`],
+      ['?password=x', `${ok}?password=x`],
+      ['?host=elsewhere', `${ok}?host=elsewhere`],
+      ['?hostaddr=10.0.0.1', `${ok}?hostaddr=10.0.0.1`],
+      ['?port=5433', `${ok}?port=5433`],
+      ['?dbname=other', `${ok}?dbname=other`],
+      ['?sslmode=require&user=x', `${ok}?sslmode=require&user=x`],
+    ])('rejects a query-parameter override: %s', (_label, url) => {
+      for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+        for (const TT_ENV of ['development', 'production']) {
+          expect(() => loadRuntimeConfig({ ...valid, TT_ENV, [key]: url })).toThrow(
+            new RegExp(`${key}: invalid \\(must not override`),
+          );
+        }
+      }
+    });
+
+    it.each([
+      ['no user at all', 'postgres://localhost:5432/db'],
+      ['a password but no user', 'postgres://:secret@localhost:5432/db'],
+      [
+        'an empty percent-encoded user',
+        'postgres://%20%20@localhost:5432/db'.replace('%20%20', ''),
+      ],
+    ])('rejects an empty user name: %s', (_label, url) => {
+      for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+        expect(() => loadRuntimeConfig({ ...valid, [key]: url })).toThrow(
+          new RegExp(`${key}: invalid \\(must name a database user`),
+        );
+      }
+    });
+
+    it('does not echo the URL, the password or the overridden value', () => {
       let message = '';
       try {
-        loadRuntimeConfig({ ...prod, DATABASE_URL: 'postgres://tt%5Fowner:hunter2@h:5432/db' });
+        loadRuntimeConfig({
+          ...valid,
+          DATABASE_URL: `${ok.replace(':p@', ':hunter2@')}?user=sneaky`,
+        });
       } catch (e) {
         message = (e as Error).message;
       }
-      expect(message).toMatch(/DATABASE_URL: invalid/);
+      expect(message).toMatch(/must not override user/);
       expect(message).not.toContain('hunter2');
+      expect(message).not.toContain('sneaky');
     });
 
-    it('allows the owner user outside production (local development)', () => {
-      const url = 'postgres://tt_owner:p@localhost:5432/db';
-      expect(loadRuntimeConfig({ ...valid, DATABASE_URL: url }).DATABASE_URL).toBe(url);
+    it('lists every offending parameter once', () => {
+      expect(runtimeUrlProblems(`${ok}?user=a&host=b&user=c`)).toEqual([
+        'must not override host, user through query parameters',
+      ]);
+      expect(runtimeUrlProblems(ok)).toEqual([]);
     });
   });
 

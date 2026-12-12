@@ -29,7 +29,10 @@ let shared: { userId: string; email: string };
 beforeAll(async () => {
   t = await createTenancyTestDatabase();
   dbs.push(t);
-  db = createDatabase({ DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl }, { max: 4 });
+  db = await createDatabase(
+    { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
+    { max: 4 },
+  );
   const a = await makeAgency(db, 'a');
   const b = await makeAgency(db, 'b');
   A = a.agencyId;
@@ -156,7 +159,7 @@ describe('T1: tt_app in agency A cannot touch agency B (hand-written SQL, no age
     beforeAll(async () => {
       rlsDb = await createTenancyTestDatabase();
       dbs.push(rlsDb);
-      const d = createDatabase(
+      const d = await createDatabase(
         { DATABASE_URL: rlsDb.appUrl, DATABASE_URL_SYSTEM: rlsDb.systemUrl },
         { max: 2 },
       );
@@ -292,8 +295,11 @@ describe('T2: tt_app with no tenant context sees nothing and cannot insert', () 
 
 describe('T3: the tenant context never leaks through a pooled connection', () => {
   let one: Database;
-  beforeAll(() => {
-    one = createDatabase({ DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl }, { max: 1 });
+  beforeAll(async () => {
+    one = await createDatabase(
+      { DATABASE_URL: t.appUrl, DATABASE_URL_SYSTEM: t.systemUrl },
+      { max: 1 },
+    );
   });
   afterAll(async () => {
     await one.close();
