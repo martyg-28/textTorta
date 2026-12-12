@@ -21,3 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
   `npm audit`, and gitleaks.
 - Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.
+
+### Fixed
+
+- Logger redaction now covers Error message, stack and cause, child bindings, numeric values under
+  phone keys, printf-style arguments, URL-encoded and prefixed numbers, and body-like keys at any depth;
+  ISO timestamps, epoch milliseconds and Dates pass through untouched. Documented as best-effort.

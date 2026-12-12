@@ -89,3 +89,94 @@ describe('logger', () => {
     expect(lines()).toHaveLength(0);
   });
 });
+
+describe('logger redaction hardening', () => {
+  const PHONE = '+14155550123';
+  const setup = () => {
+    const c = capture();
+    return {
+      log: createLogger({ destination: c.stream }),
+      raw: () => JSON.stringify(c.lines()),
+      lines: c.lines,
+    };
+  };
+
+  it('redacts phone numbers in Error message, stack and cause', () => {
+    const { log, raw } = setup();
+    log.error(new Error(`failed sending to ${PHONE}`));
+    log.error({ err: new Error(`bad ${PHONE}`, { cause: new Error(`cause ${PHONE}`) }) }, 'oops');
+    expect(raw()).not.toContain('4155550123');
+    expect(raw()).toContain('***0123');
+  });
+
+  it('redacts phone numbers in child bindings', () => {
+    const { log, lines } = setup();
+    log.child({ to: PHONE, note: `x ${PHONE}` }).info('hi');
+    expect(JSON.stringify(lines())).not.toContain('4155550123');
+  });
+
+  it('masks numeric values under phone keys', () => {
+    const { log, lines } = setup();
+    log.info({ phone: 14155550123 }, 'n');
+    expect(lines()[0]?.phone).toBe('***0123');
+  });
+
+  it('redacts printf-style arguments and the final formatted msg', () => {
+    const { log, raw } = setup();
+    log.info('%o %d', { phone: PHONE }, 14155550123);
+    log.info('sent %s', PHONE);
+    expect(raw()).not.toContain('4155550123');
+  });
+
+  it('catches phone numbers in url-encoded, prefixed and suffixed forms', () => {
+    for (const text of [
+      'To=%2B14155550123',
+      'id-14155550123',
+      'contact_4155550123',
+      '+14155550123x',
+    ]) {
+      expect(redactPhones(text), text).not.toContain('4155550123');
+    }
+  });
+
+  it('leaves ISO timestamps, epoch-ms strings and Dates untouched', () => {
+    expect(redactPhones('at 2026-12-12 10:00:00 and 2026-12-12T10:00:00.123Z')).toBe(
+      'at 2026-12-12 10:00:00 and 2026-12-12T10:00:00.123Z',
+    );
+    expect(redactPhones('t=1765500000000')).toBe('t=1765500000000');
+    const { log, lines } = setup();
+    const d = new Date('2026-12-12T10:00:00.000Z');
+    log.info({ when: d, epoch: 1765500000000 }, 'dates');
+    expect(lines()[0]).toMatchObject({ when: d.toISOString(), epoch: 1765500000000 });
+  });
+
+  it('masks only phone-named keys, not keys that merely start with from or to', () => {
+    const { log, lines } = setup();
+    log.info({ from_state: 'queued', to_state: 'sent', to: PHONE, From: PHONE }, 'k');
+    expect(lines()[0]).toMatchObject({
+      from_state: 'queued',
+      to_state: 'sent',
+      to: '***0123',
+      From: '***0123',
+    });
+  });
+
+  it('censors body-like keys at any depth, case-insensitively', () => {
+    const { log, lines } = setup();
+    log.info(
+      {
+        Body: 'secret-a',
+        body: 'secret-b',
+        message_body: 'secret-c',
+        text: 'secret-d',
+        content: 'secret-e',
+        deep: { a: [{ Content: 'secret-f' }] },
+      },
+      'b',
+    );
+    const out = JSON.stringify(lines()[0]);
+    expect(out).not.toContain('secret-');
+    expect(lines()[0]?.Body).toBe('[redacted]');
+    expect(lines()[0]?.deep).toEqual({ a: [{ Content: '[redacted]' }] });
+  });
+});
