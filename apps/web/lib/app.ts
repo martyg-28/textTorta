@@ -36,7 +36,9 @@ const holder = globalThis as typeof globalThis & {
 async function create(): Promise<App> {
   const { runtime, auth } = loadWebConfig();
   const logger = createLogger({ level: runtime.LOG_LEVEL });
-  const db = await createDatabase(runtime);
+  const db = await createDatabase(runtime, {
+    connectionTimeoutMs: runtime.DB_CONNECTION_TIMEOUT_MS,
+  });
   return {
     runtime,
     auth,

@@ -60,6 +60,23 @@ export class RetryableError extends DomainError {
   }
 }
 
+/**
+ * The database could not be reached in time: no connection became free within the connection timeout, or
+ * the connection could not be made or dropped while being made. Nothing was run, so trying again is safe.
+ * The API answers 503 with Retry-After.
+ */
+export class DatabaseUnavailableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('database_unavailable', options);
+    this.name = 'DatabaseUnavailableError';
+  }
+}
+
+/** True for a DatabaseUnavailableError even when created by another copy of this module (see isDomainError). */
+export const isDatabaseUnavailable = (error: unknown): error is DatabaseUnavailableError =>
+  error instanceof DatabaseUnavailableError ||
+  (error instanceof Error && error.name === 'DatabaseUnavailableError');
+
 /** True for an error `withTenantRetry` retries. */
 export const isRetryable = (error: unknown): error is RetryableError =>
   error instanceof RetryableError;

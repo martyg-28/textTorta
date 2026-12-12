@@ -17,7 +17,23 @@ const valid = {
 
 describe('config', () => {
   it('parses a valid environment and applies the LOG_LEVEL default', () => {
-    expect(loadRuntimeConfig(valid)).toEqual({ ...valid, LOG_LEVEL: 'info' });
+    expect(loadRuntimeConfig(valid)).toEqual({
+      ...valid,
+      LOG_LEVEL: 'info',
+      DB_CONNECTION_TIMEOUT_MS: 5000,
+    });
+  });
+
+  it('G5: DB_CONNECTION_TIMEOUT_MS defaults to 5 seconds, is configurable and bounded', () => {
+    expect(loadRuntimeConfig(valid).DB_CONNECTION_TIMEOUT_MS).toBe(5000);
+    expect(
+      loadRuntimeConfig({ ...valid, DB_CONNECTION_TIMEOUT_MS: '2500' }).DB_CONNECTION_TIMEOUT_MS,
+    ).toBe(2500);
+    for (const bad of ['0', '-5', '99', '120001', '1.5', 'soon']) {
+      expect(() => loadRuntimeConfig({ ...valid, DB_CONNECTION_TIMEOUT_MS: bad }), bad).toThrow(
+        /DB_CONNECTION_TIMEOUT_MS: invalid/,
+      );
+    }
   });
 
   it('accepts each TT_ENV value', () => {

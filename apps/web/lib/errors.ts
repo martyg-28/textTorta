@@ -1,4 +1,9 @@
-import { isAuthError, isDomainError, type DomainErrorCode } from '@texttorta/core';
+import {
+  isAuthError,
+  isDatabaseUnavailable,
+  isDomainError,
+  type DomainErrorCode,
+} from '@texttorta/core';
 import { ZodError } from 'zod';
 
 export const ERROR_CODES = [
@@ -89,6 +94,14 @@ export function describeError(error: unknown): HttpErrorInfo {
     const info: HttpErrorInfo = { status: known.status, code: error.code, message: known.message };
     if (RETRYABLE.has(error.code)) info.retryAfter = 1;
     return info;
+  }
+  if (isDatabaseUnavailable(error)) {
+    return {
+      status: 503,
+      code: 'service_unavailable',
+      message: 'The service is busy. Try again.',
+      retryAfter: 1,
+    };
   }
   if (error instanceof ZodError) {
     return { status: 400, code: 'invalid_input', message: 'The request is invalid.' };

@@ -1,6 +1,13 @@
 import type pg from 'pg';
 import type { Role } from '../rbac';
-import { mapPgError } from './errors';
+import { DatabaseUnavailableError, mapPgError } from './errors';
+
+/** Per-transaction limits for system calls, applied with SET LOCAL semantics like the tenant ones. */
+export interface SystemTimeouts {
+  lockTimeoutMs: number;
+  idleInTransactionTimeoutMs: number;
+  statementTimeoutMs: number;
+}
 
 export interface MembershipSummary {
   agencyId: string;
@@ -41,23 +48,74 @@ export interface SystemApi {
   acceptInvite(tokenHash: Buffer, userId: string): Promise<{ agencyId: string; role: Role }>;
 }
 
+/**
+ * Run one system function in its own short transaction with lock, idle-in-transaction and statement timeouts
+ * set locally (so they end with it, like withTenant). Without them a call blocked on an agency lock held by a
+ * stuck transaction would wait forever and hold a pooled connection while it did. A lock timeout (55P03), a
+ * serialization failure (40001) or a deadlock (40P01) comes back as the retryable error; a pool that cannot
+ * hand out a connection in time as DatabaseUnavailableError.
+ */
 async function call<R extends pg.QueryResultRow>(
   pool: pg.Pool,
+  timeouts: SystemTimeouts,
   text: string,
   values: readonly unknown[],
 ): Promise<R[]> {
+  let client: pg.PoolClient;
   try {
-    return (await pool.query<R>(text, [...values])).rows;
-  } catch (error) {
-    throw mapPgError(error);
+    client = await pool.connect();
+  } catch (cause) {
+    throw new DatabaseUnavailableError({ cause });
+  }
+  let broken: Error | undefined;
+  const onClientError = (error: Error): void => {
+    broken ??= error;
+  };
+  client.on('error', onClientError);
+  try {
+    await client.query('BEGIN');
+    try {
+      await client.query(
+        `select set_config('lock_timeout', $1, true),
+                set_config('idle_in_transaction_session_timeout', $2, true),
+                set_config('statement_timeout', $3, true)`,
+        [
+          String(timeouts.lockTimeoutMs),
+          String(timeouts.idleInTransactionTimeoutMs),
+          String(timeouts.statementTimeoutMs),
+        ],
+      );
+      const result = await client.query<R>(text, [...values]);
+      const committed = await client.query('COMMIT');
+      if (committed.command !== 'COMMIT') {
+        throw new Error(
+          'a system function ran but its transaction was rolled back by the database',
+        );
+      }
+      return result.rows;
+    } catch (error) {
+      if (broken === undefined) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
+        }
+      }
+      throw mapPgError(error);
+    }
+  } finally {
+    client.removeListener('error', onClientError);
+    if (broken !== undefined) client.on('error', () => undefined);
+    client.release(broken);
   }
 }
 
-export function createSystemApi(pool: pg.Pool): SystemApi {
+export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): SystemApi {
   return {
     async upsertUser(authSubject, email, emailVerified) {
       const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
         pool,
+        timeouts,
         'select o_user_id, o_email, o_email_verified from system_upsert_user($1, $2, $3)',
         [authSubject, email, emailVerified],
       );
@@ -69,6 +127,7 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
     async getUser(userId) {
       const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
         pool,
+        timeouts,
         'select o_user_id, o_email, o_email_verified from system_get_user($1)',
         [userId],
       );
@@ -80,6 +139,7 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
     async listMemberships(userId) {
       const rows = await call<{ o_agency_id: string; o_agency_name: string; o_role: Role }>(
         pool,
+        timeouts,
         'select o_agency_id, o_agency_name, o_role from system_list_memberships($1)',
         [userId],
       );
@@ -93,6 +153,7 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
     async createAgency({ userId, name, slug }) {
       const rows = await call<{ id: string }>(
         pool,
+        timeouts,
         'select system_create_agency($1, $2, $3) as id',
         [userId, name, slug],
       );
@@ -110,7 +171,7 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
         o_role: Role;
         o_expires_at: Date;
         o_status: InviteStatus;
-      }>(pool, 'select * from system_lookup_invite($1)', [tokenHash]);
+      }>(pool, timeouts, 'select * from system_lookup_invite($1)', [tokenHash]);
       const r = rows[0];
       if (!r) return null;
       return {
@@ -127,6 +188,7 @@ export function createSystemApi(pool: pg.Pool): SystemApi {
     async acceptInvite(tokenHash, userId) {
       const rows = await call<{ o_agency_id: string; o_role: Role }>(
         pool,
+        timeouts,
         'select o_agency_id, o_role from system_accept_invite($1, $2)',
         [tokenHash, userId],
       );

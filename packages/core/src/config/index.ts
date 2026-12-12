@@ -87,6 +87,8 @@ export const runtimeConfigSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   DATABASE_URL: runtimePostgresUrl,
   DATABASE_URL_SYSTEM: runtimePostgresUrl,
+  /** How long a request waits for a pooled database connection before failing with a retryable 503. */
+  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
 });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 

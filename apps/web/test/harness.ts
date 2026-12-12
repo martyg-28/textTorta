@@ -8,6 +8,7 @@ import {
   loadAuthConfig,
   loadRuntimeConfig,
   type Database,
+  type PoolOptions,
 } from '@texttorta/core';
 import { createTenancyTestDatabase, type TenancyTestDatabase } from '@texttorta/core/testing';
 import { closeApp, installApp, type App } from '../lib/app';
@@ -61,6 +62,8 @@ export async function startHarness(
     secure?: boolean;
     /** Use an in-process identity provider (needed for `signIn`). */
     idp?: FakeIdp | true;
+    /** Options for the database pools (timeouts, size). */
+    pool?: PoolOptions;
     /** Extra environment variables for the configuration. */
     env?: Record<string, string>;
   } = {},
@@ -86,7 +89,7 @@ export async function startHarness(
   };
   const runtime = loadRuntimeConfig(env);
   const auth = loadAuthConfig(env);
-  const db = await createDatabase(runtime, { max: 8 });
+  const db = await createDatabase(runtime, { max: 8, ...options.pool });
   const logs: Record<string, unknown>[] = [];
   const logger = createLogger({
     level: 'info',
