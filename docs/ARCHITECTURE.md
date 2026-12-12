@@ -191,16 +191,30 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 
 ## 5. Identity and access
 
-- Production: Cognito-issued JWTs verified against the pool JWKS (issuer and audience checked).
-- The token only proves who the user is (`sub`, email). Agency membership and role are read from
-  `memberships` on every request. Roles: `owner`, `admin`, `agent`.
-- A user may belong to several agencies; the active agency is chosen explicitly and re-validated server-side.
-- Invites: `invites` row (hashed token, role, expiry) plus Cognito `AdminCreateUser` through an `IdentityProvider` port.
-  The identity provider's `email_verified` claim is stored with the email (`system_upsert_user`); an invite can
-  be accepted only by a user whose email matches and is verified.
-- Test issuer: tests sign JWTs with a locally generated key. The issuer is configuration (`AUTH_ISSUER`,
-  `AUTH_JWKS_URL`). When `TT_ENV=production` the process refuses to start unless the issuer host matches
-  `cognito-idp.<region>.amazonaws.com`.
+- Sign-in is the OIDC authorization-code flow with PKCE, state and nonce, using `jose`. The issuer is configuration
+  (`AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`, `AUTH_REDIRECT_URI`, `SESSION_SECRET`, `APP_BASE_URL`); the
+  endpoints and signing keys come from discovery (`/.well-known/openid-configuration` and the advertised `jwks_uri`,
+  cached), so there is no `AUTH_JWKS_URL`. ID tokens must be RS256 or ES256 and pass iss, aud, exp and nonce checks.
+  With `TT_ENV=production` the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is
+  `https://cognito-idp.<region>.amazonaws.com/<pool-id>`.
+- The token only proves who the user is (`sub`, email, `email_verified`). The browser holds a sealed (AES-256-GCM)
+  httpOnly SameSite=Lax session cookie with the user id and an 8 hour expiry only. Agency membership and role are read
+  from `memberships` through `withTenant` on every request. Roles: `owner`, `admin`, `agent`. There is no
+  server-side session revocation; a stolen cookie is valid until expiry.
+- A user may belong to several agencies; the active agency is a hint cookie that is re-validated on every request.
+- CSRF: state-changing requests need an Origin or Referer matching `APP_BASE_URL`; this runs before authentication.
+- Invites: `invites` row (hashed token, role, expiry) plus an `IdentityProvider` port (Cognito `AdminCreateUser`
+  with `MessageAction: SUPPRESS`, `UsernameExistsException` counts as success; a `none` adapter when no pool is
+  configured). The raw token is returned once as a link and never stored or logged. Email delivery is not implemented.
+  An invite can be accepted only by a user whose email matches and is verified.
+- Sign-out clears the session and redirects to the issuer's `end_session_endpoint` when advertised. Cognito
+  discovery has none, so there it is local only.
+- Test issuer: `e2e/support/oidc-provider.ts` is used only by the e2e stack and its own tests. A guard test
+  (`e2e/guard.test.ts`) fails if `apps/` or the src of `packages/core` or `packages/providers` imports it.
+- Next.js specifics: `proxy.ts` sets a per-request CSP nonce (no `unsafe-eval` in production). Next bundles pages and
+  route handlers as separate layers, each with its own copy of `@texttorta/core`, so `instanceof` on error classes
+  fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
+  through `globalThis`.
 
 ## 6. Contacts, import, research
 
@@ -292,5 +306,6 @@ Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTR
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.
-- Tests: unit (Vitest), integration against real PostgreSQL, end-to-end with Playwright. Integration tests create
-  a throwaway database per run.
+- Tests: unit (Vitest), integration against real PostgreSQL, end-to-end with Playwright (`npm run e2e`: a real browser, the production build and the test OIDC provider on a
+  throwaway database). Integration tests create a throwaway database per run; the web API integration tests call
+  route handlers directly with real `Request` objects, and the e2e suite covers real HTTP.

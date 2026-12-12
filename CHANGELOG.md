@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- M1b: OIDC sign-in (authorization code, PKCE, state, nonce), sealed session cookies, CSRF Origin checks and
+  security headers; JSON API for me, agencies, members, invites and role enforcement; pages `/`, `/onboarding`,
+  `/team` and `/invite/[token]` with an agency switcher, sign-out and a live-messaging-disabled banner;
+  `IdentityProvider` port with Cognito and `none` adapters; test-only OIDC provider and Playwright e2e suite
+  (`npm run e2e`) with a CI job. Invite email delivery is not implemented; the invite link is shown once.
+- Agency names made only of invisible characters are rejected (migration `0006`), plus `system_get_user`
+  (migration `0007`).
 - M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
   `packages/providers`, `db/migrations`, `infra` placeholder).
 - Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).

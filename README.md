@@ -73,20 +73,29 @@ Run the worker (needs `TT_ENV`, `DATABASE_URL` and `DATABASE_URL_SYSTEM`):
 TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://... node apps/worker/dist/main.js
 ```
 
+## Sign-in configuration
+
+`apps/web` needs `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_REDIRECT_URI`, `SESSION_SECRET` (at least 32 bytes, no
+default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `COGNITO_USER_POOL_ID` and `AWS_REGION` are optional. See
+`.env.example`. The server reads real environment variables; `npm start` in `apps/web` also loads `../../.env` if
+present. Invite emails are not sent: the invite link is shown once to the inviter. `npm run e2e` needs a prior
+`npm run build` and the database variables; it starts its own throwaway database and test OIDC provider.
+
 ## Scripts
 
-| Script                        | What it does                                                                                            |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `npm run format:check`        | Prettier check (`npm run format` rewrites)                                                              |
-| `npm run lint`                | ESLint flat config with typescript-eslint                                                               |
-| `npm run typecheck`           | `tsc` strict across all workspaces                                                                      |
-| `npm test`                    | Vitest unit and integration tests; integration needs `DATABASE_URL_ADMIN` and fails loudly without it   |
-| `npm run test:unit`           | Unit tests only                                                                                         |
-| `npm run test:integration`    | Integration tests only (real PostgreSQL)                                                                |
-| `npm run build`               | Builds the web standalone output and the worker bundle                                                  |
-| `npm run db:create`           | Creates the database named in `DATABASE_URL_OWNER` if missing (via `DATABASE_URL_ADMIN`)                |
-| `npm run db:migrate`          | Applies pending migrations to `DATABASE_URL_OWNER`                                                      |
-| `npm run db:provision-logins` | Creates or updates the `tt_app` / `tt_system` login roles from `DATABASE_URL` and `DATABASE_URL_SYSTEM` |
+| Script                        | What it does                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `npm run format:check`        | Prettier check (`npm run format` rewrites)                                                                               |
+| `npm run lint`                | ESLint flat config with typescript-eslint                                                                                |
+| `npm run typecheck`           | `tsc` strict across all workspaces                                                                                       |
+| `npm test`                    | Vitest unit and integration tests; integration needs `DATABASE_URL_ADMIN` and fails loudly without it                    |
+| `npm run test:unit`           | Unit tests only                                                                                                          |
+| `npm run test:integration`    | Integration tests only (real PostgreSQL)                                                                                 |
+| `npm run e2e`                 | Playwright end-to-end tests: real browser, production build, test OIDC provider (needs a built app and the DB variables) |
+| `npm run build`               | Builds the web standalone output and the worker bundle                                                                   |
+| `npm run db:create`           | Creates the database named in `DATABASE_URL_OWNER` if missing (via `DATABASE_URL_ADMIN`)                                 |
+| `npm run db:migrate`          | Applies pending migrations to `DATABASE_URL_OWNER`                                                                       |
+| `npm run db:provision-logins` | Creates or updates the `tt_app` / `tt_system` login roles from `DATABASE_URL` and `DATABASE_URL_SYSTEM`                  |
 
 ## Contributing
 

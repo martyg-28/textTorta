@@ -1,6 +1,6 @@
 # Development status
 
-Milestone reached: **M0 (foundations)**, plus **M1a (tenancy schema, database roles, row-level security)**. A claim in the Implemented or Tested columns is only made where a
+Milestone reached: **M0 (foundations)**, plus **M1a (tenancy schema, database roles, row-level security)**, plus **M1b (sign-in, agency registration, invites, role enforcement)**. A claim in the Implemented or Tested columns is only made where a
 named test or a stated check exists. Anything else is Incomplete.
 
 Column meaning: **Implemented** = working code exists on this branch. **Tested** = the named automated test
@@ -9,29 +9,29 @@ accounts, carrier approvals, real AWS). **Incomplete** = work remains.
 
 ## Product requirements
 
-Requirements 1, 2 and 15 have their database half in place after M1a (see the table and the M1a section
-below). HTTP auth, sessions and every UI are not done, so only requirement 15 is marked Implemented, and only
-for the data layer. The other 12 are Incomplete and not started.
+Requirements 1, 2 and 15 are implemented through the HTTP and UI layer after M1b and tested against a
+**test OIDC issuer** (not a real Cognito pool). Each "tested" claim below names the test files that back it. The
+other 12 requirements are Incomplete and not started.
 
-| #   | Requirement                                                     | Implemented                    | Tested                                     | Externally blocked | Incomplete                                    |
-| --- | --------------------------------------------------------------- | ------------------------------ | ------------------------------------------ | ------------------ | --------------------------------------------- |
-| 1   | Multi-tenant agency accounts                                    | Database only                  | Database only (M1a tests)                  | No                 | Yes (M1: registration endpoint and UI)        |
-| 2   | Authentication and RBAC                                         | Matrix and service checks only | Matrix and service checks only (M1a tests) | No                 | Yes (M1: JWT/OIDC verification, sessions, UI) |
-| 3   | Indexed searchable contact database                             | No                             | None                                       | No                 | Yes (M2)                                      |
-| 4   | Large CSV imports with dedup                                    | No                             | None                                       | No                 | Yes (M2)                                      |
-| 5   | Business market discovery via permitted public/licensed sources | No                             | None                                       | No                 | Yes (M3)                                      |
-| 6   | Phone verification and DNC screening                            | No                             | None                                       | No                 | Yes (M3)                                      |
-| 7   | Consent and suppression management                              | No                             | None                                       | No                 | Yes (M3)                                      |
-| 8   | Registered business numbers via approved SMS provider           | No                             | None                                       | No                 | Yes (M4)                                      |
-| 9   | Two-way SMS                                                     | No                             | None                                       | No                 | Yes (M5)                                      |
-| 10  | Bulk campaigns                                                  | No                             | None                                       | No                 | Yes (M5)                                      |
-| 11  | Real-time shared agent inbox                                    | No                             | None                                       | No                 | Yes (M6)                                      |
-| 12  | Delivery tracking                                               | No                             | None                                       | No                 | Yes (M5)                                      |
-| 13  | Automatic opt-out enforcement                                   | No                             | None                                       | No                 | Yes (M5)                                      |
-| 14  | Usage ledger and cost analytics                                 | No                             | None                                       | No                 | Yes (M6)                                      |
-| 15  | Agency-level data isolation                                     | Yes (database layer)           | Yes (M1a tests)                            | No                 | Yes (M1: HTTP routes must use `withTenant`)   |
+| #   | Requirement                                                     | Implemented                                                             | Tested                                                                                                                            | Externally blocked                       | Incomplete             |
+| --- | --------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ---------------------- |
+| 1   | Multi-tenant agency accounts                                    | Yes (registration API and UI, agency switcher)                          | Yes: `apps/web/test/basics`, `authz`, `e2e/tests/journey.spec.ts` (B7), M1a tests                                                 | Real Cognito pool                        | Partly (see M1b below) |
+| 2   | Authentication and RBAC                                         | Yes against a test OIDC issuer (code flow, PKCE, sessions, CSRF, roles) | Yes: `packages/core/src/auth/*.test.ts`, `apps/web/test/{authn,authz,csrf,invites}`, `e2e/tests/{security,invite-errors}.spec.ts` | Real Cognito pool, invite email delivery | Partly                 |
+| 3   | Indexed searchable contact database                             | No                                                                      | None                                                                                                                              | No                                       | Yes (M2)               |
+| 4   | Large CSV imports with dedup                                    | No                                                                      | None                                                                                                                              | No                                       | Yes (M2)               |
+| 5   | Business market discovery via permitted public/licensed sources | No                                                                      | None                                                                                                                              | No                                       | Yes (M3)               |
+| 6   | Phone verification and DNC screening                            | No                                                                      | None                                                                                                                              | No                                       | Yes (M3)               |
+| 7   | Consent and suppression management                              | No                                                                      | None                                                                                                                              | No                                       | Yes (M3)               |
+| 8   | Registered business numbers via approved SMS provider           | No                                                                      | None                                                                                                                              | No                                       | Yes (M4)               |
+| 9   | Two-way SMS                                                     | No                                                                      | None                                                                                                                              | No                                       | Yes (M5)               |
+| 10  | Bulk campaigns                                                  | No                                                                      | None                                                                                                                              | No                                       | Yes (M5)               |
+| 11  | Real-time shared agent inbox                                    | No                                                                      | None                                                                                                                              | No                                       | Yes (M6)               |
+| 12  | Delivery tracking                                               | No                                                                      | None                                                                                                                              | No                                       | Yes (M5)               |
+| 13  | Automatic opt-out enforcement                                   | No                                                                      | None                                                                                                                              | No                                       | Yes (M5)               |
+| 14  | Usage ledger and cost analytics                                 | No                                                                      | None                                                                                                                              | No                                       | Yes (M6)               |
+| 15  | Agency-level data isolation                                     | Yes (database layer and every authenticated route through `withTenant`) | Yes: M1a tests, `apps/web/test/authz`, `e2e/tests/journey.spec.ts`                                                                | No                                       | No                     |
 
-"Externally blocked" is No for every row today: nothing is waiting on an outside party yet. Verification
+"Externally blocked" lists what cannot be verified without an outside party: a real Cognito user pool (all of requirement 2 is verified only against `e2e/support/oidc-provider.ts`) and invite email delivery (not implemented; the API returns the invite link once and the UI says so). Verification
 against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md`).
 
 ## Foundations (what M0 delivers)
@@ -118,3 +118,37 @@ sessions and no UI. Known limits (agencies cannot be deleted, bulk import cannot
 are recorded in `docs/ARCHITECTURE.md` section 4.
 
 Not yet delivered: HTTP auth, contacts, providers, queues, infrastructure (CDK), end-to-end tests.
+
+## M1b: sign-in, agency registration, invites and role enforcement
+
+Implemented and tested against a test OIDC issuer; nothing here has run against a real Cognito pool.
+
+- OIDC authorization-code flow with PKCE, state and nonce; RS256/ES256 only; iss, aud, exp and nonce checks;
+  `email_verified` is true only for boolean `true` or the string "true". Tests: `packages/core/src/auth/oidc.test.ts`,
+  `apps/web/test/authn.integration.test.ts`, `e2e/tests/security.spec.ts` (B1, B6).
+- Production start refusal for a non-Cognito issuer (B2): `apps/web/lib/startup.test.ts`,
+  `e2e/tests/security.spec.ts`.
+- Sessions: AES-256-GCM sealed httpOnly SameSite=Lax cookie, 8 hours, user id and expiry only
+  (`packages/core/src/auth/session.test.ts`). CSRF Origin/Referer check (`csrf.test.ts`,
+  `apps/web/test/csrf.integration.test.ts`). Security headers and a per-request CSP nonce
+  (`apps/web/proxy.test.ts`, `e2e/tests/security.spec.ts`).
+- JSON API with role enforcement, last-owner protection and distinct invite-acceptance errors (B3, B4, B5):
+  `apps/web/test/{authz,invites,basics}.integration.test.ts`, `e2e/tests/invite-errors.spec.ts`.
+- Cognito `AdminCreateUser` adapter and `none` adapter: `packages/providers/src/identity/identity.test.ts`.
+- UI journey in a real browser against a production build (B7): `e2e/tests/journey.spec.ts`.
+- Test OIDC provider cannot ship (B8): `e2e/guard.test.ts`.
+- Issue #6, agency names made only of invisible characters are rejected:
+  `packages/core/test/tenancy-invisible-names.integration.test.ts`.
+
+Externally blocked: a real Cognito user pool and app client, and invite email delivery.
+
+Known limits:
+
+- No server-side session revocation: a stolen cookie is valid until it expires (8 hours). Removing a member does
+  take effect on the next request because membership is read on every request.
+- Cognito discovery advertises no `end_session_endpoint`, so against Cognito sign-out is local only.
+- CSRF is checked before authentication, so an unsafe request without a matching Origin gets 403 even when
+  unauthenticated.
+- The Cognito adapter uses `MessageAction: SUPPRESS` and does not set `email_verified`; the user verifies through
+  the pool's own flow.
+- Invite email is not sent. The link is shown once to the inviter.
