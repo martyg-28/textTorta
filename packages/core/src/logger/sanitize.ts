@@ -5,13 +5,21 @@
  *   - a key that is not in LOG_FIELD_KEYS is DROPPED (its name is never logged);
  *   - a value that does not fit its key is replaced by the literal "[dropped]";
  *   - `dropped_fields` counts both, so a dropped value is visible without revealing it;
- *   - the message is scrubbed of phone numbers, cut at the first run of 7 or more digits or at an `@`, and
- *     capped at MAX_MESSAGE_LENGTH characters.
+ *   - the message is scrubbed of phone numbers and control characters and capped at MAX_MESSAGE_LENGTH
+ *     characters; one that still contains an `@` or a run of 7 or more digits is replaced WHOLE by the fixed
+ *     marker MESSAGE_REDACTED (and counted in `dropped_fields`), never cut, so no local part or number
+ *     fragment survives.
  *
- * It is a guarantee about SHAPE, not about meaning: an id field accepts any well-formed id, so a caller who
- * deliberately puts a 12-character alphanumeric secret under `request_id` is not detected. What it does
- * guarantee is that no free text, phone number, email address, URL or object reaches a line through any
- * key. No Node or pino imports: the edge runtime uses this file.
+ * It is a guarantee about SHAPE, not about content: a key gets only a value of its own pattern and of bounded
+ * length, and a message is bounded and free of `@` and long digit runs. It does NOT make arbitrary text safe.
+ * The ID-typed keys (`request_id`, `agency_id`, `contact_id`, `migration`, `queue`, `error_code`, ...), `route`,
+ * `error_name`, `issuer_host` and the message can still carry a short piece of free text (a name, a word of
+ * a note) if a caller passes it: a well-formed token is accepted whatever it means, so a caller who puts a
+ * 12-character alphanumeric secret under `request_id` is not detected. What prevents that is the lint rule
+ * (tools/eslint: literal messages, typed and allowlisted fields) and code review, not this file. What this
+ * file does guarantee is that no object, URL, phone number, email address or long digit run reaches a line
+ * through any key, and that nothing outside the allowlist does. No Node or pino imports: the edge runtime
+ * uses this file.
  */
 
 import {
@@ -25,6 +33,8 @@ import { redactPhones } from './redact';
 
 export const DROPPED = '[dropped]';
 export const MAX_MESSAGE_LENGTH = 200;
+/** What replaces a message that still holds an `@` or a run of 7 or more digits after scrubbing. */
+export const MESSAGE_REDACTED = 'message_redacted';
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -129,15 +139,51 @@ export function sanitizeFields(input: unknown): Record<string, unknown> {
 }
 
 /**
- * The message as logged: phone numbers masked, cut at the first run of 7 or more digits or at an `@`
- * (whatever follows it may be an address or an identifier), control characters removed, at most
- * MAX_MESSAGE_LENGTH characters. A message is meant to be a literal; this is the backstop for one that is not.
+ * The message as logged and whether it was replaced: phone numbers masked, control characters removed, at
+ * most MAX_MESSAGE_LENGTH characters. A message that then still holds an `@` or a run of 7 or more digits is
+ * replaced whole by MESSAGE_REDACTED (it may be an address or an identifier, and cutting it would leave its
+ * first part), and so is a message that is not a string (DROPPED). `dropped` is true for both, so the caller
+ * can count it. A message is meant to be a literal; this is the backstop for one that is not.
  */
+export function messageForLog(message: unknown): { text: string; dropped: boolean } {
+  if (typeof message !== 'string') return { text: DROPPED, dropped: true };
+  const scrubbed = redactPhones(message)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .slice(0, MAX_MESSAGE_LENGTH);
+  if (/[0-9]{7,}|@/.test(scrubbed)) return { text: MESSAGE_REDACTED, dropped: true };
+  return { text: scrubbed, dropped: false };
+}
+
+/** The message as logged (see messageForLog). */
 export function sanitizeMessage(message: unknown): string {
-  if (typeof message !== 'string') return DROPPED;
-  const scrubbed = redactPhones(message).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
-  const cut = scrubbed.search(/[0-9]{7,}|@/);
-  return (cut < 0 ? scrubbed : scrubbed.slice(0, cut)).slice(0, MAX_MESSAGE_LENGTH);
+  return messageForLog(message).text;
+}
+
+/**
+ * The fields of a line: `sanitizeFields(fields)` with what was dropped elsewhere for the same line (the
+ * message, the bindings of a child logger) added to ONE `dropped_fields` count. A line therefore carries the
+ * key once, with the total.
+ */
+export function lineFields(fields: unknown, extraDropped: number): Record<string, unknown> {
+  const out = sanitizeFields(fields);
+  const own = typeof out.dropped_fields === 'number' ? out.dropped_fields : 0;
+  if (own + extraDropped > 0) out.dropped_fields = own + extraDropped;
+  return out;
+}
+
+/**
+ * The bindings of a child logger and how many values they dropped. The count is NOT left in the bindings
+ * (pino prints them in front of every line, so a second `dropped_fields` from the call would be a
+ * duplicate key in one JSON object); the logger adds it to each line's single count instead.
+ */
+export function bindingFields(fields: unknown): {
+  bindings: Record<string, unknown>;
+  dropped: number;
+} {
+  const bindings = sanitizeFields(fields);
+  const dropped = typeof bindings.dropped_fields === 'number' ? bindings.dropped_fields : 0;
+  delete bindings.dropped_fields;
+  return { bindings, dropped };
 }
 
 /**

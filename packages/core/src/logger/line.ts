@@ -5,7 +5,7 @@ import {
   type LogFields,
   type LogLevel,
 } from './fields';
-import { sanitizeFields, sanitizeMessage } from './sanitize';
+import { lineFields, messageForLog } from './sanitize';
 import { writeConsoleLine } from './sink';
 
 /**
@@ -17,10 +17,11 @@ export function logLine<S extends string>(
   message: LiteralMessage<S>,
   fields: LogFields = {},
 ): void {
+  const msg = messageForLog(message);
   const line = JSON.stringify({
     level,
-    msg: sanitizeMessage(message),
-    ...sanitizeFields(fields),
+    msg: msg.text,
+    ...lineFields(fields, msg.dropped ? 1 : 0),
   });
   writeConsoleLine(
     level === 'error' || level === 'fatal' ? 'error' : level === 'warn' ? 'warn' : 'info',

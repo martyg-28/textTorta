@@ -4,6 +4,7 @@ import {
   createLogger,
   CONFIG_VARIABLES,
   DROPPED,
+  MESSAGE_REDACTED,
   configIssueCodes,
   ERROR_CLASSES,
   errorClassOf,
@@ -31,6 +32,10 @@ const loose = (fields: object): LogFields => fields as unknown as LogFields;
 const emit = (log: Logger, level: LogLevel, message: unknown, fields?: unknown): void => {
   (Reflect.get(log, level) as (m: unknown, f?: unknown) => void)(message, fields);
 };
+
+/** A child logger with bindings of any shape, for the same reason as `emit`. */
+const childOf = (log: Logger, fields: unknown): Logger =>
+  (Reflect.get(log, 'child') as (f: unknown) => Logger)(fields);
 
 function capture(): { lines: () => Record<string, unknown>[]; stream: Writable } {
   const chunks: string[] = [];
@@ -112,6 +117,64 @@ describe('logger', () => {
     const { stream, lines } = capture();
     createLogger({ destination: stream }).info('100% %s %d done');
     expect(lines()[0]?.msg).toBe('100% %s %d done');
+  });
+});
+
+describe('F3: one dropped_fields per line', () => {
+  /** The raw text of what the logger wrote, to count keys in the string rather than in a parsed object. */
+  function rawCapture(): { raw: () => string; stream: Writable } {
+    const chunks: string[] = [];
+    const stream = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        chunks.push(chunk.toString());
+        cb();
+      },
+    });
+    return { stream, raw: () => chunks.join('') };
+  }
+  const occurrences = (text: string, needle: string): number => text.split(needle).length - 1;
+
+  it('F3: a child that dropped fields and a call that drops more emit ONE "dropped_fields" with the total', () => {
+    const { stream, raw } = rawCapture();
+    const child = childOf(createLogger({ destination: stream }), {
+      request_id: 'r1',
+      email: 'a@b.test',
+      phone: '+14155550123',
+    });
+    emit(child, 'info', 'x', { status: 200, body: 'secret', note: 'hi', route: 'not a route' });
+    const text = raw();
+    expect(occurrences(text, '"dropped_fields"')).toBe(1);
+    const line = JSON.parse(text.trim()) as Record<string, unknown>;
+    // two dropped by the child's bindings, three by the call (body, note, and the invalid route value)
+    expect(line.dropped_fields).toBe(5);
+    expect(line.request_id).toBe('r1');
+    expect(text).not.toContain('secret');
+    expect(text).not.toContain('a@b.test');
+  });
+
+  it('F3: the count accumulates through nested children and a redacted message', () => {
+    const { stream, raw } = rawCapture();
+    const log = childOf(
+      childOf(createLogger({ destination: stream }), { request_id: 'r1', x: 1 }),
+      { agency_id: 'a1', y: 2 },
+    );
+    emit(log, 'warn', 'mail ada@example.test', { z: 3 });
+    emit(log, 'warn', 'fine');
+    const [first, second] = raw()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => ({ l, o: JSON.parse(l) as Record<string, unknown> }));
+    expect(occurrences(first?.l ?? '', '"dropped_fields"')).toBe(1);
+    expect(first?.o.dropped_fields).toBe(1 + 1 + 1 + 1);
+    expect(first?.o.msg).toBe('message_redacted');
+    expect(occurrences(second?.l ?? '', '"dropped_fields"')).toBe(1);
+    expect(second?.o.dropped_fields).toBe(2);
+  });
+
+  it('F3: a child that dropped nothing adds no key at all', () => {
+    const { stream, raw } = rawCapture();
+    createLogger({ destination: stream }).child({ request_id: 'r1' }).info('ok');
+    expect(occurrences(raw(), 'dropped_fields')).toBe(0);
   });
 });
 
@@ -290,8 +353,10 @@ describe('K2: the run-time allowlist', () => {
 
   it('K2: a message holding an email or a phone number is scrubbed, cut and capped', () => {
     expect(sanitizeMessage('sent to +14155550123 ok')).toBe('sent to ***0123 ok');
-    expect(sanitizeMessage('failed for ada@example.test today')).toBe('failed for ada');
-    expect(sanitizeMessage('ref 1234567 here')).toBe('ref ');
+    // F4: a message that still holds an address or a long number is replaced WHOLE, never cut (a cut would
+    // leave the local part of an address or the first part of a number).
+    expect(sanitizeMessage('failed for ada@example.test today')).toBe(MESSAGE_REDACTED);
+    expect(sanitizeMessage('ref 1234567 here')).toBe(MESSAGE_REDACTED);
     expect(sanitizeMessage('id 12345678901 here')).toBe('id ***8901 here');
     expect(sanitizeMessage('x'.repeat(500))).toHaveLength(200);
     expect(sanitizeMessage('line\nbreak\u0007bell')).toBe('line break bell');
@@ -301,6 +366,29 @@ describe('K2: the run-time allowlist', () => {
     emit(log, 'info', 'call +14155550123 now');
     expect(raw()).not.toContain('example.test');
     expect(raw()).not.toContain('4155550123');
+  });
+
+  it('F4: a message with an @ or a run of 7 or more digits is replaced whole by a fixed marker and counted', () => {
+    expect(MESSAGE_REDACTED).toBe('message_redacted');
+    for (const message of [
+      'failed for ada@example.test',
+      '@ada',
+      'order 1234567',
+      'x'.repeat(190) + ' ada@example.test',
+    ]) {
+      expect(sanitizeMessage(message), message).toBe('message_redacted');
+    }
+    // Digits that are only a masked phone number, or a short count, stay.
+    expect(sanitizeMessage('sent to +14155550123')).toBe('sent to ***0123');
+    expect(sanitizeMessage('retry 123456 of 3')).toBe('retry 123456 of 3');
+    const { log, raw, lines } = setup();
+    emit(log, 'info', 'mail ada@example.test now', { status: 200 });
+    emit(log, 'info', 'plain');
+    const [redacted, plain] = lines();
+    expect(redacted).toMatchObject({ msg: 'message_redacted', status: 200, dropped_fields: 1 });
+    expect(plain).toEqual(expect.not.objectContaining({ dropped_fields: expect.anything() }));
+    expect(raw()).not.toContain('ada');
+    expect(raw()).not.toContain('example.test');
   });
 
   it('K2: logLine applies the same rules', () => {

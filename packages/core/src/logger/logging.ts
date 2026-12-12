@@ -3,6 +3,7 @@ export * from './fields';
 export {
   DROPPED,
   MAX_MESSAGE_LENGTH,
+  MESSAGE_REDACTED,
   logFields,
   sanitizeFields,
   sanitizeMessage,

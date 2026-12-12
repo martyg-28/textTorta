@@ -1,13 +1,14 @@
 import { pino, type DestinationStream, type Logger as PinoLogger } from 'pino';
 import { errorFields, type LiteralMessage, type LogFields, type LogLevel } from './fields';
 import { redactPhones } from './redact';
-import { sanitizeFields, sanitizeMessage } from './sanitize';
+import { bindingFields, lineFields, messageForLog } from './sanitize';
 
 export * from './fields';
 export { redactPhones } from './redact';
 export {
   DROPPED,
   MAX_MESSAGE_LENGTH,
+  MESSAGE_REDACTED,
   logFields,
   sanitizeFields,
   sanitizeMessage,
@@ -51,31 +52,41 @@ const devDetailsAllowed = (): boolean =>
   process.env.NODE_ENV !== 'production' &&
   (process.env.TT_ENV === 'development' || process.env.TT_ENV === 'test');
 
-function wrap(inner: PinoLogger): Logger {
+/**
+ * `inheritedDropped` is what the bindings of this logger and its parents dropped: it is added to the single
+ * `dropped_fields` of every line, which is never part of the bindings (a duplicate key in one JSON line).
+ */
+function wrap(inner: PinoLogger, inheritedDropped = 0): Logger {
   const methods = {} as Record<LogLevel, LogMethod>;
   for (const level of LEVELS) {
     methods[level] = (message, fields) => {
       // Run-time allowlist: unknown keys are dropped, invalid values become "[dropped]", the message is
-      // scrubbed and cut. The types and the lint rule keep calls honest; this keeps lines honest.
-      inner[level](sanitizeFields(fields), sanitizeMessage(message));
+      // scrubbed and replaced when it still holds an address or a long number. The types and the lint rule
+      // keep calls honest; this keeps lines honest.
+      const msg = messageForLog(message);
+      inner[level](lineFields(fields, inheritedDropped + (msg.dropped ? 1 : 0)), msg.text);
     };
   }
   const logger: Logger & WithDevDetails = {
     ...methods,
-    child: (fields) => wrap(inner.child(sanitizeFields(fields))),
+    child: (fields) => {
+      const { bindings, dropped } = bindingFields(fields);
+      return wrap(inner.child(bindings), inheritedDropped + dropped);
+    },
   };
   if (devDetailsAllowed()) {
     logger[devDetails] = (level, message, fields, error) => {
+      const msg = messageForLog(message);
       inner[level](
         {
-          ...sanitizeFields(fields),
+          ...lineFields(fields, inheritedDropped + (msg.dropped ? 1 : 0)),
           // Scrubbed of phone numbers and capped; development and test only (see devDetails).
           error_message: redactPhones(error.message).slice(0, 2000),
           ...(error.stack === undefined
             ? {}
             : { error_stack: redactPhones(error.stack).slice(0, 8000) }),
         },
-        sanitizeMessage(message),
+        msg.text,
       );
     };
   }
