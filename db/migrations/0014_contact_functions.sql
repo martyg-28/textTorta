@@ -12,7 +12,8 @@
 --   * each function writes its own audit row, with ids and field names only, never a phone number or email.
 -- The agency is locked FOR SHARE, not FOR NO KEY UPDATE: contact writes never serialise against each other
 -- (an import is many of them) but they wait for, and are ordered with, membership changes.
--- Contacts created here have source 'manual'. Other sources are written by their own, later, functions.
+-- The source of a contact is an argument of app_contact_create, from a fixed list, chosen by the calling code.
+-- There are no import functions yet.
 
 -- The caller must be an active owner or admin; returns the role.
 CREATE FUNCTION internal_authorize_contact_writer(p_agency_id uuid, p_actor_id uuid) RETURNS text
@@ -70,19 +71,36 @@ BEGIN
 END
 $$;
 
--- Create a contact (source 'manual') in the current agency. p_phone must already be E.164.
+-- Where a contact may come from: the values of the table CHECK. The CALLER decides it (the HTTP create always
+-- passes 'manual'; the import and promotion functions of later migrations will pass theirs), the database
+-- only refuses a value outside the list. A person cannot choose it through the API: no request field maps to it.
+CREATE FUNCTION internal_contact_source(p_source text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF p_source IS NULL OR p_source NOT IN ('manual', 'import', 'research_promotion', 'inbound') THEN
+    RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
+  END IF;
+  RETURN p_source;
+END
+$$;
+
+-- Create a contact in the current agency. p_phone must already be E.164; p_source is one of the allowed
+-- sources (internal_contact_source), chosen by the calling code and never by a request.
 CREATE FUNCTION app_contact_create(
-  p_phone text, p_first_name text, p_last_name text, p_email text, p_company text, p_region text
+  p_phone text, p_first_name text, p_last_name text, p_email text, p_company text, p_region text,
+  p_source text
 ) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   v_agency uuid;
   v_actor uuid;
   v_id uuid;
+  v_source text;
   v_now timestamptz := clock_timestamp();
 BEGIN
   SELECT c.o_agency_id, c.o_user_id INTO v_agency, v_actor FROM public.internal_actor_context() c;
   PERFORM public.internal_authorize_contact_writer(v_agency, v_actor);
+  v_source := public.internal_contact_source(p_source);
   BEGIN
     INSERT INTO public.contacts
       (agency_id, phone_e164, first_name, last_name, email, company, region, source, created_by,
@@ -91,13 +109,13 @@ BEGIN
       (v_agency, public.internal_contact_phone(p_phone),
        public.normalize_contact_text(p_first_name, 100), public.normalize_contact_text(p_last_name, 100),
        public.internal_contact_email(p_email), public.normalize_contact_text(p_company, 200),
-       public.internal_contact_region(p_region), 'manual', v_actor, v_now, v_now)
+       public.internal_contact_region(p_region), v_source, v_actor, v_now, v_now)
     RETURNING id INTO v_id;
   EXCEPTION WHEN unique_violation THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'contact_exists';
   END;
   INSERT INTO public.audit_log (agency_id, actor_user_id, action, detail)
-    VALUES (v_agency, v_actor, 'contact.created', jsonb_build_object('contact_id', v_id));
+    VALUES (v_agency, v_actor, 'contact.created', jsonb_build_object('contact_id', v_id, 'source', v_source));
   RETURN v_id;
 END
 $$;
@@ -235,9 +253,10 @@ REVOKE ALL ON FUNCTION normalize_contact_text(text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_phone_rejection(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_text_has_hidden(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION is_us_region(text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION app_contact_create(text, text, text, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION internal_contact_source(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION app_contact_create(text, text, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_update(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_delete(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app_contact_create(text, text, text, text, text, text) TO tt_app;
+GRANT EXECUTE ON FUNCTION app_contact_create(text, text, text, text, text, text, text) TO tt_app;
 GRANT EXECUTE ON FUNCTION app_contact_update(uuid, jsonb) TO tt_app;
 GRANT EXECUTE ON FUNCTION app_contact_delete(uuid) TO tt_app;

@@ -7,16 +7,21 @@
 -- privilege for tt_app beyond column-level SELECT, no access at all for tt_system. Every write goes through
 -- the app_contact_* functions in 0014.
 --
--- Search design, and why there is no trigram index. A query run by tt_app on a table with row-level security
--- must put the policy's conditions first; PostgreSQL lets the user's own conditions drive an index only when
--- their operators are LEAKPROOF (cannot be made to reveal a row they should not see through an error). The
--- comparison operators on text, uuid and timestamps are leakproof; LIKE, ILIKE, `%` and `<->` (pg_trgm), and
--- lower(), are not, and only a superuser can mark a function leakproof. A trigram GIN index would therefore
--- never be used by the application role (it was tried: a sequential scan of 200,000 rows), so searches here
--- are range scans on btree indexes with leakproof operators over columns that are already stored in the form
--- they are compared in: phone_e164 (text_pattern_ops), email (collation "C": bytewise, so a prefix is a
--- range), and the lower-case name columns below. pg_trgm similarity() is still used, but only to ORDER the
--- few rows a range scan returns, which is not a condition and has no such restriction.
+-- Search design. tt_app never reads this table to search it: app_contact_search (0014) is a STABLE SECURITY
+-- DEFINER function that derives the agency from the settings, requires internal_actor_access() to allow
+-- reads, filters agency_id and deleted_at explicitly and returns only what tt_app may already read. Because
+-- it runs as the table owner, its conditions are not bound by the leakproof rule that stops a row-level
+-- security query from using a trigram index for a user's own LIKE (a LIKE is not leakproof; only a
+-- superuser can mark a function so), so search can be a GIN trigram index over ONE generated, case-folded
+-- search document (search_doc) instead of a prefix-only range scan:
+--   * substring matching of every term, over first name, last name, company and email;
+--   * case, accents and German sharp s are folded in ONE place, contact_fold() below, at write time and again
+--     for the query, both in SQL, so the JavaScript and PostgreSQL case rules cannot disagree;
+--   * phone and email exact and prefix lookups stay on btree indexes (text_pattern_ops).
+-- The plan is checked in tenancy-contacts-scale.integration.test.ts (see docs/ARCHITECTURE.md section 6).
+
+-- btree_gin lets one GIN index lead with agency_id, so a search never walks another agency's entries.
+CREATE EXTENSION IF NOT EXISTS btree_gin;
 
 -- Characters that must never be stored in a contact field, because they are invisible or break a
 -- single-line value: C0 and C1 control characters (U+0000-U+001F, U+007F-U+009F, so also tab, line feed and
@@ -91,6 +96,20 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     'SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY','AS','GU','MP','PR','VI')
 $$;
 
+-- The one place text is case-folded for search. Unicode NFD (so an accented letter becomes the letter plus a
+-- combining mark), lower-case, the combining marks U+0300-U+036F removed, and the letters that do not
+-- decompose mapped by hand: German sharp s to ss, and the stroked, dotless and ligature letters below. So
+-- "Müller", "MÜLLER" and "muller" fold alike; "İsmail" (capital I with dot above), "ismail" and the
+-- JavaScript lower-case "i̇smail" (i plus combining dot) fold alike; "Straße" and "STRASSE" fold alike; "Łuk"
+-- and "łuk" fold alike. Needs a UTF-8 database (normalize() raises otherwise). No JavaScript lower-casing
+-- takes part in search.
+CREATE FUNCTION contact_fold(p_text text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT replace(replace(replace(translate(
+           regexp_replace(lower(normalize(p_text, NFD)), '[\u0300-\u036F]', '', 'g'),
+           'łøđı', 'lodi'), 'ß', 'ss'), 'æ', 'ae'), 'œ', 'oe')
+$$;
+
 CREATE TABLE contacts (
   id         uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
   agency_id  uuid        NOT NULL REFERENCES agencies (id),
@@ -102,9 +121,8 @@ CREATE TABLE contacts (
                          CHECK (first_name IS NOT DISTINCT FROM normalize_contact_text(first_name, 100)),
   last_name  text        CONSTRAINT contacts_last_name_check
                          CHECK (last_name IS NOT DISTINCT FROM normalize_contact_text(last_name, 100)),
-  -- Always lower-case ASCII (normalize_email). Collation "C" makes comparisons bytewise: a prefix search is
-  -- a range, in any database locale.
-  email      text COLLATE "C" CONSTRAINT contacts_email_check
+  -- Always lower-case ASCII (normalize_email).
+  email      text CONSTRAINT contacts_email_check
                          CHECK (email IS NULL OR (email = normalize_email(email)
                                                   AND NOT contact_text_has_hidden(email))),
   company    text        CONSTRAINT contacts_company_check
@@ -117,33 +135,40 @@ CREATE TABLE contacts (
   updated_at timestamptz NOT NULL DEFAULT now(),
   -- Soft delete: the row stays, the number can be added again, and every read filters on it.
   deleted_at timestamptz,
-  -- First name, last name and company in one lower-case string: what name search ranks by similarity.
-  search_name text       GENERATED ALWAYS AS (
-                           lower(coalesce(first_name, '') || ' ' || coalesce(last_name, '') || ' ' ||
-                                 coalesce(company, ''))) STORED,
-  -- Each name part, lower-cased and bytewise comparable, for the prefix range scans of name search.
-  first_lc   text COLLATE "C" GENERATED ALWAYS AS (lower(first_name)) STORED,
-  last_lc    text COLLATE "C" GENERATED ALWAYS AS (lower(last_name)) STORED,
-  company_lc text COLLATE "C" GENERATED ALWAYS AS (lower(company)) STORED
+  -- The search document: first name, last name, "first last", company and email, each folded by
+  -- contact_fold() (the email is already lower-case ASCII) and each between U+001F (unit separator) marks,
+  -- which no contact field can hold (contact_text_has_hidden). A field is therefore recognisable inside the
+  -- string: the marks around a value are an exact match, a mark before it is a prefix, a space before it a
+  -- word start. Search ranks by those positions and filters with substring LIKE over the whole string.
+  search_doc text        GENERATED ALWAYS AS (
+                           E'\x1f' || contact_fold(coalesce(first_name, '')) ||
+                           E'\x1f' || contact_fold(coalesce(last_name, '')) ||
+                           E'\x1f' || contact_fold(btrim(coalesce(first_name, '') || ' ' || coalesce(last_name, ''))) ||
+                           E'\x1f' || contact_fold(coalesce(company, '')) ||
+                           E'\x1f' || coalesce(email, '') || E'\x1f') STORED
 );
 
--- One live contact per number per agency; a soft-deleted number can be added again.
-CREATE UNIQUE INDEX contacts_agency_phone_key ON contacts (agency_id, phone_e164)
+-- One live contact per number per agency; a soft-deleted number can be added again. text_pattern_ops makes
+-- the same index serve the unique check, the equality lookup and the phone PREFIX search (LIKE '+1415%',
+-- in phone order), so there is no second phone index (EXPLAIN checked in the scale test).
+CREATE UNIQUE INDEX contacts_agency_phone_key ON contacts (agency_id, phone_e164 text_pattern_ops)
   WHERE deleted_at IS NULL;
--- Phone prefix search (a range from '+1415' up), in index order.
-CREATE INDEX contacts_phone_prefix_idx ON contacts (agency_id, phone_e164 text_pattern_ops)
-  WHERE deleted_at IS NULL;
--- Name and company search: the start of the first name, last name or company.
-CREATE INDEX contacts_first_lc_idx ON contacts (agency_id, first_lc) WHERE deleted_at IS NULL;
-CREATE INDEX contacts_last_lc_idx ON contacts (agency_id, last_lc) WHERE deleted_at IS NULL;
-CREATE INDEX contacts_company_lc_idx ON contacts (agency_id, company_lc) WHERE deleted_at IS NULL;
--- Email prefix search and its keyset order; id makes the order total.
-CREATE INDEX contacts_email_prefix_idx ON contacts (agency_id, email, id)
+-- Email exact and prefix lookups, in address order; id makes the order total for keyset pagination.
+CREATE INDEX contacts_email_idx ON contacts (agency_id, email text_pattern_ops, id)
   WHERE deleted_at IS NULL AND email IS NOT NULL;
+-- Substring search over the search document: a trigram GIN index whose first column is the agency.
+CREATE INDEX contacts_search_idx ON contacts USING gin (agency_id, search_doc gin_trgm_ops)
+  WHERE deleted_at IS NULL;
 -- The default list: newest first. Both columns descend so the row comparison (created_at, id) < (...) of
 -- keyset pagination is an index boundary, not a filter.
 CREATE INDEX contacts_agency_created_idx ON contacts (agency_id, created_at DESC, id DESC)
   WHERE deleted_at IS NULL;
+-- Foreign keys and later maintenance: deleting an agency or a user must not scan the table, and the live
+-- indexes above are partial, so soft-deleted rows need indexes of their own. Looking a row up by id uses the
+-- primary key; finding an agency's rows or the rows past retention uses these two.
+CREATE INDEX contacts_agency_id_idx ON contacts (agency_id, id);
+CREATE INDEX contacts_created_by_idx ON contacts (created_by) WHERE created_by IS NOT NULL;
+CREATE INDEX contacts_deleted_at_idx ON contacts (deleted_at) WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE contacts FORCE ROW LEVEL SECURITY;
@@ -169,5 +194,6 @@ CREATE POLICY owner_access ON contacts FOR ALL TO CURRENT_USER USING (true) WITH
 
 -- Read-only, column by column, so a column added later is unreadable until someone grants it.
 GRANT SELECT (id, agency_id, phone_e164, first_name, last_name, email, company, region, source,
-              created_by, created_at, updated_at, deleted_at, search_name, first_lc, last_lc, company_lc)
+              created_by, created_at, updated_at, deleted_at)
   ON contacts TO tt_app;
+REVOKE ALL ON FUNCTION contact_fold(text) FROM PUBLIC;
