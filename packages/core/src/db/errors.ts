@@ -74,8 +74,9 @@ const isDomainCode = (value: string): value is DomainErrorCode =>
 
 /**
  * Translate database failures into DomainError: SQLSTATE TT001/TT002 raised by our functions and
- * triggers, the unique violations on the agency slug and the invite token hash, and the transient
- * concurrency failures (40001, 40P01, 55P03) as RetryableError. Anything else is returned unchanged.
+ * triggers, the unique violations on the agency slug and the invite token hash, text the database cannot
+ * store (22021, 22P05) as invalid_input, and the transient concurrency failures (40001, 40P01, 55P03) as
+ * RetryableError. Anything else is returned unchanged.
  */
 export function mapPgError(error: unknown): unknown {
   if (!(error instanceof pg.DatabaseError)) return error;
@@ -88,6 +89,9 @@ export function mapPgError(error: unknown): unknown {
   if (error.code === '23505' && error.constraint === 'invites_token_hash_key') {
     return new DomainError('token_taken');
   }
+  // Text the database cannot hold (a NUL, bytes that are not UTF-8, a \u0000 escape in JSON): the caller
+  // sent bad input. Normally refused earlier (see isCleanText); this is the backstop.
+  if (error.code === '22021' || error.code === '22P05') return new DomainError('invalid_input');
   const retryable = error.code === undefined ? undefined : RETRYABLE_SQLSTATES[error.code];
   if (retryable !== undefined && error.code !== undefined) {
     return new RetryableError(retryable, error.code, { cause: error });
