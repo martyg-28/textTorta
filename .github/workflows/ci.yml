@@ -110,6 +110,60 @@ jobs:
       # connect to them through real tt_app / tt_system logins. They fail, never skip, without a database.
       - run: npm test
 
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway superuser for the CI service container only (see the test job).
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TT_ENV: test
+      DATABASE_URL_ADMIN: postgres://tt_owner:tt_owner@127.0.0.1:5432/postgres
+      DATABASE_URL_OWNER: postgres://tt_owner:tt_owner@127.0.0.1:5432/texttorta
+      DATABASE_URL: postgres://tt_app_login:tt_app_login@127.0.0.1:5432/texttorta
+      DATABASE_URL_SYSTEM: postgres://tt_system_login:tt_system_login@127.0.0.1:5432/texttorta
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create non-superuser tt_owner role
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE tt_owner LOGIN PASSWORD 'tt_owner' CREATEDB CREATEROLE NOSUPERUSER NOBYPASSRLS"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Create, migrate and provision the application database
+        run: |
+          npm run db:create
+          npm run db:migrate
+          npm run db:provision-logins
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      # The e2e stack starts a throwaway database, the test OIDC provider and the production
+      # build; session and cookie secrets are generated at runtime.
+      - run: npm run e2e
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
   build:
     name: Build
     runs-on: ubuntu-latest
