@@ -60,3 +60,27 @@ describe('config', () => {
     });
   });
 });
+
+describe('config database URL shape', () => {
+  const base = { TT_ENV: 'test' };
+
+  it('rejects a DATABASE_URL with no host', () => {
+    expect(() => loadRuntimeConfig({ ...base, DATABASE_URL: 'postgres:///db' })).toThrow(
+      /DATABASE_URL: invalid/,
+    );
+  });
+
+  it('rejects a DATABASE_URL with no database name', () => {
+    for (const url of ['postgres://u:p@localhost:5432', 'postgres://u:p@localhost:5432/']) {
+      expect(() => loadRuntimeConfig({ ...base, DATABASE_URL: url })).toThrow(
+        /DATABASE_URL: invalid/,
+      );
+    }
+  });
+
+  it('rejects an unparseable DATABASE_URL', () => {
+    expect(() => loadRuntimeConfig({ ...base, DATABASE_URL: 'postgres://' })).toThrow(
+      /DATABASE_URL: invalid/,
+    );
+  });
+});

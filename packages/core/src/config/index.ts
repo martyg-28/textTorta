@@ -3,27 +3,34 @@ import { z } from 'zod';
 export const TT_ENVS = ['development', 'test', 'production'] as const;
 export type TtEnv = (typeof TT_ENVS)[number];
 
+/** A postgres:// URL that names a host and a database. */
+const postgresUrl = z
+  .string()
+  .min(1)
+  .refine(
+    (value) => {
+      if (!/^postgres(ql)?:\/\//.test(value)) return false;
+      try {
+        const url = new URL(value);
+        return url.hostname !== '' && decodeURIComponent(url.pathname.slice(1)) !== '';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'must be a postgres:// URL with a host and a database name' },
+  );
+
 /** Variables every runtime process (web, worker) needs. No defaults for secrets. */
 export const runtimeConfigSchema = z.object({
   TT_ENV: z.enum(TT_ENVS),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  DATABASE_URL: z
-    .string()
-    .min(1)
-    .refine((v) => /^postgres(ql)?:\/\//.test(v), {
-      message: 'must be a postgres:// or postgresql:// URL',
-    }),
+  DATABASE_URL: postgresUrl,
 });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI and the integration test helper. */
 export const ownerConfigSchema = z.object({
-  DATABASE_URL_OWNER: z
-    .string()
-    .min(1)
-    .refine((v) => /^postgres(ql)?:\/\//.test(v), {
-      message: 'must be a postgres:// or postgresql:// URL',
-    }),
+  DATABASE_URL_OWNER: postgresUrl,
 });
 export type OwnerConfig = z.infer<typeof ownerConfigSchema>;
 
