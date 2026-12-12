@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../config';
 import {
@@ -211,8 +213,12 @@ describe('G11: SESSION_SECRET strength', () => {
   const hex32 = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 + 1)).toString('hex');
   const accepted: [string, string][] = [
     [
-      '`openssl rand -base64 48` style (64 base64 characters)',
-      Buffer.alloc(48, 1).fill('abc').toString('base64'),
+      '`openssl rand -base64 48` style (64 base64 characters, generated now)',
+      randomBytes(48).toString('base64'),
+    ],
+    [
+      '`openssl rand -hex 32` style (64 hex characters, generated now)',
+      randomBytes(32).toString('hex'),
     ],
     ['32 random bytes as base64url (43 characters)', SECRET],
     ['32 bytes as hex (64 characters)', hex32],
@@ -242,6 +248,16 @@ describe('G11: SESSION_SECRET strength', () => {
     ],
     ['32 plain characters (the old rule)', 'x1'.repeat(16)],
     ['multi-byte characters that only reach 32 bytes', 'é'.repeat(16)],
+    ['H2: one character repeated with a single different one', `${'p'.repeat(63)}q`],
+    ['H2: a mixed-case unit repeated six times', 'Passw0rd'.repeat(6)],
+    ['H2: a ten-character unit repeated five times', 'abcdefghij'.repeat(5)],
+    ['H2: a hex string that is the unit 0102 repeated', '0102'.repeat(16)],
+    ['H2: a unit of 16 distinct characters repeated', 'abcdefghijklmnop'.repeat(4)],
+    ['H2: a repeated unit with a partial last copy', `${'Passw0rd'.repeat(6)}Pass`],
+    [
+      'H2: 32+ bytes of hex with only 8 different byte values',
+      Buffer.from(Array.from({ length: 40 }, (_, i) => (i * 7) % 8)).toString('hex'),
+    ],
   ];
   it.each(rejected)('rejects %s, without echoing the value', (_, value) => {
     expect(sessionSecretProblem(value)).not.toBeNull();
@@ -249,6 +265,38 @@ describe('G11: SESSION_SECRET strength', () => {
     expect(issues.join()).toMatch(/SESSION_SECRET: invalid/);
     expect(issues.join()).toContain('openssl rand -base64 48');
     expect(issues.join()).not.toContain(value);
+  });
+
+  it('H2: SESSION_SECRET_PREVIOUS is held to the same entropy rules', () => {
+    for (const weak of [
+      'p'.repeat(63) + 'q',
+      'Passw0rd'.repeat(6),
+      'abcdefghij'.repeat(5),
+      '0102'.repeat(16),
+    ]) {
+      expect(issuesOf({ ...dev, SESSION_SECRET_PREVIOUS: weak }).join()).toMatch(
+        /SESSION_SECRET_PREVIOUS: invalid/,
+      );
+    }
+    expect(
+      loadAuthConfig({ ...dev, SESSION_SECRET_PREVIOUS: randomBytes(32).toString('hex') })
+        .previousSessionSecret,
+    ).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('H2: a value produced by the real openssl rand commands is accepted', () => {
+    for (const args of [
+      ['rand', '-base64', '48'],
+      ['rand', '-hex', '32'],
+    ]) {
+      let out: string;
+      try {
+        out = execFileSync('openssl', args, { encoding: 'utf8' }).trim();
+      } catch {
+        return; // openssl is not installed: the randomBytes cases above cover the same shapes
+      }
+      expect(sessionSecretProblem(out)).toBeNull();
+    }
   });
 
   it('accepts an optional previous secret with the same rules, and it must differ', () => {

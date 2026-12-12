@@ -29,37 +29,63 @@ export function isLoopbackHttp(url: URL): boolean {
 export const SESSION_SECRET_MIN_BYTES = 32;
 /** A secret that is not base64 or hex must be at least this long (43 base64 characters hold 32 bytes)... */
 export const SESSION_SECRET_MIN_CHARS = 43;
-/** ...and use at least this many different characters. */
+/** ...and every secret must use at least this many different characters (see HEX_MIN_DISTINCT)... */
 export const SESSION_SECRET_MIN_DISTINCT = 16;
+/**
+ * ...except a pure hex string, whose alphabet has exactly 16 characters: requiring all 16 would refuse about
+ * one in four genuine `openssl rand -hex 32` values, so hex needs this many (a random 64-digit hex string
+ * has fewer with negligible probability). Its decoded bytes are held to SESSION_SECRET_MIN_DISTINCT_BYTES.
+ */
+export const SESSION_SECRET_HEX_MIN_DISTINCT = 10;
+/** A secret that decodes to at least 32 bytes must have at least this many different byte values. */
+export const SESSION_SECRET_MIN_DISTINCT_BYTES = 16;
+/** A secret made of one unit of at most this many characters repeated is refused. */
+export const SESSION_SECRET_MAX_REPEAT_UNIT = 16;
 
 const HEX_RE = /^(?:[0-9a-fA-F]{2})+$/;
 const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
-const SECRET_ADVICE = `must decode (hex or base64) to at least ${SESSION_SECRET_MIN_BYTES} bytes, or be at least ${SESSION_SECRET_MIN_CHARS} characters using at least ${SESSION_SECRET_MIN_DISTINCT} different ones; generate one with: openssl rand -base64 48`;
+const SECRET_ADVICE = `must decode (hex or base64) to at least ${SESSION_SECRET_MIN_BYTES} bytes, or be at least ${SESSION_SECRET_MIN_CHARS} characters; it must use at least ${SESSION_SECRET_MIN_DISTINCT} different characters and must not be a short repeated pattern; generate one with: openssl rand -base64 48`;
+
+/** True when `value` is some unit of 1 to `maxUnit` characters repeated (a trailing partial copy counts). */
+function isRepetition(value: string, maxUnit: number): boolean {
+  for (let unit = 1; unit <= maxUnit && unit * 2 <= value.length; unit += 1) {
+    let periodic = true;
+    for (let i = unit; i < value.length; i += 1) {
+      if (value[i] !== value[i - unit]) {
+        periodic = false;
+        break;
+      }
+    }
+    if (periodic) return true;
+  }
+  return false;
+}
 
 /**
- * Why `value` is not acceptable as a session secret, or null when it is. Accepted: a value that decodes (hex,
- * or base64 and base64url) to at least 32 bytes, OR one of at least 43 characters with at least 16 distinct
- * characters. Never accepted: a single repeated character or byte, however long. The text never contains
- * the value.
+ * Why `value` is not acceptable as a session secret, or null when it is. The same heuristics apply to every
+ * value whatever its encoding: at least 16 different characters (10 for pure hex, see
+ * SESSION_SECRET_HEX_MIN_DISTINCT) and not a repetition of a unit of up to 16 characters. Then it needs
+ * either a hex or base64/base64url decoding of at least 32 bytes with at least 16 different byte values, OR
+ * at least 43 characters. The text never contains the value.
  */
 export function sessionSecretProblem(value: string): string | null {
   if (new Set(value).size < 2) return `must not be one repeated character; ${SECRET_ADVICE}`;
+  const isHex = HEX_RE.test(value);
+  const minDistinct = isHex ? SESSION_SECRET_HEX_MIN_DISTINCT : SESSION_SECRET_MIN_DISTINCT;
+  if (new Set(value).size < minDistinct) return SECRET_ADVICE;
+  if (isRepetition(value, SESSION_SECRET_MAX_REPEAT_UNIT)) {
+    return `must not be a short repeated pattern; ${SECRET_ADVICE}`;
+  }
   let decoded: Buffer | null = null;
-  if (HEX_RE.test(value)) decoded = Buffer.from(value, 'hex');
+  if (isHex) decoded = Buffer.from(value, 'hex');
   else if (BASE64_RE.test(value)) decoded = Buffer.from(value, 'base64');
   if (decoded !== null && decoded.length >= SESSION_SECRET_MIN_BYTES) {
-    return new Set(decoded).size < 2
-      ? `must not decode to one repeated byte; ${SECRET_ADVICE}`
+    return new Set(decoded).size < SESSION_SECRET_MIN_DISTINCT_BYTES
+      ? `must decode to at least ${SESSION_SECRET_MIN_DISTINCT_BYTES} different byte values; ${SECRET_ADVICE}`
       : null;
   }
-  if (
-    value.length >= SESSION_SECRET_MIN_CHARS &&
-    new Set(value).size >= SESSION_SECRET_MIN_DISTINCT
-  ) {
-    return null;
-  }
-  return SECRET_ADVICE;
+  return value.length >= SESSION_SECRET_MIN_CHARS ? null : SECRET_ADVICE;
 }
 
 const sessionSecret = z.string().superRefine((value, ctx) => {
