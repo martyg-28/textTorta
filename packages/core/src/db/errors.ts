@@ -94,3 +94,21 @@ export function mapPgError(error: unknown): unknown {
   }
   return error;
 }
+
+/**
+ * True for a DomainError (or RetryableError) even when it was created by another copy of this module.
+ * A bundler can instantiate this package once per layer (Next.js builds server components and route handlers
+ * separately and shares the process-wide database through globalThis), so `instanceof` can be false for an
+ * error thrown by the same code. Web code must use this guard, never `instanceof DomainError`.
+ */
+export function isDomainError(error: unknown): error is DomainError {
+  if (error instanceof DomainError) return true;
+  if (!(error instanceof Error)) return false;
+  const { name } = error;
+  const { code } = error as { code?: unknown };
+  return (
+    (name === 'DomainError' || name === 'RetryableError') &&
+    typeof code === 'string' &&
+    (DOMAIN_ERROR_CODES as readonly string[]).includes(code)
+  );
+}

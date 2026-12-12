@@ -1,4 +1,4 @@
-import { AuthError } from '@texttorta/core';
+import { isAuthError } from '@texttorta/core';
 import { clearSessionCookies } from '../../../../lib/auth';
 import { json, publicRoute, redirectTo } from '../../../../lib/http';
 
@@ -15,7 +15,7 @@ export const POST = publicRoute({ route: '/api/auth/logout' }, async ({ app, req
     destination = (await app.oidc.endSessionUrl(app.auth.appBaseUrl)) ?? '/';
   } catch (error) {
     // The provider being down must not stop the local sign-out.
-    if (!(error instanceof AuthError)) throw error;
+    if (!isAuthError(error)) throw error;
   }
   const cookies = clearSessionCookies(app);
   if ((request.headers.get('accept') ?? '').includes('application/json')) {

@@ -16,3 +16,11 @@ export class AuthError extends Error {
     this.code = code;
   }
 }
+
+/** True for an AuthError even when created by another copy of this module (see isDomainError). */
+export function isAuthError(error: unknown): error is AuthError {
+  if (error instanceof AuthError) return true;
+  if (!(error instanceof Error) || error.name !== 'AuthError') return false;
+  const { code } = error as { code?: unknown };
+  return typeof code === 'string' && (AUTH_ERROR_CODES as readonly string[]).includes(code);
+}

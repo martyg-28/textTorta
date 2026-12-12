@@ -1,4 +1,4 @@
-import { DomainError, registerAgency } from '@texttorta/core';
+import { isDomainError, registerAgency } from '@texttorta/core';
 import { agencyCookie } from '../../../lib/auth';
 import { authedRoute, json, readJson } from '../../../lib/http';
 import { createAgencySchema } from '../../../lib/schemas';
@@ -24,7 +24,7 @@ export const POST = authedRoute(
         const retry =
           body.slug === undefined &&
           attempt < 3 &&
-          error instanceof DomainError &&
+          isDomainError(error) &&
           error.code === 'slug_taken';
         if (!retry) throw error;
       }

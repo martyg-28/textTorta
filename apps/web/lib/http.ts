@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DomainError, isAllowedOrigin, isUuid, type Logger } from '@texttorta/core';
+import { DomainError, isAllowedOrigin, isDomainError, isUuid, type Logger } from '@texttorta/core';
 import { z } from 'zod';
 import { getApp, type App } from './app';
 import { authenticate, type SessionUser } from './auth';
@@ -170,7 +170,7 @@ async function run<P>(
       ? {}
       : {
           error_kind: failure instanceof Error ? failure.name : 'unknown',
-          ...(failure instanceof DomainError ? { error_code: failure.code } : {}),
+          ...(isDomainError(failure) ? { error_code: failure.code } : {}),
         };
   if (app === undefined) {
     console.error(

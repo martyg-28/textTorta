@@ -1,8 +1,8 @@
 import {
-  AuthError,
-  DomainError,
   FLOW_COOKIE,
   createSession,
+  isAuthError,
+  isDomainError,
   parseCookies,
   readFlow,
 } from '@texttorta/core';
@@ -45,12 +45,12 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
       ],
     });
   } catch (error) {
-    if (error instanceof AuthError) {
+    if (isAuthError(error)) {
       log.warn({ auth_error: error.code }, 'sign-in failed');
       return fail(error.code === 'provider_unavailable' ? 'provider_unavailable' : 'signin_failed');
     }
     if (
-      error instanceof DomainError &&
+      isDomainError(error) &&
       (error.code === 'invalid_email' || error.code === 'email_not_ascii')
     ) {
       return fail('email_unsupported');

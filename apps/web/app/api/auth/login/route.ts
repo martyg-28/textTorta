@@ -1,4 +1,4 @@
-import { AuthError } from '@texttorta/core';
+import { isAuthError } from '@texttorta/core';
 import { flowCookie } from '../../../../lib/auth';
 import { publicRoute, redirectTo } from '../../../../lib/http';
 
@@ -11,8 +11,7 @@ export const GET = publicRoute({ route: '/api/auth/login' }, async ({ app, reque
     const started = await app.oidc.startAuthorization(returnTo);
     return redirectTo(started.url, { status: 302, cookies: [flowCookie(app, started.flowCookie)] });
   } catch (error) {
-    if (error instanceof AuthError)
-      return redirectTo('/?error=provider_unavailable', { status: 302 });
+    if (isAuthError(error)) return redirectTo('/?error=provider_unavailable', { status: 302 });
     throw error;
   }
 });

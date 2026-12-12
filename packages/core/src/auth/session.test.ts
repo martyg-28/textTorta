@@ -209,3 +209,20 @@ describe('cookie serialisation', () => {
     expect(parseCookies('a=' + 'x'.repeat(9000)).size).toBe(0);
   });
 });
+
+describe('error guards across module copies', () => {
+  it('recognise an AuthError created by another copy of the class', async () => {
+    const { AuthError, isAuthError } = await import('./errors');
+    class AuthError2 extends Error {
+      readonly code = 'invalid_token';
+      constructor() {
+        super('invalid_token');
+        this.name = 'AuthError';
+      }
+    }
+    expect(isAuthError(new AuthError('invalid_token'))).toBe(true);
+    expect(isAuthError(new AuthError2())).toBe(true);
+    expect(isAuthError(new Error('AuthError'))).toBe(false);
+    expect(isAuthError({ name: 'AuthError', code: 'invalid_token' })).toBe(false);
+  });
+});

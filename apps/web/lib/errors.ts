@@ -1,4 +1,4 @@
-import { AuthError, DomainError, type DomainErrorCode } from '@texttorta/core';
+import { isAuthError, isDomainError, type DomainErrorCode } from '@texttorta/core';
 import { ZodError } from 'zod';
 
 export const ERROR_CODES = [
@@ -80,7 +80,7 @@ const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set([
 /** What to tell the client about `error`. Unknown errors are a generic 500: nothing about them is exposed. */
 export function describeError(error: unknown): HttpErrorInfo {
   if (error instanceof HttpError) return error.info;
-  if (error instanceof DomainError) {
+  if (isDomainError(error)) {
     const known = DOMAIN[error.code];
     const info: HttpErrorInfo = { status: known.status, code: error.code, message: known.message };
     if (RETRYABLE.has(error.code)) info.retryAfter = 1;
@@ -89,7 +89,7 @@ export function describeError(error: unknown): HttpErrorInfo {
   if (error instanceof ZodError) {
     return { status: 400, code: 'invalid_input', message: 'The request is invalid.' };
   }
-  if (error instanceof AuthError) {
+  if (isAuthError(error)) {
     return error.code === 'provider_unavailable'
       ? {
           status: 503,
