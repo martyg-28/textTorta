@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
+  `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
+  bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.
+- `SESSION_SECRET` and `SESSION_SECRET_PREVIOUS`: the entropy rules now apply to every encoding (16 different
+  characters, 16 different byte values when it decodes to 32 bytes or more, no repetition of a unit of up to 16
+  characters). Secrets such as `p` x 63 + `q`, `Passw0rd` x 6 or `0102` x 16 are refused.
+- The test suite no longer alters the cluster-wide `tt_app` and `tt_system` roles or the shared test logins (a rare
+  failure of `npm test` came from that); a failed harness start drops its throwaway database.
+- The quotas have their own errors and messages: HTTP 429 `invite_pending_quota`, `invite_rate_quota` (with
+  `Retry-After`) and `agency_quota` (migration `0012`) replace `quota_exceeded`.
+- `package-lock.json` no longer lists `packages/providers` or `@aws-sdk`.
+- The "test identity provider exemption" warning appears only for a non-Cognito issuer; every `/api` response, the
+  health check included, is `Cache-Control: no-store`, and an unknown `/api` path is a JSON 404; agency names refuse
+  (API) and lose (migration `0011`, `normalize_name()`) Unicode bidirectional control characters.
+
 ### Changed
 
 - Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
@@ -26,7 +43,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Quotas (migration `0008`): 50 pending invites per agency, 20 invites per user per hour, 5 agencies per user, as
-  HTTP 429 `quota_exceeded`.
+  HTTP 429 (`quota_exceeded` at the time; since review round 4 `invite_pending_quota`, `invite_rate_quota` and
+  `agency_quota`).
 - Sign-out revokes the user's sessions everywhere (`users.sessions_valid_after`, migration `0010`); `AUTH_LOGOUT_URL`
   for the Cognito hosted-UI logout; `SESSION_SECRET_PREVIOUS` for rotation; `DB_CONNECTION_TIMEOUT_MS` and lock and
   statement timeouts on system calls (503 with `Retry-After`); the members API and team page show whether an email

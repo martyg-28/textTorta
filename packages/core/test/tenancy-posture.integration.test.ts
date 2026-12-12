@@ -207,7 +207,7 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
     expect(message).toMatch(/not the session user/);
   });
 
-  it('F6: rejects a login whose membership of the app group does not inherit (pg_has_role USAGE, not just MEMBER)', async () => {
+  it('F6: rejects a login whose membership of tt_app does not inherit (pg_has_role USAGE, not just MEMBER)', async () => {
     const login = await mkRole('noinherit', 'login');
     await withClient(DATABASE_URL_ADMIN, (c) =>
       c.query(`grant "${APP_GROUP}" to "${login}" with inherit false`),

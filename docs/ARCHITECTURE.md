@@ -130,7 +130,9 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     live_sending_enabled, change_seq, created_at)`), so a column added later (a credential, a provider
     key) is unreadable until someone grants it. Agency names are trimmed of all `[[:space:]]` characters by
     `normalize_name()`, the one function behind the table `CHECK`, `system_create_agency` and
-    `app_rename_agency`; a name of only whitespace is `invalid_input`. A duplicate invite token hash is the
+    `app_rename_agency`; a name of only whitespace is `invalid_input`. It also strips the Unicode bidirectional
+    control characters U+202A to U+202E and U+2066 to U+2069 (migration `0011`); the API rejects them with 400 before
+    that. A duplicate invite token hash is the
     domain error `token_taken`.
   - A `TenantClient` is valid only until its `withTenant` callback settles (later queries reject with
     `TenantContextError`), and `withTenant` cannot be nested on one pool.
@@ -203,8 +205,9 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 - The token only proves who the user is (`sub`, email, `email_verified`). The browser holds a sealed (AES-256-GCM)
   httpOnly SameSite=Lax session cookie with the user id and the issue and expiry times only (8 hours). Agency
   membership and role are read from `memberships` through `withTenant` on every request. Roles: `owner`, `admin`,
-  `agent`. `SESSION_SECRET` must be at least 32 bytes after base64 or hex decoding, or at least 43 characters with at
-  least 16 distinct ones (`openssl rand -base64 48`). For rotation set the new value in `SESSION_SECRET` and the old
+  `agent`. `SESSION_SECRET` must be at least 32 bytes after base64 or hex decoding (with at least 16 different byte values),
+  or at least 43 characters; either way at least 16 different characters (10 for pure hex) and not a repetition of a
+  unit of up to 16 characters (`openssl rand -base64 48`). For rotation set the new value in `SESSION_SECRET` and the old
   one in `SESSION_SECRET_PREVIOUS`: it verifies only, and can be removed after 8 hours.
 - Cookie names: when cookies are Secure (every origin except loopback http outside production) they are
   `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`, all Path=/ with no Domain, so a sibling
@@ -227,7 +230,9 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   invited one. The raw token is returned once as a link and never stored or logged. Email delivery is not
   implemented. Quotas, enforced in `app_invite_member` / `system_create_agency` with the limits held in
   `internal_quota()`: at most 50 pending invites per agency, 20 invites created per user per rolling hour, 5
-  agencies created per user. Beyond them the API answers 429 `quota_exceeded`.
+  agencies created per user. Beyond them the API answers 429 with the code of the limit that was hit:
+  `invite_pending_quota`, `invite_rate_quota` (with `Retry-After`, the seconds until the oldest counted invite leaves
+  the hour window, computed in the database function and carried in the error detail) or `agency_quota`.
 - Unverified emails: `system_upsert_user` never replaces a stored verified email with an unverified one. The members
   API returns `emailVerified` and the team page marks unverified addresses.
 - Database waits are bounded: `DB_CONNECTION_TIMEOUT_MS` (default 5 s) on both pools, and every system-pool call runs
@@ -240,7 +245,9 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   (`e2e/guard.test.ts`, in `npm test`) fails if `apps/` or the src of `packages/core` imports it or an AWS SDK;
   `e2e/build-guard.build.test.ts` (`npm run test:build`, after `npm run build`, in the CI e2e job) fails if there is
   no build or the build contains the provider.
-- Next.js specifics: `proxy.ts` sets a per-request CSP nonce (no `unsafe-eval` in production). Next bundles pages and
+- Next.js specifics: `proxy.ts` sets a per-request CSP nonce (no `unsafe-eval` in production), sets `Cache-Control:
+  no-store` on every `/api` response, and answers 400 itself for a path whose segments cannot be decoded (Next.js
+  decodes dynamic parameters after the proxy and answers a bare 500 without the proxy's headers). Next bundles pages and
   route handlers as separate layers, each with its own copy of `@texttorta/core`, so `instanceof` on error classes
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
   through `globalThis`.
