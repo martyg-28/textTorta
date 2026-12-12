@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   loadAdminConfig,
   migrate,
@@ -192,28 +193,121 @@ describe('db:provision-logins', () => {
     expect(await canLogin(urlFor(t, n.app, `se'cond "quoted" \\ pw`))).toBe(true);
   });
 
-  it('moves a login out of the other group instead of leaving it in both', async () => {
-    const n = mk();
-    await provisionLogins(DATABASE_URL_ADMIN, [
-      { name: n.app, password: 'p', group: 'tt_system' },
-      { name: n.system, password: 'p', group: 'tt_app' },
-    ]);
-    await provisionLogins(DATABASE_URL_ADMIN, [
-      { name: n.app, password: 'p', group: 'tt_app' },
-      { name: n.system, password: 'p', group: 'tt_system' },
-    ]);
-    const groups = await withClient(DATABASE_URL_ADMIN, (c) =>
-      c.query<{ member: string; grp: string }>(
-        `select u.rolname as member, r.rolname as grp from pg_auth_members m
-           join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member
-          where u.rolname = any($1) order by 1`,
-        [[n.app, n.system]],
-      ),
-    );
-    expect(groups.rows).toEqual([
-      { member: n.app, grp: 'tt_app' },
-      { member: n.system, grp: 'tt_system' },
-    ]);
+  describe('refuses to adopt an existing role that is not a plain login', () => {
+    const admin = async <T>(fn: (c: pg.Client) => Promise<T>): Promise<T> =>
+      withClient(DATABASE_URL_ADMIN, fn);
+    const mkExisting = async (label: string, attrs = 'login'): Promise<string> => {
+      const name = `tt_pv_${label}_${unique('x')
+        .replace(/[^a-z0-9]/gi, '_')
+        .toLowerCase()}`;
+      roles.push(name);
+      await admin((c) => c.query(`create role "${name}" ${attrs} password 'old-pw'`));
+      return name;
+    };
+    const attempt = async (
+      name: string,
+      group: 'tt_app' | 'tt_system' = 'tt_app',
+    ): Promise<string> => {
+      try {
+        await provisionLogins(DATABASE_URL_ADMIN, [{ name, password: 'new-pw', group }]);
+      } catch (e) {
+        expect(e).toBeInstanceOf(ProvisionError);
+        return (e as Error).message;
+      }
+      throw new Error(`provisioning adopted ${name}`);
+    };
+    let loginDb: TestDatabase;
+    beforeAll(async () => {
+      loginDb = await createTestDatabase();
+      dbs.push(loginDb);
+    });
+    /** No runtime group membership was granted and the old password still works, the new one does not. */
+    const untouched = async (name: string): Promise<void> => {
+      const groups = await admin((c) =>
+        c.query(
+          `select 1 from pg_auth_members m join pg_roles g on g.oid = m.roleid
+            join pg_roles u on u.oid = m.member
+           where u.rolname = $1 and g.rolname in ('tt_app', 'tt_system')`,
+          [name],
+        ),
+      );
+      expect(groups.rowCount).toBe(0);
+      expect(await canLogin(urlFor(loginDb, name, 'old-pw'))).toBe(true);
+      expect(await canLogin(urlFor(loginDb, name, 'new-pw'))).toBe(false);
+    };
+
+    it('a role that is a member of another group', async () => {
+      const other = await mkExisting('othergrp', 'nologin');
+      const name = await mkExisting('member');
+      await admin((c) => c.query(`grant "${other}" to "${name}"`));
+      expect(await attempt(name)).toMatch(new RegExp(`member of other roles \\(${other}\\)`));
+      await untouched(name);
+    });
+
+    it('a login that already belongs to the other runtime group', async () => {
+      const name = await mkExisting('wronggroup');
+      await admin((c) => c.query(`grant tt_system to "${name}"`));
+      expect(await attempt(name, 'tt_app')).toMatch(/member of other roles \(tt_system\)/);
+      // The same role is fine for the group it is already in.
+      await provisionLogins(DATABASE_URL_ADMIN, [{ name, password: 'ok-pw', group: 'tt_system' }]);
+    });
+
+    it('a role that owns an object, in any database', async () => {
+      const name = await mkExisting('owner');
+      const db = await createTestDatabase();
+      dbs.push(db);
+      await admin((c) => c.query(`grant "${name}" to current_user with set true`));
+      await withClient(db.url, (c) => c.query(`create schema owned authorization "${name}"`));
+      // Owned by the role in a database other than the one the admin connection is in.
+      expect(await attempt(name)).toMatch(/owns objects/);
+      await untouched(name);
+    });
+
+    it('a role with CREATEDB or CREATEROLE', async () => {
+      const createDb = await mkExisting('cdb', 'login createdb');
+      expect(await attempt(createDb)).toMatch(/elevated attributes \(CREATEDB\)/);
+      const createRole = await mkExisting('crole', 'login createrole');
+      expect(await attempt(createRole)).toMatch(/elevated attributes \(CREATEROLE\)/);
+      await untouched(createDb);
+      await untouched(createRole);
+    });
+
+    it('the role of the admin connection itself', async () => {
+      const adminRole = await mkExisting('adminrole', 'login createrole');
+      await admin((c) => c.query(`grant tt_app to "${adminRole}" with admin option`));
+      const u = new URL(DATABASE_URL_ADMIN);
+      u.username = adminRole;
+      u.password = 'old-pw';
+      let message = '';
+      try {
+        await provisionLogins(u.toString(), [
+          { name: adminRole, password: 'new-pw', group: 'tt_app' },
+        ]);
+      } catch (e) {
+        expect(e).toBeInstanceOf(ProvisionError);
+        message = (e as Error).message;
+      }
+      expect(message).toMatch(/is the role of the admin connection itself/);
+      expect(await canLogin(urlFor(loginDb, adminRole, 'old-pw'))).toBe(true);
+      expect(await canLogin(urlFor(loginDb, adminRole, 'new-pw'))).toBe(false);
+    });
+
+    it('refuses everything before changing anything: an acceptable spec before a refused one is left alone', async () => {
+      const fresh = await mkExisting('fresh');
+      const bad = await mkExisting('badone', 'login createdb');
+      await expect(
+        provisionLogins(DATABASE_URL_ADMIN, [
+          { name: fresh, password: 'new-pw', group: 'tt_app' },
+          { name: bad, password: 'new-pw', group: 'tt_system' },
+        ]),
+      ).rejects.toBeInstanceOf(ProvisionError);
+      await untouched(fresh);
+    });
+
+    it('does not echo the password in the refusal', async () => {
+      const name = await mkExisting('quiet', 'login createdb');
+      expect(await attempt(name)).not.toContain('new-pw');
+    });
   });
 
   it('is safe to run concurrently', async () => {

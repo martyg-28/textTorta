@@ -15,7 +15,7 @@ export interface PoolPosture {
   ownedSchemas: number;
   ownsDatabase: boolean;
   /** Every role the user is a member of, directly or through other roles, in name order. */
-  memberOf: string[];
+  memberOf: readonly string[];
 }
 
 export type PoolGroup = 'tt_app' | 'tt_system';

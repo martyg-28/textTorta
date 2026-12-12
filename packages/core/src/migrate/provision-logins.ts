@@ -72,7 +72,16 @@ export async function provisionLogins(
           );
         }
       }
-      for (const spec of specs) await provisionOne(client, spec);
+      // Judge every role first, so a refusal changes nothing, not even for the specs before it.
+      const adminUser = await currentUser(client);
+      const existing = new Map<string, ExistingRoleFacts | null>();
+      for (const spec of specs) {
+        const facts = await readExistingRole(client, spec.name);
+        existing.set(spec.name, facts);
+        const problems = facts ? adoptionProblems(facts, spec.group, adminUser) : [];
+        if (problems.length > 0) throw refusal(spec, problems);
+      }
+      for (const spec of specs) await provisionOne(client, spec, existing.get(spec.name) ?? null);
     } finally {
       await client.query('SELECT pg_advisory_unlock($1)', [PROVISION_LOCK_KEY]).catch(() => {
         // The connection closes next, which releases the lock anyway.
@@ -83,25 +92,77 @@ export async function provisionLogins(
   }
 }
 
-// CREATE may state every restriction. ALTER by a non-superuser must not even mention SUPERUSER,
-// BYPASSRLS or REPLICATION (PostgreSQL treats mentioning them as an attempt to change them), so for an
-// existing role those three are verified instead of set.
+/** What the cluster says about an existing role that provisioning is about to adopt. */
+export interface ExistingRoleFacts {
+  name: string;
+  isSuperuser: boolean;
+  bypassRls: boolean;
+  createRole: boolean;
+  createDb: boolean;
+  replication: boolean;
+  /** Roles the role is a direct member of. */
+  memberOf: readonly string[];
+  /** Owns any object in any database of the cluster (including a database itself). */
+  ownsObjects: boolean;
+}
+
+/**
+ * Why an existing role must not be adopted as the `group` login. Provisioning resets the password and
+ * grants membership of the group; doing that to a role that is the admin connection itself, or that is
+ * privileged, owns data or belongs to other roles would hand whoever knows the new password those
+ * powers. Only a role that provisioning (or an operator doing the same) could have created is accepted:
+ * a plain login in no group but `group`, owning nothing.
+ */
+export function adoptionProblems(
+  facts: ExistingRoleFacts,
+  group: LoginSpec['group'],
+  adminUser: string,
+): string[] {
+  const problems: string[] = [];
+  if (facts.name === adminUser) problems.push('is the role of the admin connection itself');
+  const attributes = [
+    facts.isSuperuser ? 'SUPERUSER' : '',
+    facts.bypassRls ? 'BYPASSRLS' : '',
+    facts.createRole ? 'CREATEROLE' : '',
+    facts.createDb ? 'CREATEDB' : '',
+    facts.replication ? 'REPLICATION' : '',
+  ].filter((a) => a !== '');
+  if (attributes.length > 0) problems.push(`has elevated attributes (${attributes.join(', ')})`);
+  const others = facts.memberOf.filter((r) => r !== group);
+  if (others.length > 0) problems.push(`is a member of other roles (${others.join(', ')})`);
+  if (facts.ownsObjects) problems.push('owns objects');
+  return problems;
+}
+
+async function readExistingRole(
+  client: pg.Client,
+  name: string,
+): Promise<ExistingRoleFacts | null> {
+  const { rows } = await client.query<ExistingRoleFacts>(
+    `SELECT r.rolname AS name, r.rolsuper AS "isSuperuser", r.rolbypassrls AS "bypassRls",
+            r.rolcreaterole AS "createRole", r.rolcreatedb AS "createDb", r.rolreplication AS replication,
+            ARRAY (SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+                    WHERE m.member = r.oid ORDER BY g.rolname::text) AS "memberOf",
+            EXISTS (SELECT 1 FROM pg_shdepend d
+                     WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
+                       AND d.deptype = 'o') AS "ownsObjects"
+       FROM pg_roles r WHERE r.rolname = $1`,
+    [name],
+  );
+  return rows[0] ?? null;
+}
+
+// CREATE may state every restriction. For an existing role, adoptionProblems has already established that
+// it has no elevated attribute; ALTER by a non-superuser must not even mention SUPERUSER, BYPASSRLS or
+// REPLICATION (PostgreSQL treats mentioning them as an attempt to change them), so it does not.
 const CREATE_ATTRS = 'LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT';
 const ALTER_ATTRS = 'LOGIN NOCREATEDB NOCREATEROLE INHERIT';
 
-async function provisionOne(client: pg.Client, spec: LoginSpec): Promise<void> {
-  const other = spec.group === 'tt_app' ? 'tt_system' : 'tt_app';
-  const existing = await client.query<{
-    rolsuper: boolean;
-    rolbypassrls: boolean;
-    rolreplication: boolean;
-  }>('SELECT rolsuper, rolbypassrls, rolreplication FROM pg_roles WHERE rolname = $1', [spec.name]);
-  const current = existing.rows[0];
-  if (current && (current.rolsuper || current.rolbypassrls || current.rolreplication)) {
-    throw new ProvisionError(
-      `Refusing to reuse existing superuser/BYPASSRLS/REPLICATION role ${spec.name}`,
-    );
-  }
+async function provisionOne(
+  client: pg.Client,
+  spec: LoginSpec,
+  existing: ExistingRoleFacts | null,
+): Promise<void> {
   const create = async (): Promise<void> => {
     const sql = await client.query<{ sql: string }>(
       `SELECT format('CREATE ROLE %I ${CREATE_ATTRS} PASSWORD %L', $1::text, $2::text) AS sql`,
@@ -116,7 +177,7 @@ async function provisionOne(client: pg.Client, spec: LoginSpec): Promise<void> {
     );
     await client.query(sql.rows[0]?.sql ?? '');
   };
-  if (current) {
+  if (existing) {
     await alter();
   } else {
     try {
@@ -124,18 +185,31 @@ async function provisionOne(client: pg.Client, spec: LoginSpec): Promise<void> {
     } catch (error) {
       const code = error instanceof pg.DatabaseError ? error.code : undefined;
       if (code !== '42710' && code !== '23505') throw error;
+      // Lost a create race against something outside the advisory lock: judge the role that appeared.
+      const raced = await readExistingRole(client, spec.name);
+      const problems = raced
+        ? adoptionProblems(raced, spec.group, await currentUser(client))
+        : ['appeared during provisioning'];
+      if (problems.length > 0) throw refusal(spec, problems);
       await alter();
     }
   }
-  const grants = await client.query<{ grant_sql: string; revoke_sql: string }>(
-    `SELECT format('GRANT %I TO %I', $1::text, $2::text) AS grant_sql,
-            format('REVOKE %I FROM %I', $3::text, $2::text) AS revoke_sql`,
-    [spec.group, spec.name, other],
+  const grant = await client.query<{ sql: string }>(
+    `SELECT format('GRANT %I TO %I', $1::text, $2::text) AS sql`,
+    [spec.group, spec.name],
   );
-  const row = grants.rows[0];
-  await client.query(row?.revoke_sql ?? '');
-  await client.query(row?.grant_sql ?? '');
+  await client.query(grant.rows[0]?.sql ?? '');
 }
+
+async function currentUser(client: pg.Client): Promise<string> {
+  const { rows } = await client.query<{ u: string }>('SELECT current_user::text AS u');
+  return rows[0]?.u ?? '';
+}
+
+const refusal = (spec: LoginSpec, problems: readonly string[]): ProvisionError =>
+  new ProvisionError(
+    `Refusing to adopt existing role ${spec.name} as the ${spec.group} login: ${problems.join('; ')}`,
+  );
 
 /** Provision the app and system logins named in DATABASE_URL and DATABASE_URL_SYSTEM. */
 export async function provisionLoginsFromEnv(env: Env = process.env): Promise<string[]> {
