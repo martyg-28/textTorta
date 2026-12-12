@@ -16,16 +16,15 @@ const config: NextConfig = {
   async headers() {
     // Everything dynamic gets its headers, including a per-request CSP nonce, from proxy.ts. Static assets
     // skip the proxy, so they get the fixed headers here.
+    const fixed = [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'Referrer-Policy', value: 'no-referrer' },
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Content-Security-Policy', value: "default-src 'none'; frame-ancestors 'none'" },
+    ];
     return [
-      {
-        source: '/_next/:path*',
-        headers: [
-          { key: 'X-Content-Type-Options', value: 'nosniff' },
-          { key: 'Referrer-Policy', value: 'no-referrer' },
-          { key: 'X-Frame-Options', value: 'DENY' },
-          { key: 'Content-Security-Policy', value: "default-src 'none'; frame-ancestors 'none'" },
-        ],
-      },
+      { source: '/favicon.ico', headers: fixed },
+      { source: '/_next/:path*', headers: fixed },
     ];
   },
 };
