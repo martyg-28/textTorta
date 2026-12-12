@@ -56,6 +56,8 @@ async function main(): Promise<void> {
       PATH: process.env.PATH ?? '',
       NODE_ENV: 'production',
       TT_ENV: 'test',
+      // The one place the test-issuer exemption of a production build is switched on (see productionRules).
+      TT_ALLOW_TEST_ISSUER: '1',
       LOG_LEVEL: process.env.E2E_LOG_LEVEL ?? 'warn',
       PORT: String(WEB_PORT),
       HOSTNAME: '127.0.0.1',

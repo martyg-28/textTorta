@@ -42,7 +42,7 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export interface OidcClientOptions {
   config: Pick<
     AuthConfig,
-    'issuer' | 'clientId' | 'clientSecret' | 'redirectUri' | 'sessionSecret' | 'env'
+    'issuer' | 'clientId' | 'clientSecret' | 'redirectUri' | 'sessionSecret' | 'strict'
   >;
   fetch?: FetchLike;
   /** Test seam: where signing keys come from. Defaults to the provider's remote JWKS, cached. */
@@ -141,7 +141,7 @@ export class OidcClient {
     const issuer = new URL(this.config.issuer);
     const url = `${this.config.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
     const doc = await this.fetchJson(url, { headers: { accept: 'application/json' } });
-    const production = this.config.env === 'production';
+    const production = this.config.strict;
     if (typeof doc !== 'object' || doc === null) throw new AuthError('provider_misconfigured');
     const d = doc as Record<string, unknown>;
     // The issuer in the document must be the configured one, or a mix-up between providers is possible.

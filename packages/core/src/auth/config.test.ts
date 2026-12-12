@@ -124,6 +124,91 @@ describe('production issuer rule', () => {
   });
 });
 
+const TEST_ISSUER = 'http://127.0.0.1:4010';
+const testStack = {
+  ...dev,
+  NODE_ENV: 'production',
+  TT_ENV: 'test',
+  TT_ALLOW_TEST_ISSUER: '1',
+};
+
+describe('G4: the production issuer rule does not depend on TT_ENV alone', () => {
+  it('a production build with TT_ENV=test and TT_ALLOW_TEST_ISSUER=1 may use the test issuer, and says so', () => {
+    const c = loadAuthConfig(testStack);
+    expect(c.issuer).toBe(TEST_ISSUER);
+    expect(c.testIssuerAllowed).toBe(true);
+    expect(c.strict).toBe(false);
+    // The e2e stack serves http://127.0.0.1, so its cookies cannot be Secure.
+    expect(c.secureCookies).toBe(false);
+  });
+
+  it.each([
+    ['TT_ENV=test without the flag', { ...testStack, TT_ALLOW_TEST_ISSUER: undefined }],
+    ['TT_ENV=test and the flag set to 0', { ...testStack, TT_ALLOW_TEST_ISSUER: '0' }],
+    ['TT_ENV=test and the flag set to true', { ...testStack, TT_ALLOW_TEST_ISSUER: 'true' }],
+    ['TT_ENV=test and the flag set to yes', { ...testStack, TT_ALLOW_TEST_ISSUER: 'yes' }],
+    ['TT_ENV=test and the flag set to " 1"', { ...testStack, TT_ALLOW_TEST_ISSUER: ' 1' }],
+    ['TT_ENV=development and the flag', { ...testStack, TT_ENV: 'development' }],
+    [
+      'TT_ENV=development without the flag',
+      { ...testStack, TT_ENV: 'development', TT_ALLOW_TEST_ISSUER: undefined },
+    ],
+    ['TT_ENV=production and the flag (never allowed)', { ...testStack, TT_ENV: 'production' }],
+    [
+      'TT_ENV=production without the flag',
+      { ...testStack, TT_ENV: 'production', TT_ALLOW_TEST_ISSUER: undefined },
+    ],
+  ])('a production build refuses the test issuer with %s', (_, env) => {
+    expect(issuesOf(env).join('\n')).toMatch(/AUTH_ISSUER/);
+    expect(() => loadAuthConfig(env)).toThrow(ConfigError);
+  });
+
+  it.each([
+    ['TT_ENV=production, NODE_ENV not production, no flag', { ...dev, TT_ENV: 'production' }],
+    [
+      'TT_ENV=production, NODE_ENV=development, flag set',
+      { ...dev, TT_ENV: 'production', NODE_ENV: 'development', TT_ALLOW_TEST_ISSUER: '1' },
+    ],
+    [
+      'TT_ENV=production, NODE_ENV=test, flag set',
+      { ...dev, TT_ENV: 'production', NODE_ENV: 'test', TT_ALLOW_TEST_ISSUER: '1' },
+    ],
+  ])('TT_ENV=production alone refuses the test issuer: %s', (_, env) => {
+    expect(issuesOf(env).join('\n')).toMatch(/AUTH_ISSUER/);
+  });
+
+  it('a production build without TT_ENV=test also holds http loopback bases to https', () => {
+    const env = { ...testStack, TT_ALLOW_TEST_ISSUER: undefined, AUTH_ISSUER: COGNITO };
+    expect(issuesOf(env).join()).toMatch(/APP_BASE_URL.*https/);
+  });
+
+  it('outside a production build the flag changes nothing', () => {
+    for (const NODE_ENV of [undefined, 'development', 'test']) {
+      const c = loadAuthConfig({ ...dev, TT_ENV: 'test', NODE_ENV, TT_ALLOW_TEST_ISSUER: '1' });
+      expect(c.issuer).toBe(TEST_ISSUER);
+      expect(c.testIssuerAllowed).toBe(false);
+    }
+  });
+
+  it('a Cognito issuer is fine in every combination, and only the exemption is reported', () => {
+    const prodEnv = { ...prod, NODE_ENV: 'production' };
+    expect(loadAuthConfig(prodEnv).testIssuerAllowed).toBe(false);
+    expect(loadAuthConfig({ ...prodEnv, TT_ALLOW_TEST_ISSUER: '1' }).testIssuerAllowed).toBe(false);
+    expect(
+      loadAuthConfig({ ...prodEnv, TT_ENV: 'test', TT_ALLOW_TEST_ISSUER: '1' }).testIssuerAllowed,
+    ).toBe(true);
+  });
+
+  it('keeps the production rules for a production build with TT_ENV=development', () => {
+    const env = { ...dev, NODE_ENV: 'production' };
+    expect(issuesOf(env).join('\n')).toMatch(/AUTH_ISSUER/);
+    expect(issuesOf(env).join('\n')).toMatch(/APP_BASE_URL/);
+    expect(
+      loadAuthConfig({ ...prod, TT_ENV: 'development', NODE_ENV: 'production' }).secureCookies,
+    ).toBe(true);
+  });
+});
+
 describe('G11: SESSION_SECRET strength', () => {
   const hex32 = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 + 1)).toString('hex');
   const accepted: [string, string][] = [

@@ -27,7 +27,7 @@ beforeAll(async () => {
       clientSecret: 'e2e-secret',
       redirectUri: REDIRECT,
       sessionSecret: SECRET,
-      env: 'test',
+      strict: false,
     },
   });
 });

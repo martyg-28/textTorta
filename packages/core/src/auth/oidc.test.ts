@@ -97,7 +97,7 @@ function makeClient(
       clientSecret: undefined,
       redirectUri: 'https://app.example.com/api/auth/callback',
       sessionSecret: SECRET,
-      env: 'test',
+      strict: false,
       ...overrides,
     },
     fetch: fetchStub,
@@ -366,10 +366,10 @@ describe('discovery', () => {
     const handler = (url: string): Response | undefined =>
       url === `${issuer}/.well-known/openid-configuration` ? Response.json(doc) : undefined;
     expect(
-      (await makeClient({ issuer, env: 'test' }, handler).client.discover()).tokenEndpoint,
+      (await makeClient({ issuer, strict: false }, handler).client.discover()).tokenEndpoint,
     ).toBe(`${issuer}/token`);
     expect(
-      (await reject(makeClient({ issuer, env: 'production' }, handler).client.discover())).code,
+      (await reject(makeClient({ issuer, strict: true }, handler).client.discover())).code,
     ).toBe('provider_misconfigured');
   });
 

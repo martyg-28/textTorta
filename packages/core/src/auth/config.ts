@@ -75,18 +75,37 @@ export const CALLBACK_PATH = '/api/auth/callback';
 const urlString = z.string().min(1);
 
 /**
+ * Whether this process must hold itself to the production rules: https everywhere, no loopback http, an Amazon
+ * Cognito issuer. That is the case when `TT_ENV=production`, and also for ANY production build
+ * (`NODE_ENV=production`, which `next start` and the standalone server set) except one that has been told
+ * twice, explicitly, that it is a test stack: `TT_ENV=test` AND `TT_ALLOW_TEST_ISSUER=1`. A mislabelled or
+ * missing `TT_ENV` therefore cannot switch the rules off for a production build, and `TT_ENV=production`
+ * can never be relaxed.
+ */
+export function productionRules(env: Env): { strict: boolean; testIssuerAllowed: boolean } {
+  const productionBuild = env.NODE_ENV === 'production';
+  const testIssuerAllowed =
+    productionBuild && env.TT_ENV === 'test' && env.TT_ALLOW_TEST_ISSUER === '1';
+  const strict = env.TT_ENV === 'production' || (productionBuild && !testIssuerAllowed);
+  return { strict, testIssuerAllowed };
+}
+
+/**
  * Authentication variables. No defaults for secrets. `AUTH_CLIENT_SECRET` is optional (a public client
  * uses PKCE alone). Cross-field rules:
  * - `APP_BASE_URL` is an origin (no path, query or fragment), https except http://localhost and
  *   http://127.0.0.1 outside production;
  * - `AUTH_REDIRECT_URI` is `<APP_BASE_URL>/api/auth/callback`;
  * - `AUTH_ISSUER` is https, or http on a loopback host outside production (the test issuer);
- * - when `TT_ENV=production` the issuer must be a Cognito user pool issuer, and `COGNITO_USER_POOL_ID`, when
- *   set, must be that pool.
+ * - under the production rules (see productionRules) the issuer must be a Cognito user pool issuer.
  */
 export const authConfigSchema = z
   .object({
     TT_ENV: z.enum(TT_ENVS),
+    /** Set by Node and Next.js: `production` for a production build. See productionRules. */
+    NODE_ENV: z.string().optional(),
+    /** `1` lets a production build with TT_ENV=test use a non-Cognito issuer (the e2e stack). See productionRules. */
+    TT_ALLOW_TEST_ISSUER: z.string().optional(),
     AUTH_ISSUER: urlString,
     AUTH_CLIENT_ID: z.string().min(1),
     AUTH_CLIENT_SECRET: z.string().min(1).optional(),
@@ -104,7 +123,7 @@ export const authConfigSchema = z
     AWS_REGION: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
-    const production = env.TT_ENV === 'production';
+    const production = productionRules(env).strict;
     const fail = (path: string, message: string): void => {
       ctx.addIssue({ code: 'custom', path: [path], message });
     };
@@ -194,6 +213,13 @@ export interface AuthConfig {
   appBaseUrl: string;
   /** Cookies carry `Secure` unless the origin is http://localhost or http://127.0.0.1 outside production. */
   secureCookies: boolean;
+  /**
+   * True when this production build runs with the test-issuer exemption (TT_ENV=test and TT_ALLOW_TEST_ISSUER=1).
+   * The web process logs a warning at every start when it is.
+   */
+  testIssuerAllowed: boolean;
+  /** True when the production rules apply (see productionRules): the discovery document is held to them too. */
+  strict: boolean;
   identityProvider: IdentityProviderConfig;
 }
 
@@ -207,13 +233,14 @@ export const verificationSecrets = (
 
 /**
  * Validate the authentication variables; throws ConfigError naming every bad variable (never echoing a
- * value). With `TT_ENV=production` and an issuer that is not a Cognito user pool this throws, which is how
- * the web process refuses to start.
+ * value). Under the production rules (see productionRules) an issuer that is not a Cognito user pool makes
+ * this throw, which is how the web process refuses to start.
  */
 export function loadAuthConfig(env: Env = process.env): AuthConfig {
   const v = parseEnv(authConfigSchema, env);
   const base = new URL(v.APP_BASE_URL);
-  const secureCookies = !(v.TT_ENV !== 'production' && isLoopbackHttp(base));
+  const { strict, testIssuerAllowed } = productionRules(v);
+  const secureCookies = !(!strict && isLoopbackHttp(base));
   let identityProvider: IdentityProviderConfig = { kind: 'none' };
   if (v.COGNITO_USER_POOL_ID !== undefined) {
     const region = v.AWS_REGION ?? (COGNITO_POOL_ID_RE.exec(v.COGNITO_USER_POOL_ID)?.[1] as string);
@@ -229,6 +256,8 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
     previousSessionSecret: v.SESSION_SECRET_PREVIOUS,
     appBaseUrl: base.origin,
     secureCookies,
+    testIssuerAllowed,
+    strict,
     identityProvider,
   };
 }
