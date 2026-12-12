@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -6,7 +6,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { loadAdminConfig } from '../src/config';
 import { ADVISORY_LOCK_KEY, migrate, MigrationError } from '../src/migrate';
 import { createDatabaseIfMissing } from '../src/migrate/create-db';
-import { createTestDatabase, type TestDatabase } from '../src/testing';
+import {
+  cleanupTestResources,
+  createTestDatabase,
+  sweepStaleTestDatabases,
+  type TestDatabase,
+} from '../src/testing';
 
 async function query<T extends pg.QueryResultRow>(url: string, sql: string): Promise<T[]> {
   const client = new pg.Client({ connectionString: url });
@@ -46,8 +51,7 @@ describe('migration runner (real PostgreSQL)', () => {
   }
 
   afterAll(async () => {
-    for (const db of dbs) await db.drop();
-    for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+    await cleanupTestResources(dbs, dirs);
   });
 
   it('fails loudly instead of skipping when DATABASE_URL_ADMIN is not set', async () => {
@@ -198,8 +202,7 @@ describe('migration runner safeguards (real PostgreSQL)', () => {
   }
 
   afterAll(async () => {
-    for (const db of dbs) await db.drop();
-    for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+    await cleanupTestResources(dbs, dirs);
   });
 
   it('rejects a pending migration numbered below the highest applied version', async () => {
@@ -296,5 +299,44 @@ describe('migration runner safeguards (real PostgreSQL)', () => {
       '0002_index.sql': 'CREATE INDEX CONCURRENTLY a_id_idx ON a (id);\n',
     });
     await expect(migrate({ databaseUrl: db.url, dir })).rejects.toThrow(/0002_index\.sql failed/);
+  });
+});
+
+describe('test helper cleanup and sweeper (real PostgreSQL)', () => {
+  it('keeps cleaning up when one drop fails, then reports every failure', async () => {
+    const real = await createTestDatabase();
+    const dir = await mkdtemp(path.join(tmpdir(), 'tt-cleanup-'));
+    const broken: TestDatabase = {
+      name: 'broken',
+      url: 'postgres://x/broken',
+      drop: () => Promise.reject(new Error('boom')),
+    };
+    await expect(cleanupTestResources([broken, real], [dir])).rejects.toThrow(/boom/);
+    const admin = loadAdminConfig().DATABASE_URL_ADMIN;
+    expect(await query(admin, `SELECT 1 FROM pg_database WHERE datname = '${real.name}'`)).toEqual(
+      [],
+    );
+    await expect(readdir(dir)).rejects.toThrow(/ENOENT/);
+  });
+
+  it('sweeps tt_test_* databases older than one hour and keeps recent ones', async () => {
+    const admin = loadAdminConfig().DATABASE_URL_ADMIN;
+    const recent = await createTestDatabase();
+    const oldName = `tt_test_${(Date.now() - 2 * 3_600_000).toString(36)}_deadbeef`;
+    const client = new pg.Client({ connectionString: admin });
+    await client.connect();
+    try {
+      await client.query(`CREATE DATABASE "${oldName}"`);
+      const swept = await sweepStaleTestDatabases(admin);
+      expect(swept).toContain(oldName);
+      expect(swept).not.toContain(recent.name);
+      const left = await client.query('SELECT datname FROM pg_database WHERE datname = ANY($1)', [
+        [oldName, recent.name],
+      ]);
+      expect(left.rows.map((r: { datname: string }) => r.datname)).toEqual([recent.name]);
+    } finally {
+      await client.end();
+      await recent.drop();
+    }
   });
 });

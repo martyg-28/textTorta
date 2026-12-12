@@ -36,3 +36,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   advisory-lock wait and per-migration `lock_timeout`; `-- migrate:no-transaction` directive;
   `public.schema_migrations`; migrations directory from an argument, `MIGRATIONS_DIR` or
   `<cwd>/db/migrations`; `.gitattributes` forces LF in `.sql` files.
+- Test helper: cleanup continues past a failed drop and reports all failures; stale `tt_test_*`
+  databases older than one hour are swept before the integration project runs.
