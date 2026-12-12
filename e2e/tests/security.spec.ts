@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -191,7 +192,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
           DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
           AUTH_CLIENT_ID: 'client',
           AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',
-          SESSION_SECRET: 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6',
+          SESSION_SECRET: randomBytes(48).toString('base64'),
           APP_BASE_URL: 'https://app.example.com',
           TT_ENV: 'production',
           ...env,
