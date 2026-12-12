@@ -33,6 +33,13 @@ const REAL_MIGRATIONS = [
   '0003_tenancy_tables.sql',
   '0004_system_functions.sql',
   '0005_app_functions.sql',
+  '0006_agency_name_visible.sql',
+  '0007_system_get_user.sql',
+  '0008_quotas.sql',
+  '0009_keep_verified_email.sql',
+  '0010_session_revocation.sql',
+  '0011_agency_name_bidi.sql',
+  '0012_quota_error_codes.sql',
 ];
 
 const FIXTURE = {

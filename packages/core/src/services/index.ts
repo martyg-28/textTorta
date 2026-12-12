@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DomainError, agencies, isUuid, invites, memberships } from '../db';
-import type { Database, TenantClient } from '../db';
+import type { AgencyRow, Database, InviteRow, MemberRow, TenantClient } from '../db';
 import { ROLES, can, type Action, type Role } from '../rbac';
+import { isCleanText } from '../text';
 
 /** Invite links are valid for this many days. */
 export const INVITE_TTL_DAYS = 7;
@@ -60,7 +61,7 @@ export async function registerAgency(db: Database, input: RegisterAgencyInput): 
   if (typeof input.name !== 'string' || typeof input.slug !== 'string') {
     throw new DomainError('invalid_input');
   }
-  if (!SLUG_RE.test(input.slug)) throw new DomainError('invalid_input');
+  if (!SLUG_RE.test(input.slug) || !isCleanText(input.name)) throw new DomainError('invalid_input');
   // The database trims all whitespace and enforces the length (invalid_input).
   const name = input.name;
   return db.system.createAgency({ userId, name, slug: input.slug });
@@ -87,6 +88,7 @@ export async function inviteMember(
   const userId = uuidArg(actor.userId);
   if (!isRole(input.role)) throw new DomainError('invalid_input');
   if (typeof input.email !== 'string') throw new DomainError('invalid_email');
+  if (!isCleanText(input.email)) throw new DomainError('invalid_input');
   return db.withTenantRetry(agencyId, userId, async (client) => {
     const actorRole = requireActor(client, 'member.invite');
     if (input.role === 'owner') requireAllowed(actorRole, 'agency.transfer_ownership');
@@ -157,7 +159,7 @@ export async function removeMember(
 
 /** Rename the agency. Owners and admins only; the database writes the audit row. */
 export async function renameAgency(db: Database, actor: Actor, name: string): Promise<void> {
-  if (typeof name !== 'string') throw new DomainError('invalid_input');
+  if (typeof name !== 'string' || !isCleanText(name)) throw new DomainError('invalid_input');
   const agencyId = uuidArg(actor.agencyId);
   const userId = uuidArg(actor.userId);
   await db.withTenantRetry(agencyId, userId, async (client) => {
@@ -182,5 +184,38 @@ export async function revokeInvite(
   return db.withTenantRetry(agencyId, userId, async (client) => {
     requireActor(client, 'member.invite');
     return invites.revoke(client, inviteId);
+  });
+}
+
+export interface AgencyView extends AgencyRow {
+  /** The acting user's role in this agency. */
+  role: Role;
+}
+
+/** The agency the actor belongs to (any active member), with the actor's role. */
+export async function getAgency(db: Database, actor: Actor): Promise<AgencyView> {
+  const agencyId = uuidArg(actor.agencyId);
+  const userId = uuidArg(actor.userId);
+  return db.withTenantRetry(agencyId, userId, async (client) => {
+    const agency = await agencies.get(client, agencyId);
+    if (agency === null || client.role === null) throw new DomainError('forbidden');
+    return { ...agency, role: client.role };
+  });
+}
+
+/** The active members of the agency with their emails. Any active member may read the list. */
+export async function listMembers(db: Database, actor: Actor): Promise<MemberRow[]> {
+  const agencyId = uuidArg(actor.agencyId);
+  const userId = uuidArg(actor.userId);
+  return db.withTenantRetry(agencyId, userId, (client) => memberships.listActive(client, agencyId));
+}
+
+/** Pending invites of the agency. Owners and admins only: the list shows invitee addresses. */
+export async function listPendingInvites(db: Database, actor: Actor): Promise<InviteRow[]> {
+  const agencyId = uuidArg(actor.agencyId);
+  const userId = uuidArg(actor.userId);
+  return db.withTenantRetry(agencyId, userId, async (client) => {
+    requireActor(client, 'member.invite');
+    return invites.listPending(client, agencyId);
   });
 }

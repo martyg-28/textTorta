@@ -1,0 +1,70 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { securityHeaders } from '@texttorta/core/auth';
+import { pathProblem } from './lib/path-check';
+
+const isApiPath = (pathname: string): boolean =>
+  pathname === '/api' || pathname.startsWith('/api/');
+
+/** The body of every API error: `{ error: { code, message } }` (the same shape as lib/errors.ts). */
+const BAD_REQUEST_BODY = { error: { code: 'invalid_input', message: 'The request is invalid.' } };
+
+/**
+ * Answer 400 for a path whose encoding is broken, with the security headers, and log one structured line.
+ * JSON for /api paths, a plain-text page for the rest. Never logs the path (it may hold an invite token).
+ */
+function refusePath(
+  request: NextRequest,
+  problem: string,
+  headers: Record<string, string>,
+): NextResponse {
+  const requestId = crypto.randomUUID();
+  const api = isApiPath(request.nextUrl.pathname);
+  const response = api
+    ? NextResponse.json(BAD_REQUEST_BODY, { status: 400 })
+    : new NextResponse('Bad Request\n', {
+        status: 400,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  response.headers.set('Cache-Control', 'no-store');
+  response.headers.set('X-Request-Id', requestId);
+  console.warn(
+    JSON.stringify({
+      level: 'warn',
+      ts: new Date().toISOString(),
+      request_id: requestId,
+      method: request.method,
+      route: '(malformed path)',
+      status: 400,
+      error_code: problem,
+      msg: 'request refused',
+    }),
+  );
+  return response;
+}
+
+/**
+ * Security headers on every dynamic response (pages and API), with a fresh CSP nonce per request. Next.js
+ * reads the nonce from the request's Content-Security-Policy header and puts it on its own scripts.
+ *
+ * A path that cannot be decoded is answered here with 400 (see pathProblem): left to Next.js it becomes a bare
+ * 500 without these headers. /api responses are never cached.
+ */
+export function proxy(request: NextRequest): NextResponse {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
+  const production = process.env.NODE_ENV === 'production' || process.env.TT_ENV === 'production';
+  const headers = securityHeaders({ production, nonce });
+  const problem = pathProblem(request.nextUrl.pathname);
+  if (problem !== null) return refusePath(request, problem, headers);
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-nonce', nonce);
+  requestHeaders.set('Content-Security-Policy', headers['Content-Security-Policy'] as string);
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  if (isApiPath(request.nextUrl.pathname)) response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+export const config = {
+  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+};

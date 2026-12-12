@@ -48,12 +48,12 @@ describe('D3: email verification and the single normalisation point', () => {
       email: 'second@example.com',
       emailVerified: true,
     });
-    // A later assertion that the (new) address is unverified downgrades the flag: the provider decides.
+    // G6: a later, unverified assertion does not replace the verified address (see tenancy-verified-email).
     const third = await db.system.upsertUser(sub, 'Third@example.com', false);
     expect(third).toEqual({
       userId: first.userId,
-      email: 'third@example.com',
-      emailVerified: false,
+      email: 'second@example.com',
+      emailVerified: true,
     });
   });
 
@@ -154,7 +154,7 @@ describe('D3: email verification and the single normalisation point', () => {
     });
   });
 
-  it('a verified user who changes to a different unverified address cannot use an invite for the old one', async () => {
+  it('a verified user who presents a different unverified address keeps the verified one and can still use an invite for it', async () => {
     const { agencyId, owner } = await makeAgency(db, 'swap');
     const sub = unique('sub');
     const addr = `${unique('old')}@example.com`;
@@ -165,9 +165,9 @@ describe('D3: email verification and the single normalisation point', () => {
       { email: addr, role: 'agent' },
     );
     await db.system.upsertUser(sub, `${unique('new')}@example.com`, false);
-    expect(await code(acceptInvite(db, { userId: user.userId, token: inv.token }))).toBe(
-      'invite_email_mismatch',
-    );
+    await expect(
+      acceptInvite(db, { userId: user.userId, token: inv.token }),
+    ).resolves.toMatchObject({ agencyId, role: 'agent' });
   });
 });
 

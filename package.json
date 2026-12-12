@@ -15,16 +15,20 @@
     "format:check": "prettier --check .",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces --if-present",
-    "test": "vitest run",
+    "test": "vitest run --project unit --project integration",
     "test:unit": "vitest run --project unit",
+    "test:build": "vitest run --project build",
     "test:integration": "vitest run --project integration",
     "build": "npm run build --workspaces --if-present",
     "db:create": "tsx --env-file-if-exists=.env packages/core/src/migrate/create-db-cli.ts",
     "db:migrate": "tsx --env-file-if-exists=.env packages/core/src/migrate/cli.ts",
-    "db:provision-logins": "tsx --env-file-if-exists=.env packages/core/src/migrate/provision-logins-cli.ts"
+    "db:provision-logins": "tsx --env-file-if-exists=.env packages/core/src/migrate/provision-logins-cli.ts",
+    "start": "npm run start --workspace @texttorta/web",
+    "e2e": "playwright test --trace off"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.63.0",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
     "esbuild": "^0.28.0",

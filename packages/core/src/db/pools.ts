@@ -2,8 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { runtimeUrlProblems, type RuntimeConfig } from '../config';
 import { ROLES, type Role } from '../rbac';
-import { DomainError, isRetryable, mapPgError } from './errors';
-import { PostureError, evaluatePosture, readPosture } from './posture';
+import { DatabaseUnavailableError, DomainError, isRetryable, mapPgError } from './errors';
+import {
+  DEFAULT_GROUP_ROLES,
+  PostureError,
+  evaluatePosture,
+  readPosture,
+  type GroupRoles,
+} from './posture';
 import { createSystemApi, type SystemApi } from './system';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,9 +89,22 @@ export interface RetryOptions {
   maxDelayMs?: number | undefined;
 }
 
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
+
 export interface PoolOptions extends TenantTimeouts {
   /** Maximum connections per pool (default 10). */
   max?: number;
+  /**
+   * How long a caller waits for a pooled connection (a free one, or a new one to be made) before failing with
+   * DatabaseUnavailableError instead of hanging (default 5 000 ms). Applies to both pools.
+   */
+  connectionTimeoutMs?: number;
+  /**
+   * The group roles the app and system logins must belong to. Leave unset: the default is tt_app and tt_system.
+   * It exists so a test that needs an unusual role setup can build its own throwaway group roles instead of
+   * changing the cluster-wide ones.
+   */
+  groupRoles?: GroupRoles;
 }
 
 export interface Database {
@@ -146,7 +165,11 @@ export interface Database {
 }
 
 function makePool(connectionString: string, options: PoolOptions): pg.Pool {
-  const pool = new pg.Pool({ connectionString, max: options.max ?? 10 });
+  const connectionTimeoutMillis = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
+  if (!Number.isInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1) {
+    throw new RangeError('connectionTimeoutMs must be a positive integer');
+  }
+  const pool = new pg.Pool({ connectionString, max: options.max ?? 10, connectionTimeoutMillis });
   // An error on an idle pooled client must not crash the process; the pool discards that client.
   pool.on('error', () => undefined);
   return pool;
@@ -212,7 +235,13 @@ export async function withTenantOn<T>(
   }
   const scope: TenantScope = { pool, active: true };
   return tenantScope.run(scope, async () => {
-    const client = await pool.connect();
+    let client: pg.PoolClient;
+    try {
+      client = await pool.connect();
+    } catch (cause) {
+      scope.active = false;
+      throw new DatabaseUnavailableError({ cause });
+    }
     // pg-pool removes its own 'error' listener while a client is checked out, so without one a dropped
     // connection (server restart, pg_terminate_backend, idle-in-transaction timeout) while the callback is
     // awaiting something that is not a query would be an uncaught exception. Remember the failure instead.
@@ -347,6 +376,7 @@ export async function createDatabase(
   ];
   if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const defaults = resolveTenantTimeouts(options);
+  const groups = options.groupRoles ?? DEFAULT_GROUP_ROLES;
   const app = makePool(config.DATABASE_URL, options);
   const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
   try {
@@ -355,8 +385,8 @@ export async function createDatabase(
       readPosture(systemPool),
     ]);
     const problems = [
-      ...evaluatePosture(appPosture, 'tt_app'),
-      ...evaluatePosture(systemPosture, 'tt_system'),
+      ...evaluatePosture(appPosture, groups.app, 'tt_app'),
+      ...evaluatePosture(systemPosture, groups.system, 'tt_system'),
     ];
     if (appPosture.user === systemPosture.user) {
       problems.push('the app and system pools must connect as different users');
@@ -369,7 +399,7 @@ export async function createDatabase(
   return {
     app,
     systemPool,
-    system: createSystemApi(systemPool),
+    system: createSystemApi(systemPool, defaults),
     withTenant: async (agencyId, userId, fn, opts) =>
       withTenantOn(
         app,

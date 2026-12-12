@@ -7,10 +7,59 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
+  `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
+  bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.
+- `SESSION_SECRET` and `SESSION_SECRET_PREVIOUS`: the entropy rules now apply to every encoding (16 different
+  characters, 16 different byte values when it decodes to 32 bytes or more, no repetition of a unit of up to 16
+  characters). Secrets such as `p` x 63 + `q`, `Passw0rd` x 6 or `0102` x 16 are refused.
+- The test suite no longer alters the cluster-wide `tt_app` and `tt_system` roles or the shared test logins (a rare
+  failure of `npm test` came from that); a failed harness start drops its throwaway database.
+- The quotas have their own errors and messages: HTTP 429 `invite_pending_quota`, `invite_rate_quota` (with
+  `Retry-After`) and `agency_quota` (migration `0012`) replace `quota_exceeded`.
+- `package-lock.json` no longer lists `packages/providers` or `@aws-sdk`.
+- The "test identity provider exemption" warning appears only for a non-Cognito issuer; every `/api` response, the
+  health check included, is `Cache-Control: no-store`, and an unknown `/api` path is a JSON 404; agency names refuse
+  (API) and lose (migration `0011`, `normalize_name()`) Unicode bidirectional control characters.
+
+### Changed
+
+- Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
+  `IdentityProvider` port, the Cognito adapter, `packages/providers`, the AWS SDK dependency, `COGNITO_USER_POOL_ID`
+  and `AWS_REGION` are removed, and the invite API no longer returns `identityProvider`. Invitees sign up
+  themselves, then accept the link.
+- Secure cookies are named `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`; a request that
+  repeats one of our cookie names is refused. Everyone is signed out once when this ships.
+- A production build (`NODE_ENV=production`) refuses a non-Cognito issuer unless `TT_ENV=test` and
+  `TT_ALLOW_TEST_ISSUER=1`, with a warning at every start.
+- `SESSION_SECRET` must be at least 32 bytes decoded or 43 characters with 16 distinct ones; sessions that were
+  sealed with a weaker secret stop working once it is replaced.
+- ID tokens with several audiences need `azp` equal to the client id.
+- `npm test` no longer includes the build-output guard; `npm run test:build` runs it after `npm run build` and fails
+  when there is no build.
+
 ### Added
 
+- Quotas (migration `0008`): 50 pending invites per agency, 20 invites per user per hour, 5 agencies per user, as
+  HTTP 429 (`quota_exceeded` at the time; since review round 4 `invite_pending_quota`, `invite_rate_quota` and
+  `agency_quota`).
+- Sign-out revokes the user's sessions everywhere (`users.sessions_valid_after`, migration `0010`); `AUTH_LOGOUT_URL`
+  for the Cognito hosted-UI logout; `SESSION_SECRET_PREVIOUS` for rotation; `DB_CONNECTION_TIMEOUT_MS` and lock and
+  statement timeouts on system calls (503 with `Retry-After`); the members API and team page show whether an email
+  is verified (migration `0009` also keeps a verified email from being replaced by an unverified one); NUL bytes and
+  lone surrogates in input give 400; `favicon.ico`.
+
+- M1b: OIDC sign-in (authorization code, PKCE, state, nonce), sealed session cookies, CSRF Origin checks and
+  security headers; JSON API for me, agencies, members, invites and role enforcement; pages `/`, `/onboarding`,
+  `/team` and `/invite/[token]` with an agency switcher, sign-out and a live-messaging-disabled banner;
+  test-only OIDC provider and Playwright e2e suite
+  (`npm run e2e`) with a CI job. Invite email delivery is not implemented; the invite link is shown once.
+- Agency names made only of invisible characters are rejected (migration `0006`), plus `system_get_user`
+  (migration `0007`).
 - M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
-  `packages/providers`, `db/migrations`, `infra` placeholder).
+  `db/migrations`, `infra` placeholder).
 - Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
 - `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
   checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration

@@ -1,0 +1,48 @@
+import { getAgency, isDomainError, type AgencyView, type MembershipSummary } from '@texttorta/core';
+import { headers } from 'next/headers';
+import { getApp, type App } from './app';
+import { authenticate, selectedAgencyId, type SessionUser } from './auth';
+
+export interface Viewer {
+  app: App;
+  user: SessionUser;
+  memberships: MembershipSummary[];
+  /** The active agency with the viewer's role and the live-sending flag, read from the database now. */
+  active: AgencyView | null;
+  /**
+   * The browser still names an agency (selected earlier) that the user cannot use now, and they have no
+   * other: removed from it, or the cookie was forged. Pages then answer 403.
+   */
+  lostAccess: boolean;
+}
+
+/**
+ * The signed-in user for a server-rendered page, or null. Everything is read from the database for this
+ * request: the session cookie only names the user. The selected-agency cookie is a hint that must match a
+ * current membership.
+ */
+export async function getViewer(): Promise<Viewer | null> {
+  const app = await getApp();
+  const cookieHeader = (await headers()).get('cookie');
+  const user = await authenticate(app, cookieHeader);
+  if (user === null) return null;
+  const memberships = await app.db.system.listMemberships(user.userId);
+  const selected = selectedAgencyId(app, cookieHeader);
+  const chosen = memberships.find((m) => m.agencyId === selected) ?? memberships[0];
+  let active: AgencyView | null = null;
+  if (chosen !== undefined) {
+    try {
+      active = await getAgency(app.db, { userId: user.userId, agencyId: chosen.agencyId });
+    } catch (error) {
+      // Removed between the two reads: treated as no access to that agency.
+      if (!(isDomainError(error) && error.code === 'forbidden')) throw error;
+    }
+  }
+  return {
+    app,
+    user,
+    memberships,
+    active,
+    lostAccess: active === null && selected !== null && memberships.length === 0,
+  };
+}

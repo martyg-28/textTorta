@@ -1,0 +1,4 @@
+# Test-only fixture value (base64 of the text "foobarbazqux1234567890abc..."), never a real secret.
+# It was committed in 81395e6 and has since been replaced by a value generated at test time.
+81395e662a9e136e83b52033fdbab9bb9feb6658:apps/web/lib/startup.test.ts:generic-api-key:24
+81395e662a9e136e83b52033fdbab9bb9feb6658:e2e/tests/security.spec.ts:generic-api-key:181

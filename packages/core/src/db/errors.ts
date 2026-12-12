@@ -17,6 +17,9 @@ export const DOMAIN_ERROR_CODES = [
   'email_not_ascii',
   'email_not_verified',
   'reserved_audit_action',
+  'invite_pending_quota',
+  'invite_rate_quota',
+  'agency_quota',
   'token_taken',
   'serialization_failure',
   'deadlock_detected',
@@ -27,11 +30,14 @@ export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 /** An expected, user-attributable failure. Messages never contain emails, tokens or phone numbers. */
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
+  /** For a rate quota: whole seconds until the operation may succeed again (computed by the database). */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(code: DomainErrorCode, options?: ErrorOptions) {
+  constructor(code: DomainErrorCode, options?: ErrorOptions & { retryAfterSeconds?: number }) {
     super(code, options);
     this.name = 'DomainError';
     this.code = code;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
   }
 }
 
@@ -59,6 +65,23 @@ export class RetryableError extends DomainError {
   }
 }
 
+/**
+ * The database could not be reached in time: no connection became free within the connection timeout, or
+ * the connection could not be made or dropped while being made. Nothing was run, so trying again is safe.
+ * The API answers 503 with Retry-After.
+ */
+export class DatabaseUnavailableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('database_unavailable', options);
+    this.name = 'DatabaseUnavailableError';
+  }
+}
+
+/** True for a DatabaseUnavailableError even when created by another copy of this module (see isDomainError). */
+export const isDatabaseUnavailable = (error: unknown): error is DatabaseUnavailableError =>
+  error instanceof DatabaseUnavailableError ||
+  (error instanceof Error && error.name === 'DatabaseUnavailableError');
+
 /** True for an error `withTenantRetry` retries. */
 export const isRetryable = (error: unknown): error is RetryableError =>
   error instanceof RetryableError;
@@ -74,12 +97,20 @@ const isDomainCode = (value: string): value is DomainErrorCode =>
 
 /**
  * Translate database failures into DomainError: SQLSTATE TT001/TT002 raised by our functions and
- * triggers, the unique violations on the agency slug and the invite token hash, and the transient
- * concurrency failures (40001, 40P01, 55P03) as RetryableError. Anything else is returned unchanged.
+ * triggers, the unique violations on the agency slug and the invite token hash, text the database cannot
+ * store (22021, 22P05) as invalid_input, and the transient concurrency failures (40001, 40P01, 55P03) as
+ * RetryableError. Anything else is returned unchanged.
  */
 export function mapPgError(error: unknown): unknown {
   if (!(error instanceof pg.DatabaseError)) return error;
   if ((error.code === 'TT001' || error.code === 'TT002') && isDomainCode(error.message)) {
+    if (error.message === 'invite_rate_quota') {
+      // The database puts the seconds until the oldest counted invite leaves the window in DETAIL.
+      const seconds = Number(error.detail);
+      return new DomainError(error.message, {
+        retryAfterSeconds: Number.isInteger(seconds) && seconds > 0 ? seconds : 1,
+      });
+    }
     return new DomainError(error.message);
   }
   if (error.code === '23505' && error.constraint === 'agencies_slug_key') {
@@ -88,9 +119,30 @@ export function mapPgError(error: unknown): unknown {
   if (error.code === '23505' && error.constraint === 'invites_token_hash_key') {
     return new DomainError('token_taken');
   }
+  // Text the database cannot hold (a NUL, bytes that are not UTF-8, a \u0000 escape in JSON): the caller
+  // sent bad input. Normally refused earlier (see isCleanText); this is the backstop.
+  if (error.code === '22021' || error.code === '22P05') return new DomainError('invalid_input');
   const retryable = error.code === undefined ? undefined : RETRYABLE_SQLSTATES[error.code];
   if (retryable !== undefined && error.code !== undefined) {
     return new RetryableError(retryable, error.code, { cause: error });
   }
   return error;
+}
+
+/**
+ * True for a DomainError (or RetryableError) even when it was created by another copy of this module.
+ * A bundler can instantiate this package once per layer (Next.js builds server components and route handlers
+ * separately and shares the process-wide database through globalThis), so `instanceof` can be false for an
+ * error thrown by the same code. Web code must use this guard, never `instanceof DomainError`.
+ */
+export function isDomainError(error: unknown): error is DomainError {
+  if (error instanceof DomainError) return true;
+  if (!(error instanceof Error)) return false;
+  const { name } = error;
+  const { code } = error as { code?: unknown };
+  return (
+    (name === 'DomainError' || name === 'RetryableError') &&
+    typeof code === 'string' &&
+    (DOMAIN_ERROR_CODES as readonly string[]).includes(code)
+  );
 }

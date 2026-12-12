@@ -7,4 +7,8 @@ describe('GET /api/health', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: 'ok' });
   });
+
+  it('H6: is never cached', () => {
+    expect(GET().headers.get('cache-control')).toBe('no-store');
+  });
 });

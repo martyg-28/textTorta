@@ -1,0 +1,106 @@
+import { NextRequest } from 'next/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { proxy } from './proxy';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('proxy security headers', () => {
+  it('sets the headers on every response, with a fresh nonce each time', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const a = proxy(new NextRequest('http://127.0.0.1:3000/team'));
+    const b = proxy(new NextRequest('http://127.0.0.1:3000/api/me'));
+    const csp = a.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('unsafe-eval');
+    expect(csp).toMatch(/script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'strict-dynamic'/);
+    expect(a.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(a.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(a.headers.get('x-frame-options')).toBe('DENY');
+    expect(b.headers.get('content-security-policy')).not.toBe(csp);
+  });
+
+  it('allows unsafe-eval outside production only (the development server needs it)', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('TT_ENV', 'development');
+    expect(
+      proxy(new NextRequest('http://127.0.0.1:3000/')).headers.get('content-security-policy'),
+    ).toContain('unsafe-eval');
+  });
+
+  it('passes the nonce to the page through the request headers', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const res = proxy(new NextRequest('http://127.0.0.1:3000/'));
+    const forwarded = res.headers.get('x-middleware-request-content-security-policy') ?? '';
+    const nonce = /'nonce-([^']+)'/.exec(forwarded)?.[1];
+    expect(nonce).toBeDefined();
+    expect(res.headers.get('content-security-policy')).toContain(`'nonce-${nonce}'`);
+  });
+
+  it('H6: every /api response is no-store, pages are left alone', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    for (const path of ['/api/health', '/api/me', '/api/nothing-here', '/api']) {
+      expect(
+        proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).headers.get('cache-control'),
+      ).toBe('no-store');
+    }
+    expect(
+      proxy(new NextRequest('http://127.0.0.1:3000/team')).headers.get('cache-control'),
+    ).toBeNull();
+  });
+});
+
+describe('H1: a path that cannot be decoded is a 400 from the proxy, with the headers', () => {
+  const BAD = [
+    '/api/agencies/%zz',
+    '/api/agencies/%ED%A0%80/members',
+    '/invite/%zz',
+    '/api/agencies/00000000-0000-4000-8000-000000000000/members/%zz',
+    '/api/agencies/00000000-0000-4000-8000-000000000000/invites/%E0%A4%A',
+    '/api/agencies/%00',
+    '/team/%',
+  ];
+
+  it.each(BAD)(
+    'answers 400 JSON for %s when it is under /api, a plain page otherwise',
+    async (path) => {
+      vi.stubEnv('NODE_ENV', 'production');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const res = proxy(new NextRequest(`http://127.0.0.1:3000${path}`));
+      expect(res.status).toBe(400);
+      expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
+      if (path.startsWith('/api/')) {
+        expect(res.headers.get('content-type')).toMatch(/application\/json/);
+        expect(await res.json()).toEqual({
+          error: { code: 'invalid_input', message: 'The request is invalid.' },
+        });
+      } else {
+        expect(res.headers.get('content-type')).toMatch(/text\/plain/);
+        expect(await res.text()).toBe('Bad Request\n');
+      }
+      // Exactly one structured line, and never the path itself.
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0]?.[0]);
+      expect(JSON.parse(line)).toMatchObject({ level: 'warn', status: 400, method: 'GET' });
+      expect(line).not.toContain('agencies');
+      expect(line).not.toContain('invite');
+      warn.mockRestore();
+    },
+  );
+
+  it('lets well-formed paths through, encoded or not', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    for (const path of [
+      '/api/agencies/abc',
+      '/invite/a%20b',
+      '/invite/%E2%82%AC',
+      '/api/me?x=%zz',
+    ]) {
+      expect(proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).status, path).toBe(200);
+    }
+  });
+});
