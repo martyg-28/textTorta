@@ -20,12 +20,44 @@ const postgresUrl = z
     { message: 'must be a postgres:// URL with a host and a database name' },
   );
 
-/** Variables every runtime process (web, worker) needs. No defaults for secrets. */
-export const runtimeConfigSchema = z.object({
-  TT_ENV: z.enum(TT_ENVS),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  DATABASE_URL: postgresUrl,
-});
+/** Database users a runtime process must never connect as: the migration owner and the superuser. */
+export const FORBIDDEN_RUNTIME_DB_USERS = ['tt_owner', 'postgres'] as const;
+
+/** The (decoded) user name in a postgres:// URL, or '' when there is none. */
+export function databaseUserOf(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).username);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Variables every runtime process (web, worker) needs. No defaults for secrets.
+ * DATABASE_URL is the `tt_app` login (tenant-scoped work); DATABASE_URL_SYSTEM is the `tt_system`
+ * login (enumerated cross-tenant functions only). In production neither may connect as the
+ * migration owner or the superuser.
+ */
+export const runtimeConfigSchema = z
+  .object({
+    TT_ENV: z.enum(TT_ENVS),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+    DATABASE_URL: postgresUrl,
+    DATABASE_URL_SYSTEM: postgresUrl,
+  })
+  .superRefine((value, ctx) => {
+    if (value.TT_ENV !== 'production') return;
+    for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+      const user = databaseUserOf(value[key]).toLowerCase();
+      if ((FORBIDDEN_RUNTIME_DB_USERS as readonly string[]).includes(user)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: 'must not connect as the migration owner or a superuser in production',
+        });
+      }
+    }
+  });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI: the owner connection to the application database. */
@@ -42,6 +74,17 @@ export const adminConfigSchema = z.object({
   DATABASE_URL_ADMIN: postgresUrl,
 });
 export type AdminConfig = z.infer<typeof adminConfigSchema>;
+
+/**
+ * Variables for `npm run db:provision-logins`: an admin or owner connection (needs CREATEROLE) plus the
+ * two runtime URLs, whose user names and passwords define the login roles to create or update.
+ */
+export const provisionConfigSchema = z.object({
+  DATABASE_URL_ADMIN: postgresUrl,
+  DATABASE_URL: postgresUrl,
+  DATABASE_URL_SYSTEM: postgresUrl,
+});
+export type ProvisionConfig = z.infer<typeof provisionConfigSchema>;
 
 export class ConfigError extends Error {
   readonly issues: readonly string[];
@@ -85,4 +128,8 @@ export function loadOwnerConfig(env: Env = process.env): OwnerConfig {
 
 export function loadAdminConfig(env: Env = process.env): AdminConfig {
   return parseEnv(adminConfigSchema, env);
+}
+
+export function loadProvisionConfig(env: Env = process.env): ProvisionConfig {
+  return parseEnv(provisionConfigSchema, env);
 }

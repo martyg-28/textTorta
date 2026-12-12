@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadAdminConfig, loadOwnerConfig, loadRuntimeConfig } from './index';
+import {
+  ConfigError,
+  databaseUserOf,
+  loadAdminConfig,
+  loadOwnerConfig,
+  loadProvisionConfig,
+  loadRuntimeConfig,
+} from './index';
 
 const valid = {
   TT_ENV: 'test',
-  DATABASE_URL: 'postgres://u:p@localhost:5432/db',
+  DATABASE_URL: 'postgres://tt_app_login:p@localhost:5432/db',
+  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@localhost:5432/db',
 };
 
 describe('config', () => {
@@ -93,5 +101,58 @@ describe('admin config', () => {
     expect(loadAdminConfig({ DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres' })).toEqual({
       DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres',
     });
+  });
+
+  it('requires DATABASE_URL_SYSTEM', () => {
+    expect(() => loadRuntimeConfig({ TT_ENV: 'test', DATABASE_URL: valid.DATABASE_URL })).toThrow(
+      /DATABASE_URL_SYSTEM: missing/,
+    );
+  });
+
+  describe('production database users', () => {
+    const prod = { ...valid, TT_ENV: 'production' };
+
+    it('accepts non-owner runtime logins', () => {
+      expect(loadRuntimeConfig(prod).TT_ENV).toBe('production');
+    });
+
+    it.each(['tt_owner', 'postgres', 'TT_OWNER', 'Postgres'])(
+      'rejects a runtime URL whose user is %s',
+      (user) => {
+        const url = `postgres://${user}:p@localhost:5432/db`;
+        expect(() => loadRuntimeConfig({ ...prod, DATABASE_URL: url })).toThrow(
+          /DATABASE_URL: invalid/,
+        );
+        expect(() => loadRuntimeConfig({ ...prod, DATABASE_URL_SYSTEM: url })).toThrow(
+          /DATABASE_URL_SYSTEM: invalid/,
+        );
+      },
+    );
+
+    it('rejects a percent-encoded forbidden user without echoing the URL', () => {
+      let message = '';
+      try {
+        loadRuntimeConfig({ ...prod, DATABASE_URL: 'postgres://tt%5Fowner:hunter2@h:5432/db' });
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toMatch(/DATABASE_URL: invalid/);
+      expect(message).not.toContain('hunter2');
+    });
+
+    it('allows the owner user outside production (local development)', () => {
+      const url = 'postgres://tt_owner:p@localhost:5432/db';
+      expect(loadRuntimeConfig({ ...valid, DATABASE_URL: url }).DATABASE_URL).toBe(url);
+    });
+  });
+
+  it('decodes the user of a database URL', () => {
+    expect(databaseUserOf('postgres://a%2Fb:p@h/db')).toBe('a/b');
+    expect(databaseUserOf('not a url')).toBe('');
+  });
+
+  it('requires all three URLs to provision logins', () => {
+    expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_ADMIN: missing/);
+    expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_SYSTEM: missing/);
   });
 });

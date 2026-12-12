@@ -27,6 +27,13 @@ async function writeMigrations(dir: string, files: Record<string, string>): Prom
   for (const [name, sql] of Object.entries(files)) await writeFile(path.join(dir, name), sql);
 }
 
+const REAL_MIGRATIONS = [
+  '0001_baseline.sql',
+  '0002_roles.sql',
+  '0003_tenancy_tables.sql',
+  '0004_system_functions.sql',
+];
+
 const FIXTURE = {
   '0001_create_a.sql': 'CREATE TABLE a (id integer PRIMARY KEY);',
   '0002_create_b.sql': 'CREATE TABLE b (id integer PRIMARY KEY);',
@@ -61,7 +68,7 @@ describe('migration runner (real PostgreSQL)', () => {
   it('migrates a fresh database from zero with the real baseline and installs the extensions', async () => {
     const db = await freshDb();
     const result = await migrate({ databaseUrl: db.url });
-    expect(result.applied).toEqual(['0001_baseline.sql']);
+    expect(result.applied).toEqual(REAL_MIGRATIONS);
     const ext = await query<{ extname: string }>(
       db.url,
       "SELECT extname FROM pg_extension WHERE extname IN ('pgcrypto','pg_trgm') ORDER BY extname",
@@ -71,7 +78,7 @@ describe('migration runner (real PostgreSQL)', () => {
       db.url,
       'SELECT version, name, checksum FROM schema_migrations',
     );
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(REAL_MIGRATIONS.length);
     expect(rows[0]).toMatchObject({ version: 1, name: 'baseline' });
     expect(rows[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -177,7 +184,7 @@ describe('db:create helper (real PostgreSQL)', () => {
       const second = await createDatabaseIfMissing(admin.DATABASE_URL_ADMIN, throwaway.url);
       expect(second).toEqual({ name: throwaway.name, created: false });
       const result = await migrate({ databaseUrl: throwaway.url });
-      expect(result.applied).toEqual(['0001_baseline.sql']);
+      expect(result.applied).toEqual(REAL_MIGRATIONS);
     } finally {
       await throwaway.drop();
     }
