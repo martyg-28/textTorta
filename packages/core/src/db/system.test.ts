@@ -24,7 +24,14 @@ function recordingPool(): { pool: pg.Pool; log: Recorded[]; released: unknown[] 
       if (text.startsWith('select o_user_id')) {
         return Promise.resolve({
           command: 'SELECT',
-          rows: [{ o_user_id: 'id', o_email: 'a@example.com', o_email_verified: true }],
+          rows: [
+            {
+              o_user_id: 'id',
+              o_email: 'a@example.com',
+              o_email_verified: true,
+              o_sessions_valid_after_ms: '-Infinity',
+            },
+          ],
         });
       }
       return Promise.resolve({ command: 'SELECT', rows: [] });

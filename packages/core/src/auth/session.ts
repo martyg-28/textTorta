@@ -15,6 +15,8 @@ export interface Session {
   userId: string;
   /** Unix seconds. */
   expiresAt: number;
+  /** Issue time in Unix milliseconds (sessions sealed before it existed fall back to iat * 1000). */
+  issuedAtMs: number;
 }
 
 const nowSeconds = (now: Date): number => Math.floor(now.getTime() / 1000);
@@ -25,7 +27,11 @@ const nowSeconds = (now: Date): number => Math.floor(now.getTime() / 1000);
  */
 export function createSession(secret: string, userId: string, now: Date = new Date()): string {
   const iat = nowSeconds(now);
-  return seal({ uid: userId, iat, exp: iat + SESSION_TTL_SECONDS }, secret, SESSION_PURPOSE);
+  return seal(
+    { uid: userId, iat, iatMs: now.getTime(), exp: iat + SESSION_TTL_SECONDS },
+    secret,
+    SESSION_PURPOSE,
+  );
 }
 
 /** The session, or null when the value is missing, forged, altered, sealed with another secret or expired. */
@@ -37,13 +43,19 @@ export function readSession(
   if (value === undefined || value === '') return null;
   const payload = open(value, secret, SESSION_PURPOSE);
   if (payload === null) return null;
-  const { uid, iat, exp } = payload;
+  const { uid, iat, exp, iatMs } = payload;
   if (!isUuid(uid) || typeof iat !== 'number' || typeof exp !== 'number') return null;
   if (!Number.isInteger(iat) || !Number.isInteger(exp)) return null;
   if (exp - iat > SESSION_TTL_SECONDS || exp <= nowSeconds(now) || iat > nowSeconds(now) + 60) {
     return null;
   }
-  return { userId: uid.toLowerCase(), expiresAt: exp };
+  // iatMs is finer than iat (so a sign-in right after a sign-out is not mistaken for the old session) and
+  // must agree with it; a missing or inconsistent value falls back to the coarse one.
+  const issuedAtMs =
+    typeof iatMs === 'number' && Number.isInteger(iatMs) && Math.floor(iatMs / 1000) === iat
+      ? iatMs
+      : iat * 1000;
+  return { userId: uid.toLowerCase(), expiresAt: exp, issuedAtMs };
 }
 
 export interface FlowState {

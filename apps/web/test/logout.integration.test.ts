@@ -1,0 +1,90 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { GET as meGet } from '../app/api/me/route';
+import { POST as logoutPost } from '../app/api/auth/logout/route';
+import { call, startHarness, type ApiHarness } from './harness';
+
+const USER = { sub: 'logout-user-1', email: 'logout.user@example.com', emailVerified: true };
+
+describe('G2: sign-out revokes the session on every device', () => {
+  let h: ApiHarness;
+
+  beforeAll(async () => {
+    h = await startHarness({ idp: true });
+  });
+  afterAll(async () => {
+    await h.close();
+  });
+
+  const me = (cookie: string) => call(meGet, '/api/me', { cookie });
+
+  it('after sign-out the old cookie gets 401 on /api/me, even when replayed from another device', async () => {
+    const first = await h.signIn(USER);
+    const second = await h.signIn(USER); // a second device with its own, still valid, cookie
+    expect((await me(first.cookie)).status).toBe(200);
+    expect((await me(second.cookie)).status).toBe(200);
+
+    const out = await call(logoutPost, '/api/auth/logout', {
+      method: 'POST',
+      cookie: first.cookie,
+    });
+    expect(out.status).toBe(303);
+
+    expect((await me(first.cookie)).status).toBe(401);
+    expect((await me(second.cookie)).status).toBe(401);
+  });
+
+  it('a new sign-in works straight after sign-out, in the same second', async () => {
+    const old = await h.signIn(USER);
+    await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: old.cookie });
+    const fresh = await h.signIn(USER);
+    expect(fresh.cookie).not.toBe('');
+    expect((await me(fresh.cookie)).status).toBe(200);
+    expect((await me(old.cookie)).status).toBe(401);
+  });
+
+  it('signing out is per user: another user keeps their session', async () => {
+    const a = await h.signIn(USER);
+    const b = await h.signIn({
+      sub: 'logout-user-2',
+      email: 'other.user@example.com',
+      emailVerified: true,
+    });
+    await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: a.cookie });
+    expect((await me(a.cookie)).status).toBe(401);
+    expect((await me(b.cookie)).status).toBe(200);
+  });
+
+  it('a request with no valid session still signs out locally and revokes nothing', async () => {
+    const live = await h.signIn(USER);
+    const out = await call(logoutPost, '/api/auth/logout', { method: 'POST' });
+    expect(out.status).toBe(303);
+    expect(out.setCookies.every((c) => /Max-Age=0/.test(c))).toBe(true);
+    expect((await me(live.cookie)).status).toBe(200);
+  });
+
+  it('every session cookie in a request with duplicates is ended', async () => {
+    const a = await h.signIn(USER);
+    const b = await h.signIn(USER);
+    const both = `${a.cookie}; ${b.cookie}`;
+    await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: both });
+    expect((await me(a.cookie)).status).toBe(401);
+    expect((await me(b.cookie)).status).toBe(401);
+  });
+
+  it('a database failure during sign-out is an error, not a silent success', async () => {
+    const live = await h.signIn(USER);
+    const original = h.app.db.system.revokeSessions;
+    h.app.db.system.revokeSessions = () => Promise.reject(new Error('db down'));
+    try {
+      const out = await call(logoutPost, '/api/auth/logout', {
+        method: 'POST',
+        cookie: live.cookie,
+      });
+      expect(out.status).toBe(500);
+      expect(out.setCookies).toEqual([]);
+    } finally {
+      h.app.db.system.revokeSessions = original;
+    }
+    expect((await me(live.cookie)).status).toBe(200);
+  });
+});

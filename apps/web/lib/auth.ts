@@ -37,7 +37,11 @@ export async function authenticate(
   if (jar.hasDuplicate()) return null;
   const session = readSession(jar.get(namesOf(app).session), verificationSecrets(app.auth));
   if (session === null) return null;
-  return app.db.system.getUser(session.userId);
+  const user = await app.db.system.getUser(session.userId);
+  if (user === null) return null;
+  // Signing out sets a cut-off for the user: a session issued at or before it is revoked on every device.
+  if (session.issuedAtMs <= user.sessionsValidAfterMs) return null;
+  return { userId: user.userId, email: user.email, emailVerified: user.emailVerified };
 }
 
 /** True when the request carries the sign-in flow cookie more than once. */
@@ -56,6 +60,8 @@ export function selectedAgencyId(app: App, cookieHeader: string | null): string 
   const value = parseCookies(cookieHeader).get(namesOf(app).agency);
   return isUuid(value) ? value.toLowerCase() : null;
 }
+
+export const sessionCookieName = (app: App): string => namesOf(app).session;
 
 export const sessionCookie = (app: App, value: string): string =>
   serializeCookie(namesOf(app).session, value, {

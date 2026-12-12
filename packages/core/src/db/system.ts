@@ -38,10 +38,19 @@ export interface SystemApi {
     email: string,
     emailVerified: boolean,
   ): Promise<{ userId: string; email: string; emailVerified: boolean }>;
-  /** The user's current email and verified flag, or null when no such user exists (never the auth subject). */
-  getUser(
-    userId: string,
-  ): Promise<{ userId: string; email: string; emailVerified: boolean } | null>;
+  /**
+   * The user's current email and verified flag, or null when no such user exists (never the auth subject).
+   * `sessionsValidAfterMs` is the sign-out cut-off in Unix milliseconds (-Infinity when there is none): a
+   * session issued at or before it is revoked.
+   */
+  getUser(userId: string): Promise<{
+    userId: string;
+    email: string;
+    emailVerified: boolean;
+    sessionsValidAfterMs: number;
+  } | null>;
+  /** Revoke every session of the user issued before now (sign-out everywhere). False when no such user. */
+  revokeSessions(userId: string): Promise<boolean>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
   createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
@@ -125,15 +134,36 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async getUser(userId) {
-      const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
+      const rows = await call<{
+        o_user_id: string;
+        o_email: string;
+        o_email_verified: boolean;
+        o_sessions_valid_after_ms: number | string;
+      }>(
         pool,
         timeouts,
-        'select o_user_id, o_email, o_email_verified from system_get_user($1)',
+        'select o_user_id, o_email, o_email_verified, o_sessions_valid_after_ms from system_get_user($1)',
         [userId],
       );
       const row = rows[0];
       if (!row) return null;
-      return { userId: row.o_user_id, email: row.o_email, emailVerified: row.o_email_verified };
+      return {
+        userId: row.o_user_id,
+        email: row.o_email,
+        emailVerified: row.o_email_verified,
+        // node-postgres returns float8 as a number, but '-Infinity' arrives as a string on some versions.
+        sessionsValidAfterMs: Number(row.o_sessions_valid_after_ms),
+      };
+    },
+
+    async revokeSessions(userId) {
+      const rows = await call<{ revoked: boolean }>(
+        pool,
+        timeouts,
+        'select system_revoke_sessions($1) as revoked',
+        [userId],
+      );
+      return rows[0]?.revoked === true;
     },
 
     async listMemberships(userId) {

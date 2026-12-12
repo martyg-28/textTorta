@@ -855,6 +855,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'system_get_user',
     'system_list_memberships',
     'system_lookup_invite',
+    'system_revoke_sessions',
     'system_upsert_user',
   ];
   const APP_FUNCTIONS = [
@@ -967,6 +968,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
       const calls = [
         ['select * from system_upsert_user($1, $2, $3)', ['s', 'e@example.com', true]],
         ['select * from system_get_user($1)', [aOwner.userId]],
+        ['select system_revoke_sessions($1)', [aOwner.userId]],
         ['select * from system_list_memberships($1)', [aOwner.userId]],
         ['select system_create_agency($1, $2, $3)', [aOwner.userId, 'n', 'nn']],
         ['select * from system_lookup_invite($1)', [Buffer.alloc(32)]],

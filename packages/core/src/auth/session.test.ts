@@ -48,10 +48,14 @@ describe('session cookie', () => {
   it('round-trips the user id and an 8 hour expiry, and holds nothing else', () => {
     const value = createSession(SECRET, USER, T0);
     const session = readSession(value, SECRET, after(10));
-    expect(session).toEqual({ userId: USER, expiresAt: T0.getTime() / 1000 + 8 * 3600 });
+    expect(session).toEqual({
+      userId: USER,
+      issuedAtMs: T0.getTime(),
+      expiresAt: T0.getTime() / 1000 + 8 * 3600,
+    });
     expect(SESSION_TTL_SECONDS).toBe(28_800);
     const payload = open(value, SECRET, 'session');
-    expect(Object.keys(payload ?? {}).sort()).toEqual(['exp', 'iat', 'uid']);
+    expect(Object.keys(payload ?? {}).sort()).toEqual(['exp', 'iat', 'iatMs', 'uid']);
     expect(value).not.toContain(USER);
   });
 
@@ -301,5 +305,34 @@ describe('G3: __Host- cookie names', () => {
     expect(parseCookies('__Host-tt_session=a; other=1; other=2').hasDuplicate()).toBe(false);
     expect(parseCookies('tt_agency=a; tt_agency=a').hasDuplicate()).toBe(true);
     expect(parseCookies('tt_oidc_flow=a; tt_oidc_flow=b').hasDuplicate()).toBe(true);
+  });
+});
+
+describe('G2: the session carries a millisecond issue time', () => {
+  const secret = 'k'.repeat(10) + 'Zx9Qw2Lm5Rt8Vb3Nc6Hd1Jf4Ga7Se0Yu'.repeat(2);
+  const uid = '11111111-1111-4111-8111-111111111111';
+
+  it('createSession seals iatMs and readSession returns it', () => {
+    const now = new Date('2026-01-01T00:00:00.789Z');
+    const session = readSession(createSession(secret, uid, now), secret, now);
+    expect(session?.issuedAtMs).toBe(now.getTime());
+  });
+
+  it('a session sealed without iatMs falls back to the whole second', () => {
+    const now = new Date('2026-01-01T00:00:10.000Z');
+    const iat = Math.floor(now.getTime() / 1000);
+    const legacy = seal({ uid, iat, exp: iat + SESSION_TTL_SECONDS }, secret, 'session');
+    expect(readSession(legacy, secret, now)?.issuedAtMs).toBe(iat * 1000);
+  });
+
+  it('an iatMs that disagrees with iat is not trusted', () => {
+    const now = new Date('2026-01-01T00:00:10.000Z');
+    const iat = Math.floor(now.getTime() / 1000);
+    const lying = seal(
+      { uid, iat, iatMs: now.getTime() + 5000, exp: iat + SESSION_TTL_SECONDS },
+      secret,
+      'session',
+    );
+    expect(readSession(lying, secret, now)?.issuedAtMs).toBe(iat * 1000);
   });
 });

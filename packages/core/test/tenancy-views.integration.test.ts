@@ -30,6 +30,7 @@ describe('system.getUser', () => {
       userId: u.userId,
       email: u.email,
       emailVerified: false,
+      sessionsValidAfterMs: -Infinity,
     });
     expect(await db.system.getUser('00000000-0000-4000-8000-000000000000')).toBeNull();
   });
@@ -39,6 +40,7 @@ describe('system.getUser', () => {
     expect(Object.keys((await db.system.getUser(u.userId)) ?? {}).sort()).toEqual([
       'email',
       'emailVerified',
+      'sessionsValidAfterMs',
       'userId',
     ]);
   });

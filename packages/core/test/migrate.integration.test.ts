@@ -37,6 +37,7 @@ const REAL_MIGRATIONS = [
   '0007_system_get_user.sql',
   '0008_quotas.sql',
   '0009_keep_verified_email.sql',
+  '0010_session_revocation.sql',
 ];
 
 const FIXTURE = {
