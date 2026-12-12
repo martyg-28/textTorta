@@ -47,11 +47,13 @@ $$;
 
 -- Weak form for operations that do not change membership (audit append): waits for any membership or
 -- invite change in progress in this agency and keeps the same lock order (agency first, then member
--- rows) as the strong form, so the two cannot deadlock.
+-- rows) as the strong form, so the two cannot deadlock. FOR SHARE conflicts with the exclusive form
+-- (FOR NO KEY UPDATE) but, like it, not with the FOR KEY SHARE that foreign-key inserts take. (FOR KEY
+-- SHARE would no longer wait for the exclusive form, so it cannot be used here.)
 CREATE FUNCTION internal_lock_agency_shared(p_agency_id uuid) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  PERFORM 1 FROM public.agencies a WHERE a.id = p_agency_id FOR KEY SHARE;
+  PERFORM 1 FROM public.agencies a WHERE a.id = p_agency_id FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'forbidden';
   END IF;

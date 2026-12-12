@@ -154,14 +154,24 @@ GRANT SELECT ON audit_log TO tt_app;
 
 -- Serialisation ------------------------------------------------------------------------------------
 -- Every change to who belongs to an agency, who may invite and which invites are pending starts by
--- calling this. FOR UPDATE makes such changes within one agency strictly sequential; the UPDATE that
+-- calling this. FOR NO KEY UPDATE makes such changes within one agency strictly sequential; the UPDATE that
 -- follows makes a REPEATABLE READ or SERIALIZABLE transaction that started before another one committed
 -- fail with SQLSTATE 40001 instead of deciding on a stale snapshot. Not executable by any runtime role;
 -- only the definer functions and triggers below call it.
+--
+-- Why NO KEY UPDATE and not FOR UPDATE: every insert into a table with a foreign key to agencies (a
+-- 200,000-row contact import, a campaign, a message) takes FOR KEY SHARE on the agency row. FOR UPDATE
+-- conflicts with FOR KEY SHARE, so an uncommitted membership change would block, and could deadlock with,
+-- every such insert for the whole agency. FOR NO KEY UPDATE conflicts with itself, FOR SHARE and FOR UPDATE
+-- but NOT with FOR KEY SHARE, so managers are still strictly serialised while foreign-key inserts flow.
+-- The change_seq bump is an UPDATE of a column in no unique index, which PostgreSQL also takes as NO KEY
+-- UPDATE (never UPDATE), so it does not block foreign-key inserts either. Keep it that way: never update
+-- agencies.id or agencies.slug (or any column in a unique index) inside these paths. A tiny advisory lock
+-- was the alternative; a row lock is preferred because it also drives the 40001 failure above.
 CREATE FUNCTION internal_lock_agency(p_agency_id uuid) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  PERFORM 1 FROM public.agencies a WHERE a.id = p_agency_id FOR UPDATE;
+  PERFORM 1 FROM public.agencies a WHERE a.id = p_agency_id FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'forbidden';
   END IF;
