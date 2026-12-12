@@ -44,9 +44,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `emailVerified`. `findUnprotectedTenantTables` is replaced by `findRlsProblems`. The services no longer
   normalise email addresses: the database does.
 - `changeRole` refuses a member changing their own role (`forbidden`).
+- `withTenant` runs `BEGIN ISOLATION LEVEL READ COMMITTED` with lock (5 s), idle-in-transaction (30 s) and
+  statement (30 s) timeouts, configurable per pool and per call. Serialization failures, deadlocks and lock
+  timeouts are `RetryableError`; `withTenantRetry` retries the whole callback a bounded number of times with
+  jittered backoff, and the services use it. `TenantClient` has a `role`.
+- Service functions turn malformed ids into `DomainError('invalid_input')`; `revokeInvite` was added.
 
 ### Security
 
+- Row-level security now verifies the actor: tenant policies pass only when `app.user_id` is an active
+  member of `app.agency_id` (helper `internal_actor_access()`); the no-actor variant is the explicit marker
+  `app.actor_kind = 'system'` and is read-only (separate FOR SELECT policies). A removed member, a member of
+  another agency or an empty user id reads nothing. `withTenant` also refuses non-members (`forbidden`) and
+  passes `client.role`.
+- `agencies` is readable by `tt_app` column by column, so new columns are not readable by default.
+- Runtime connection strings accept only `sslmode`, `sslrootcert`, `application_name` and `connect_timeout`
+  (`options` and every other parameter are refused); the posture check also requires the tenant settings to
+  be unset on a fresh connection and the group role to be inherited (`pg_has_role ... 'USAGE'`).
 - `tt_app` can no longer escalate from SQL: it has read-only table privileges, and invites, role changes,
   removals, agency rename and audit appends are `app_*` definer functions that derive agency and actor from
   `app.agency_id` / `app.user_id`, serialise on the agency row, re-check the actor and enforce the owner/admin
@@ -70,6 +84,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `withTenant` no longer resolves after the database rolled the transaction back (COMMIT answered with
+  ROLLBACK): it rejects with `TenantTransactionError`.
+- The agency lock is `FOR NO KEY UPDATE` (and `FOR SHARE` for the shared form), so foreign-key inserts
+  referencing an agency are not blocked by an uncommitted membership change.
+- A dropped connection while a `withTenant` callback awaits non-database work no longer raises an uncaught
+  exception; the client is discarded and the pool recovers.
+- Whitespace-only agency names (tabs, newlines) are rejected and all whitespace is trimmed; a duplicate
+  invite token hash is the domain error `token_taken`.
 - Logger redaction now covers Error message, stack and cause, child bindings, numeric values under
   phone keys, printf-style arguments, URL-encoded and prefixed numbers, and body-like keys at any depth;
   ISO timestamps, epoch milliseconds and Dates pass through untouched. Documented as best-effort.
