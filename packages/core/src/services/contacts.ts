@@ -60,7 +60,9 @@ export interface ListContactsInput {
   limit?: number | undefined;
 }
 
-function toFields(input: Partial<ContactInput>): Partial<ContactFields> {
+type ContactChanges = Partial<{ [K in keyof ContactInput]: ContactInput[K] | undefined }>;
+
+function toFields(input: ContactChanges): Partial<ContactFields> {
   const out: Partial<ContactFields> = {};
   if (input.phone !== undefined) out.phone = phoneArg(input.phone);
   for (const key of ['firstName', 'lastName', 'email', 'company', 'region'] as const) {
@@ -131,7 +133,7 @@ export async function updateContact(
   db: Database,
   actor: Actor,
   contactId: string,
-  changes: Partial<ContactInput>,
+  changes: ContactChanges,
 ): Promise<Contact> {
   const agencyId = uuidArg(actor.agencyId);
   const userId = uuidArg(actor.userId);

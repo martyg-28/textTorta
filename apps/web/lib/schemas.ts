@@ -1,4 +1,4 @@
-import { ROLES, hasNoBidiControls, isCleanText } from '@texttorta/core';
+import { DomainError, ROLES, hasNoBidiControls, isCleanText } from '@texttorta/core';
 import { z } from 'zod';
 
 /**
@@ -32,3 +32,58 @@ export const selectAgencySchema = z.object({ agencyId: text(36, 36).pipe(z.uuid(
 export const changeRoleSchema = z.object({ role: roleSchema }).strict();
 export const inviteSchema = z.object({ email: text(1, 320), role: roleSchema }).strict();
 export const acceptInviteSchema = z.object({ token: text(1, 256) }).strict();
+
+/** An optional contact text field: a string, or null to clear it. Length limits mirror the database. */
+const contactText = (max: number) => text(0, max).nullable();
+
+const contactFields = {
+  firstName: contactText(100),
+  lastName: contactText(100),
+  email: contactText(320),
+  company: contactText(200),
+  region: contactText(2),
+};
+
+export const createContactSchema = z
+  .object({ phone: text(1, 64), ...partialOf(contactFields) })
+  .strict();
+
+/** A change names at least one field; absent keys are left alone and null clears an optional field. */
+export const updateContactSchema = z
+  .object({ phone: text(1, 64).optional(), ...partialOf(contactFields) })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, { message: 'name at least one field' });
+
+function partialOf<T extends Record<string, z.ZodType>>(
+  shape: T,
+): { [K in keyof T]: z.ZodOptional<T[K]> } {
+  const out: Record<string, z.ZodType> = {};
+  for (const [key, schema] of Object.entries(shape)) out[key] = schema.optional();
+  return out as { [K in keyof T]: z.ZodOptional<T[K]> };
+}
+
+/** The list query string: only q, cursor and limit, each at most once. */
+export const listContactsQuerySchema = z
+  .object({
+    q: text(0, 100).optional(),
+    cursor: text(1, 600).optional(),
+    limit: z
+      .string()
+      .regex(/^[0-9]{1,3}$/)
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(100))
+      .optional(),
+  })
+  .strict();
+
+/** Parse a URL's query string with `schema`, refusing a repeated parameter. */
+export function parseQuery<S extends z.ZodType>(url: string, schema: S): z.output<S> {
+  const seen = new Set<string>();
+  const raw: Record<string, string> = {};
+  for (const [key, value] of new URL(url).searchParams) {
+    if (seen.has(key)) throw new DomainError('invalid_input');
+    seen.add(key);
+    raw[key] = value;
+  }
+  return schema.parse(raw);
+}
