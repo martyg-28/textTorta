@@ -5,7 +5,7 @@ import { ProvisionError, provisionLoginsFromEnv } from './provision-logins';
 async function main(): Promise<void> {
   const logger = createLogger({ level: 'info' });
   const names = await provisionLoginsFromEnv();
-  logger.info({ logins: names }, 'login roles provisioned');
+  logger.info('login roles provisioned', { login_count: names.length });
 }
 
 main().catch((error: unknown) => {

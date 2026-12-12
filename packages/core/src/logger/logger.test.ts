@@ -1,6 +1,19 @@
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { createLogger, maskPhone, redactPhones, withContext } from './index';
+import {
+  createLogger,
+  errorFieldsFor,
+  logError,
+  maskEmail,
+  maskPhone,
+  messageClass,
+  redactPhones,
+  withContext,
+  type LogFields,
+} from './index';
+
+/** Pass fields the type checker would refuse, to prove the run-time scrubber still holds behind it. */
+const loose = (fields: object): LogFields => fields as unknown as LogFields;
 
 function capture(): { lines: () => Record<string, unknown>[]; stream: Writable } {
   const chunks: string[] = [];
@@ -72,8 +85,8 @@ describe('logger', () => {
     const { stream, lines } = capture();
     const log = createLogger({ destination: stream });
     log.info(
-      { to: '+14155550123', body: 'secret text', nested: { phone: '4155550188' } },
       'sent to +14155550123',
+      loose({ to: '+14155550123', body: 'secret text', nested: { phone: '4155550188' } }),
     );
     const [line] = lines();
     expect(line?.msg).toBe('sent to ***0123');
@@ -103,28 +116,36 @@ describe('logger redaction hardening', () => {
 
   it('redacts phone numbers in Error message, stack and cause', () => {
     const { log, raw } = setup();
-    log.error(new Error(`failed sending to ${PHONE}`));
-    log.error({ err: new Error(`bad ${PHONE}`, { cause: new Error(`cause ${PHONE}`) }) }, 'oops');
+    logError(log, 'send failed', new Error(`failed sending to ${PHONE}`), { request_id: 'r1' });
+    log.error(
+      'oops',
+      loose({ err: new Error(`bad ${PHONE}`, { cause: new Error(`cause ${PHONE}`) }) }),
+    );
     expect(raw()).not.toContain('4155550123');
     expect(raw()).toContain('***0123');
   });
 
   it('redacts phone numbers in child bindings', () => {
     const { log, lines } = setup();
-    log.child({ to: PHONE, note: `x ${PHONE}` }).info('hi');
+    log.child(loose({ to: PHONE, note: `x ${PHONE}` })).info('hi');
     expect(JSON.stringify(lines())).not.toContain('4155550123');
   });
 
   it('masks numeric values under phone keys', () => {
     const { log, lines } = setup();
-    log.info({ phone: 14155550123 }, 'n');
+    log.info('n', loose({ phone: 14155550123 }));
     expect(lines()[0]?.phone).toBe('***0123');
   });
 
-  it('redacts printf-style arguments and the final formatted msg', () => {
+  it('does not interpret format directives in a message', () => {
+    const { log, lines } = setup();
+    log.info('100% %s %d done');
+    expect(lines()[0]?.msg).toBe('100% %s %d done');
+  });
+
+  it('redacts a phone number that sits in a literal message', () => {
     const { log, raw } = setup();
-    log.info('%o %d', { phone: PHONE }, 14155550123);
-    log.info('sent %s', PHONE);
+    log.info('sent to +14155550123');
     expect(raw()).not.toContain('4155550123');
   });
 
@@ -146,13 +167,13 @@ describe('logger redaction hardening', () => {
     expect(redactPhones('t=1765500000000')).toBe('t=1765500000000');
     const { log, lines } = setup();
     const d = new Date('2026-12-12T10:00:00.000Z');
-    log.info({ when: d, epoch: 1765500000000 }, 'dates');
+    log.info('dates', loose({ when: d, epoch: 1765500000000 }));
     expect(lines()[0]).toMatchObject({ when: d.toISOString(), epoch: 1765500000000 });
   });
 
   it('masks only phone-named keys, not keys that merely start with from or to', () => {
     const { log, lines } = setup();
-    log.info({ from_state: 'queued', to_state: 'sent', to: PHONE, From: PHONE }, 'k');
+    log.info('k', loose({ from_state: 'queued', to_state: 'sent', to: PHONE, From: PHONE }));
     expect(lines()[0]).toMatchObject({
       from_state: 'queued',
       to_state: 'sent',
@@ -164,19 +185,90 @@ describe('logger redaction hardening', () => {
   it('censors body-like keys at any depth, case-insensitively', () => {
     const { log, lines } = setup();
     log.info(
-      {
+      'b',
+      loose({
         Body: 'secret-a',
         body: 'secret-b',
         message_body: 'secret-c',
         text: 'secret-d',
         content: 'secret-e',
         deep: { a: [{ Content: 'secret-f' }] },
-      },
-      'b',
+      }),
     );
     const out = JSON.stringify(lines()[0]);
     expect(out).not.toContain('secret-');
     expect(lines()[0]?.Body).toBe('[redacted]');
     expect(lines()[0]?.deep).toEqual({ a: [{ Content: '[redacted]' }] });
+  });
+});
+
+describe('typed log fields', () => {
+  it('masks a phone number to a MaskedPhone and an email to its first letter and domain', () => {
+    const { stream, lines } = capture();
+    createLogger({ destination: stream }).info('contact seen', {
+      contact_id: 'c1',
+      phone_masked: maskPhone('(415) 555-0123'),
+      email_masked: maskEmail('Ada.Lovelace@Example.com'),
+    });
+    expect(lines()[0]).toMatchObject({
+      contact_id: 'c1',
+      phone_masked: '***0123',
+      email_masked: 'A***@Example.com',
+    });
+    expect(maskEmail('not an email')).toBe('***');
+  });
+
+  it('reduces an error to name, code, kind and message class, without the message', () => {
+    const { stream, lines } = capture();
+    const failure = Object.assign(new Error('duplicate key value: Key (phone)=(+14155550123)'), {
+      code: '23505',
+    });
+    logError(createLogger({ destination: stream }), 'insert failed', failure, { job_id: 'j1' });
+    const line = lines()[0] ?? {};
+    expect(line).toMatchObject({
+      level: 'error',
+      msg: 'insert failed',
+      job_id: 'j1',
+      error_name: 'Error',
+      error_code: '23505',
+      error_kind: 'database',
+      error_class: 'duplicate key value',
+    });
+    expect(JSON.stringify(line)).not.toContain('4155550123');
+  });
+
+  it('includes the raw message and stack only in development and test', () => {
+    const failure = new Error('boom with detail');
+    for (const env of ['development', 'test']) {
+      const fields = errorFieldsFor(failure, env);
+      expect(fields.error_message).toBe('boom with detail');
+      expect(fields.error_stack).toContain('boom with detail');
+    }
+    for (const env of ['production', undefined, 'staging']) {
+      const fields = errorFieldsFor(failure, env);
+      expect(fields).not.toHaveProperty('error_message');
+      expect(fields).not.toHaveProperty('error_stack');
+    }
+  });
+
+  it('describes a thrown non-error without echoing it', () => {
+    expect(errorFieldsFor('secret string', 'production')).toEqual({
+      error_name: 'NonError',
+      error_kind: 'unknown',
+    });
+  });
+
+  it('refuses an unsafe code or name from a hostile error object', () => {
+    const hostile = Object.assign(new Error('x'), { code: '+14155550123 and more', name: 'a b' });
+    const fields = errorFieldsFor(hostile, 'production');
+    expect(fields.error_code).toBeUndefined();
+    expect(fields.error_name).toBe('Error');
+  });
+
+  it('classifies a message by its leading words only', () => {
+    expect(messageClass('invalid input syntax for type uuid: "+14155550123"')).toBe(
+      'invalid input syntax for type uuid',
+    );
+    expect(messageClass('4155550123 failed')).toBe('');
   });
 });

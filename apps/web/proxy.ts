@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { securityHeaders } from '@texttorta/core/auth';
+import { logLine } from '@texttorta/core/logging';
 import { pathProblem } from './lib/path-check';
 
 const isApiPath = (pathname: string): boolean =>
@@ -28,18 +29,14 @@ function refusePath(
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('X-Request-Id', requestId);
-  console.warn(
-    JSON.stringify({
-      level: 'warn',
-      ts: new Date().toISOString(),
-      request_id: requestId,
-      method: request.method,
-      route: '(malformed path)',
-      status: 400,
-      error_code: problem,
-      msg: 'request refused',
-    }),
-  );
+  logLine('warn', 'request refused', {
+    ts: new Date().toISOString(),
+    request_id: requestId,
+    method: request.method,
+    route: '(malformed path)',
+    status: 400,
+    error_code: problem,
+  });
   return response;
 }
 

@@ -1,4 +1,4 @@
-import { createLogger, loadRuntimeConfig, type Logger } from '@texttorta/core';
+import { createLogger, loadRuntimeConfig, logError, type Logger } from '@texttorta/core';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -10,10 +10,10 @@ type Closer = () => Promise<void> | void;
  */
 function createShutdown(logger: Logger, closers: Closer[], timeoutMs: number) {
   let started = false;
-  return async (signal: string): Promise<void> => {
+  return async (signal: 'SIGTERM' | 'SIGINT'): Promise<void> => {
     if (started) return;
     started = true;
-    logger.info({ signal }, 'worker stopping');
+    logger.info('worker stopping', { signal });
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -24,13 +24,13 @@ function createShutdown(logger: Logger, closers: Closer[], timeoutMs: number) {
         timeout,
       ]);
       if (outcome === 'timeout') {
-        logger.error({ timeout_ms: timeoutMs }, 'worker shutdown timed out');
+        logger.error('worker shutdown timed out', { timeout_ms: timeoutMs });
         process.exit(1);
       }
       logger.info('worker stopped');
       process.exit(0);
     } catch (error) {
-      logger.error({ err: error }, 'worker shutdown failed');
+      logError(logger, 'worker shutdown failed', error);
       process.exit(1);
     } finally {
       if (timer) clearTimeout(timer);
@@ -48,7 +48,7 @@ function main(): void {
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
   process.once('SIGINT', () => void shutdown('SIGINT'));
   // Logged last: a supervisor (or a test) that signals on seeing this line must find the handlers installed.
-  logger.info({ tt_env: config.TT_ENV }, 'worker started');
+  logger.info('worker started', { tt_env: config.TT_ENV });
 }
 
 try {

@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { DomainError, isAllowedOrigin, isDomainError, isUuid, type Logger } from '@texttorta/core';
+import {
+  DomainError,
+  errorFieldsFor,
+  isAllowedOrigin,
+  isUuid,
+  logLine,
+  type LogFields,
+  type Logger,
+} from '@texttorta/core';
 import { z } from 'zod';
 import { getApp, type App } from './app';
 import { authenticate, type SessionUser } from './auth';
@@ -154,35 +162,25 @@ async function run<P>(
   const status = response.status;
   const headers = new Headers(response.headers);
   headers.set('X-Request-Id', requestId);
-  const fields = {
+  const fields: LogFields = {
     request_id: requestId,
-    ...(agencyId === undefined ? {} : { agency_id: agencyId }),
-    ...(userId === undefined ? {} : { user_id: userId }),
     method: request.method,
     route: spec.route,
     status,
     duration_ms: Math.round(performance.now() - startedAt),
   };
-  // Never the error message (it may hold SQL, an id or an address) and never the URL, cookies or body:
-  // only the class of the error and, for domain errors, its stable code.
-  const errorFields =
-    failure === undefined
-      ? {}
-      : {
-          error_kind: failure instanceof Error ? failure.name : 'unknown',
-          ...(isDomainError(failure) ? { error_code: failure.code } : {}),
-        };
-  if (app === undefined) {
-    console.error(
-      JSON.stringify({ level: 'error', msg: 'request failed', ...fields, ...errorFields }),
-    );
-  } else if (status >= 500) {
-    app.logger.error({ ...fields, ...errorFields }, 'request failed');
-  } else if (status >= 400) {
-    app.logger.warn({ ...fields, ...errorFields }, 'request refused');
-  } else {
-    app.logger.info(fields, 'request');
+  if (agencyId !== undefined) fields.agency_id = agencyId;
+  if (userId !== undefined) fields.user_id = userId;
+  // Never the error message (it may hold SQL, an id or an address) and never the URL, cookies or body: only
+  // the class of the error and its stable code (a domain code or an SQLSTATE).
+  if (failure !== undefined) {
+    const { error_name, error_kind, error_code } = errorFieldsFor(failure, 'production');
+    Object.assign(fields, { error_name, error_kind, error_code });
   }
+  if (app === undefined) logLine('error', 'request failed', fields);
+  else if (status >= 500) app.logger.error('request failed', fields);
+  else if (status >= 400) app.logger.warn('request refused', fields);
+  else app.logger.info('request', fields);
   return new Response(response.body, { status, statusText: response.statusText, headers });
 }
 

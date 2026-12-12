@@ -1,16 +1,23 @@
-import { format } from 'node:util';
 import { pino, type DestinationStream, type Logger as PinoLogger } from 'pino';
+import { errorFields, type LiteralMessage, type LogFields, type LogLevel } from './fields';
 import { redactPhones, redactValue } from './redact';
 
-export { maskPhone, redactPhones, redactValue } from './redact';
+export * from './fields';
+export { redactPhones, redactValue } from './redact';
 
-export type Logger = PinoLogger;
+/** One log method: a literal message and, optionally, fields from the allowlist. Nothing else compiles. */
+export type LogMethod = <S extends string>(message: LiteralMessage<S>, fields?: LogFields) => void;
 
-export interface LogContext {
-  request_id?: string;
-  agency_id?: string;
-  user_id?: string;
+/**
+ * The application logger. `log.info('request', { status: 200 })`: the message is a literal and the
+ * fields are `LogFields`. There is no overload that takes an Error, a free-form object or a format string;
+ * use `logError` for errors. tools/eslint enforces the same shape in the source text.
+ */
+export interface Logger extends Record<LogLevel, LogMethod> {
+  child(fields: LogFields): Logger;
 }
+
+export type LogContext = Pick<LogFields, 'request_id' | 'agency_id' | 'user_id'>;
 
 export interface LoggerOptions {
   level?: string;
@@ -19,11 +26,23 @@ export interface LoggerOptions {
   bindings?: LogContext;
 }
 
+const LEVELS: readonly LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
+
+function wrap(inner: PinoLogger): Logger {
+  const methods = {} as Record<LogLevel, LogMethod>;
+  for (const level of LEVELS) {
+    methods[level] = (message, fields) => {
+      // The scrubber still runs over the message and the fields: a backstop, not the rule.
+      inner[level](redactValue(fields ?? {}) as object, redactPhones(message));
+    };
+  }
+  return { ...methods, child: (fields) => wrap(inner.child(redactValue(fields) as object)) };
+}
+
 /**
- * JSON-lines logger. Every line has `ts` (ISO 8601), `level` (label) and `msg`. Phone numbers in
- * `msg`, objects, errors and child bindings are masked to the last 4 digits on a best-effort basis,
- * and body-like keys are censored. This is defence in depth only: callers must not log phone numbers
- * or message bodies.
+ * JSON-lines logger. Every line has `ts` (ISO 8601), `level` (label) and `msg`. The type of the log
+ * methods and the ESLint rule keep content out of the call; as a backstop, phone numbers anywhere in
+ * `msg` or the fields are masked to the last 4 digits and body-like keys are censored.
  */
 export function createLogger(options: LoggerOptions = {}): Logger {
   const pinoOptions = {
@@ -33,65 +52,29 @@ export function createLogger(options: LoggerOptions = {}): Logger {
     timestamp: () => `,"ts":"${new Date().toISOString()}"`,
     formatters: {
       level: (label: string) => ({ level: label }),
-      log: (object: Record<string, unknown>) => redactValue(object) as Record<string, unknown>,
-    },
-    hooks: {
-      logMethod(this: Logger, args: unknown[], method: (...a: unknown[]) => void) {
-        method.apply(this, prepareArgs(args));
-      },
     },
   };
   // Explicit synchronous stdout: lines are never lost or reordered when a process exits right after logging.
-  const logger = pino(pinoOptions, options.destination ?? pino.destination({ fd: 1, sync: true }));
-  // pino's formatters.bindings does not run for child bindings, so redact them here. Children are
-  // created with Object.create(parent), so this own property is inherited by every descendant.
-  const originalChild = logger.child;
-  Object.defineProperty(logger, 'child', {
-    configurable: true,
-    writable: true,
-    value: function child(this: Logger, bindings: Record<string, unknown>, childOptions?: object) {
-      return Reflect.apply(originalChild, this, [redactValue(bindings), childOptions]) as Logger;
-    },
-  });
+  const inner = pino(pinoOptions, options.destination ?? pino.destination({ fd: 1, sync: true }));
+  const logger = wrap(inner);
   return options.bindings ? withContext(logger, options.bindings) : logger;
-}
-
-/**
- * Redact log call arguments before pino sees them: an Error as first argument becomes an object
- * with a redacted `err`; object arguments are redacted; and the message is formatted here, so that
- * printf-style interpolations are redacted as part of the final msg.
- */
-function prepareArgs(args: unknown[]): unknown[] {
-  const rest = [...args];
-  let merge: unknown;
-  const first = rest[0];
-  if (first instanceof Error) {
-    merge = { err: first };
-    rest[0] = first.message;
-  } else if (typeof first === 'object' && first !== null) {
-    merge = rest.shift();
-  }
-  const out: unknown[] = [];
-  if (merge !== undefined) out.push(redactValue(merge));
-  if (rest.length > 0) {
-    const [format, ...params] = rest;
-    const text =
-      params.length > 0
-        ? format_(
-            String(format),
-            params.map((p) => (typeof p === 'object' ? redactValue(p) : p)),
-          )
-        : String(format);
-    out.push(redactPhones(text));
-  }
-  return out;
-}
-
-function format_(template: string, params: unknown[]): string {
-  return format(template, ...params);
 }
 
 /** Child logger carrying request_id, agency_id and user_id on every line. */
 export function withContext(logger: Logger, context: LogContext): Logger {
   return logger.child(context);
+}
+
+/**
+ * Log a caught error at `error` level as its class, code and message class (see `errorFields`), never the
+ * raw error object. The raw message and stack are added only when TT_ENV is development or test.
+ */
+export function logError<S extends string>(
+  logger: Logger,
+  message: LiteralMessage<S>,
+  error: unknown,
+  fields: LogFields = {},
+): void {
+  const merged: LogFields = Object.assign({}, fields, errorFields(error));
+  logger.error(message, merged);
 }

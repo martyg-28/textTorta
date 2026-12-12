@@ -3,6 +3,8 @@
  * numbers or message bodies in the first place.
  */
 
+import { maskPhone } from './fields';
+
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const ISO_TIMESTAMP =
   '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?';
@@ -15,14 +17,6 @@ const SCAN_RE = new RegExp(
   `(?<uuid>${UUID})|(?<iso>${ISO_TIMESTAMP})|(?<epoch>${EPOCH_MS})|(?<phone>${PHONE})`,
   'g',
 );
-
-/** Mask a phone number to its last 4 digits: "+14155550123" -> "***0123". */
-export function maskPhone(value: string): string {
-  if (/^\*{3}\d{4}$/.test(value)) return value; // already masked: keep redaction idempotent
-  const digits = value.replace(/\D/g, '');
-  if (digits.length <= 4) return '***';
-  return `***${digits.slice(-4)}`;
-}
 
 /**
  * Replace phone numbers inside free text. A match counts as a phone number when it has a leading
