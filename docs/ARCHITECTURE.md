@@ -254,10 +254,11 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 
 ## 6. Contacts, import, research
 
-- `contacts` (M2a, migrations `0013` and `0014`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
+- `contacts` (M2a, migrations `0013` to `0015`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
   `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
-  again). Name, email, company, region (a US state or territory code) and `source` (`manual` now; `import`,
-  `research_promotion` and `inbound` are reserved) are optional. Row-level security is forced like every tenant table; `tt_app`
+  again). Name, email, company, region (a US state or territory code) and `source` (`manual`, `import`,
+  `research_promotion` or `inbound`, passed by the calling service to `app_contact_create` and restricted to that list; the
+  HTTP create always passes `manual`, and no import function exists yet) are optional. Row-level security is forced like every tenant table; `tt_app`
   has column-level `SELECT` only, and writes go through `app_contact_create`, `app_contact_update` and `app_contact_delete`,
   which check the caller is an owner or admin of the agency, normalise and validate the text, and write an audit row
   (`contact.created`, `contact.updated`, `contact.deleted`) holding ids and the names of changed fields, never values.
@@ -265,28 +266,70 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   a test keeps it that way. Being in the contact list says nothing about permission to text the person; eligibility is
   decided in section 7 from records that do not exist yet (M3), and a contact is never sent to merely because it exists.
 - Phone normalisation lives in one place in TypeScript (`packages/core/src/phone`): any common US format becomes E.164 or is
-  refused with a reason (`empty`, `extension`, `invalid_characters`, `invalid_format`, `wrong_length`, `not_nanp`,
-  `invalid_area_code`, `invalid_exchange`) that the API returns in its error message. The table `CHECK` is the backstop for
-  anything written around the service.
-- Search (`GET /api/agencies/:agencyId/contacts?q=&cursor=&limit=`) classifies the query: digits and phone punctuation search
-  the phone prefix; a query with `@` searches the email prefix; anything else searches the start of the first name, last
-  name or company (each word at least three letters, at most five words). Every mode is a range scan on a btree index and
-  the plain listing is a keyset scan on `(agency_id, created_at DESC, id DESC)`; a page is at most 100 rows and there is no
-  total count (it would not scale). Name matches are ranked by trigram similarity, among at most `MAX_NAME_MATCHES` (1000)
-  candidates. The cursor is opaque, strictly validated and bound to its query; it is not signed, because every query
-  filters by the caller's agency whatever the cursor says.
-- **Why prefix range scans and not a trigram GIN index (a deviation from the first plan).** Under row-level security the
-  planner may use a query condition to drive an index only if its operator is `LEAKPROOF`, because a policy must be
-  evaluated first and a non-leakproof operator could reveal rows it hides through an error. `LIKE`, `ILIKE`, the `pg_trgm`
-  operators, `lower()` and the array and text-search operators are not leakproof, and only a superuser may mark a function
-  so; the migration owner is not one. As `tt_app`, a trigram GIN index was never used (`EXPLAIN` showed a sequential scan of
-  200,000 rows), although it was used by the owner. The text comparison operators and the `text_pattern_ops` operators
-  (`~>=~`, `~<~`) are leakproof, so the indexes are: `text_pattern_ops` on the phone, a `COLLATE "C"` email column (stored
-  lower-case ASCII by a `CHECK`, so no `lower()`), and generated `COLLATE "C"` lower-case columns for first name, last name and
-  company. The cost is that name search matches the start of a word, not any substring. `tenancy-contacts-scale` plans every
-  query as `tt_app` inside `withTenant` and fails on a `Seq Scan` of `contacts`.
-- Measured on 200,000 contacts in one agency (plus 5,000 in another): every search and page answers in well under the 200 ms
-  budget (a few milliseconds; see the C3 table in `DEVELOPMENT_STATUS.md`).
+  refused with a reason that the API returns in its error message. Besides the shape reasons (`empty`, `extension`,
+  `invalid_characters`, `invalid_format`, `wrong_length`, `not_nanp`, `invalid_area_code`, `invalid_exchange`) there are
+  structural ones, each with its own code: N11 area codes and exchanges (`service_area_code`, `service_exchange`), the
+  fictional 555 area code (`fictional_area_code`), 900 and 976 (`premium_rate`), toll-free 800, 833, 844, 855, 866, 877 and
+  888 (`toll_free`), and the non-geographic 500, 521 to 529, 533, 544, 566, 577, 588, 700 and 710 (`non_geographic`). The
+  rules are one data file (`phone/rules.json`); the TypeScript checks and the SQL function `contact_phone_rejection` (used
+  by the table `CHECK`) are both generated from it, a test compares the generated SQL with the migration text, and a
+  property test runs 5,000 generated numbers through both and requires identical verdicts. There is deliberately no list of
+  US, Canadian and Caribbean area codes: country is determined by provider lookup in the verification milestone, and
+  non-US numbers will be ineligible for messaging.
+- Text hygiene: every contact text field refuses C0 and C1 control characters (tab and line breaks included: the fields are
+  single-line), zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the line and paragraph separators and Unicode
+  noncharacters, in the shared request refinement, the service and the database normalisers (`contact_text_has_hidden`), so
+  a write around the service fails too. A future export must neutralise spreadsheet formulas: `csvSafeCell()`
+  (`packages/core/src/text.ts`) prefixes a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return with an
+  apostrophe and quotes it as CSV. No export exists yet.
+- Soft delete: `tt_app` cannot read a soft-deleted contact at all (`deleted_at IS NULL` is in both read policies, which the
+  catalog check `findRlsProblems` requires exactly); the row stays for the owner role. Retention of a deleted contact's
+  personal data until a purge feature exists is an open item (see `DEVELOPMENT_STATUS.md`). Later removal needs no table
+  scan: `contacts_deleted_at_idx` (rows past retention), `contacts_created_by_idx` (the foreign key to `users`) and
+  `contacts_agency_id_idx` (the foreign key to `agencies`).
+- **Search** is `POST /api/agencies/:agencyId/contacts/search` with a JSON body `{q, cursor, limit}` (the origin check
+  applies; what was typed never appears in a URL, so not in access logs, history or referrers). `GET .../contacts` is the
+  plain listing, newest first, with `cursor` and `limit` only; it refuses `q` and any unknown or repeated parameter with a
+  message that says what is wrong. The page size is at most 100 and there is no total count (it would not scale).
+  What a query means (decided in SQL by `app_contact_search`, migration `0015`):
+  - a query of digits and phone punctuation with at least 3 digits (after one leading country code 1) is a **phone
+    prefix**: a btree range scan on `(agency_id, phone_e164 text_pattern_ops)`, the same index as the uniqueness check;
+    with fewer than 7 digits the digits also match the text fields (a company "2024 Roofing"), after the phone matches;
+  - a query containing `@` is an **email** query: addresses that start with it first (btree on
+    `(agency_id, email text_pattern_ops, id)`), then addresses that contain it;
+  - anything else is **text**: the query is case-folded, split at spaces into at most five terms, and every term must occur
+    as a substring of the contact's search document (first name, last name, full name, company, email local part and
+    domain). A text query needs at least 2 characters in all, spaces not counted; shorter is `query_too_short`, shown in the
+    page. At most 100 characters, and no control or hidden characters.
+  Text matches are ordered: tier 0 (the whole query is exactly a field), tier 1 (it starts a field), tier 2 (every term
+  starts a word), tier 3 (any other substring); then trigram word similarity (tiers 0 to 2); then newest first; then `id`.
+  That is a total order, so the keyset cursor (the sort key of the last row, built by the function) names exactly where the
+  next page starts, even for 1,000 rows with the same `created_at`. Ranking needs the matches in hand, so at most 10,000
+  text matches are ranked: they are chosen by `(tier, created_at DESC, id)` BEFORE the cap, the response says
+  `truncated: true`, and the page shows "refine your search". Phone and email prefix matches have no cap.
+  Case folding is done once, in SQL (`contact_fold`: Unicode NFD, lower case, combining marks removed, and `ł ø đ ı ß æ œ`
+  spelled out), for the stored document and the query alike, so `İsmail`, `Müller`, `Łuk` and `Straße` are found by their
+  lower-case, upper-case, typed and unaccented forms; JavaScript never lower-cases a query (its `toLowerCase` and
+  PostgreSQL's differ for `İ`). `%`, `_` and `\` in a query are escaped and match literally.
+  The cursor is opaque base64url of `{v, f, k}` (a fingerprint of the query and the key), validated strictly in TypeScript
+  and again in SQL, and bound to its query; it is not signed, because the function derives the agency from the session.
+- **Why a SECURITY DEFINER function (a deviation from the first plan, which used prefix range scans).** Under row-level
+  security the planner may use a condition to drive an index only if its operator is `LEAKPROOF`. `LIKE`, `pg_trgm` and
+  `lower()` are not, only a superuser may mark a function so, and the migration owner is not one: as `tt_app`, a trigram GIN
+  index is never used. So `app_contact_search(q, after, limit)` runs as the owner: `STABLE SECURITY DEFINER`, `search_path`
+  pinned to `pg_catalog, public, pg_temp`, `EXECUTE` for `tt_app` only. It takes no agency or user argument: the agency is
+  `app.agency_id` of the transaction, and the caller must pass `internal_actor_access()` (an active member, or the explicit
+  read-only system actor; anyone else gets `forbidden`). Every statement filters `agency_id` and `deleted_at IS NULL`
+  itself, it returns only values from columns `tt_app` can already read (never the search document), it contains no write,
+  and it builds no SQL from its input. The search document is one generated column, `search_doc`, with a GIN
+  `(agency_id, search_doc gin_trgm_ops)` index (`btree_gin` for the agency column).
+- Measured on 200,000 contacts in one agency (plus 5,000 in another), first page, function execution time (median of 5): a
+  phone or email prefix a few milliseconds, an exact company about 10 ms, a first name shared by 5% of rows about 60 ms, and
+  a 3-letter term present in every row about 160 ms (the budget is 200 ms; see `DEVELOPMENT_STATUS.md`).
+  `tenancy-contacts-scale` shows index use two ways: the building blocks are inlined `LANGUAGE sql` functions, so
+  `EXPLAIN` of them as the owner is the plan the function runs, and through the real function, as `tt_app`, the
+  transaction's scan counters (`pg_stat_get_xact_numscans`) show no sequential scan of `contacts`. The plain listing is
+  planned as `tt_app`: every node on `contacts` must be an index or bitmap scan and the keyset comparison an Index Cond.
 - Import: presigned upload to S3 -> `import_jobs` row + outbox -> worker streams the file, `COPY`s into a
   staging table, then `INSERT ... ON CONFLICT DO NOTHING`. The job records total, inserted, duplicate and invalid counts
   and keeps rejected rows with reasons. Storage is behind a `BlobStore` port (S3 in production, filesystem in tests).

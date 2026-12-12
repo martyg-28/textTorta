@@ -1,11 +1,10 @@
 import {
   decodeCursor,
+  decodeListCursor,
   encodeCursor,
-  prefixUpperBound,
-  MAX_NAME_MATCHES,
+  encodeListCursor,
   type Contact,
   type ContactPage,
-  type ContactQuery,
   type ContactSource,
   type UsRegion,
 } from '../contacts';
@@ -16,9 +15,10 @@ import type { TenantClient } from './pools';
  * explicitly (row-level security is the backstop); writes call the app_contact_* functions, which take the
  * agency and the actor from the tenant context and re-check the role.
  *
- * Every search is a keyset query on an index that matches its order, so a page costs the same at row
- * 200,000 as at row 1 (see tenancy-contacts-scale.integration.test.ts). Prefix searches are bytewise ranges,
- * not LIKE: only leakproof operators may drive an index under row-level security (migration 0013).
+ * The listing is a keyset query on an index that matches its order. A search is app_contact_search, a
+ * SECURITY DEFINER function (migration 0015): the application role cannot use the trigram index itself
+ * (LIKE is not leakproof under row-level security), so the function does it, for the caller's agency only.
+ * See tenancy-contacts-scale.integration.test.ts for what a page costs at 200,000 rows.
  */
 
 interface ContactDbRow {
@@ -35,8 +35,6 @@ interface ContactDbRow {
   updated_at: Date;
   /** created_at with microseconds, for the cursor: a JavaScript Date keeps only milliseconds. */
   created_key: string;
-  /** Similarity to the search text, rounded to four decimals (name search only). */
-  sim?: string;
 }
 
 const COLUMNS = `c.id, c.phone_e164, c.first_name, c.last_name, c.email, c.company, c.region, c.source,
@@ -90,101 +88,66 @@ export const contacts = {
   },
 
   /**
-   * One page, `limit` rows plus one to learn whether another follows. The SQL text is assembled only from
-   * the fixed fragments below; every value is a parameter.
+   * One page of the plain listing, newest first: `limit` rows plus one to learn whether another follows.
+   * Keyset on (created_at, id) with a matching index; explicit agency and deleted_at filters.
    */
-  async search(
+  async list(
     client: TenantClient,
     agencyId: string,
-    query: ContactQuery,
     cursor: string | undefined,
     limit: number,
   ): Promise<ContactPage> {
-    const key = cursor === undefined ? undefined : decodeCursor(query, cursor);
-    const values: unknown[] = [agencyId];
-    const param = (value: unknown): string => {
-      values.push(value);
-      return `$${values.length}`;
-    };
-    const base = 'c.agency_id = $1 and c.deleted_at is null';
-    let text: string;
-    switch (query.kind) {
-      case 'all': {
-        const after =
-          key?.kind === 'all'
-            ? ` and (c.created_at, c.id) < (${param(key.createdAt)}::timestamptz, ${param(key.id)}::uuid)`
-            : '';
-        text = `select ${COLUMNS} from contacts c where ${base}${after}
-                 order by c.created_at desc, c.id desc limit ${param(limit + 1)}`;
-        break;
-      }
-      case 'phone': {
-        const range = `c.phone_e164 ~>=~ ${param(query.prefix)}::text and c.phone_e164 ~<~ ${param(prefixUpperBound(query.prefix))}::text`;
-        const after =
-          key?.kind === 'phone' ? ` and c.phone_e164 ~>~ ${param(key.phone)}::text` : '';
-        text = `select ${COLUMNS} from contacts c where ${base} and ${range}${after}
-                 order by c.phone_e164 using ~<~ limit ${param(limit + 1)}`;
-        break;
-      }
-      case 'email': {
-        const range = `c.email >= ${param(query.prefix)}::text and c.email < ${param(prefixUpperBound(query.prefix))}::text`;
-        const after =
-          key?.kind === 'email'
-            ? ` and (c.email, c.id) > (${param(key.email)}::text, ${param(key.id)}::uuid)`
-            : '';
-        text = `select ${COLUMNS} from contacts c where ${base} and ${range}${after}
-                 order by c.email, c.id limit ${param(limit + 1)}`;
-        break;
-      }
-      case 'name': {
-        // Each term must start one of the three name parts. Bytewise range conditions on the lower-case
-        // columns: leakproof, so they may drive the indexes under row-level security.
-        const terms = query.terms
-          .map((term) => {
-            const lo = param(term);
-            const hi = param(prefixUpperBound(term));
-            return ` and ((c.first_lc >= ${lo}::text and c.first_lc < ${hi}::text)
-                       or (c.last_lc >= ${lo}::text and c.last_lc < ${hi}::text)
-                       or (c.company_lc >= ${lo}::text and c.company_lc < ${hi}::text))`;
-          })
-          .join('');
-        const sim = `round(similarity(c.search_name, ${param(query.text)}::text)::numeric, 4)`;
-        const after =
-          key?.kind === 'name'
-            ? ` where (x.sim < ${param(key.similarity)}::numeric
-                       or (x.sim = ${param(key.similarity)}::numeric and x.id > ${param(key.id)}::uuid))`
-            : '';
-        text = `select * from (
-                  select ${COLUMNS}, ${sim} as sim from contacts c where ${base}${terms}
-                   limit ${param(MAX_NAME_MATCHES)}
-                ) x${after} order by x.sim desc, x.id limit ${param(limit + 1)}`;
-        break;
-      }
-    }
-    const { rows } = await client.query<ContactDbRow>(text, values);
+    const key = cursor === undefined ? undefined : decodeListCursor(cursor);
+    const { rows } = await client.query<ContactDbRow>(
+      `select ${COLUMNS} from contacts c
+        where c.agency_id = $1 and c.deleted_at is null
+          and ($2::timestamptz is null or (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
+        order by c.created_at desc, c.id desc limit $4`,
+      [agencyId, key?.createdAt ?? null, key?.id ?? null, limit + 1],
+    );
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
     const last = page.at(-1);
-    let nextCursor: string | null = null;
-    if (hasMore && last !== undefined) {
-      nextCursor = encodeCursor(
-        query,
-        query.kind === 'all'
-          ? { kind: 'all', createdAt: last.created_key, id: last.id }
-          : query.kind === 'phone'
-            ? { kind: 'phone', phone: last.phone_e164 }
-            : query.kind === 'email'
-              ? { kind: 'email', email: last.email ?? '', id: last.id }
-              : { kind: 'name', similarity: last.sim ?? '0', id: last.id },
-      );
-    }
-    return { contacts: page.map(toContact), hasMore, nextCursor };
+    const nextCursor =
+      hasMore && last !== undefined ? encodeListCursor(last.created_key, last.id) : null;
+    return { contacts: page.map(toContact), hasMore, nextCursor, truncated: false };
   },
 
-  /** Create a contact (source `manual`); the phone must already be E.164. Returns its id. */
-  async create(client: TenantClient, fields: ContactFields): Promise<string> {
+  /**
+   * One page of a search, through app_contact_search (which derives the agency from the session and does
+   * the matching and ranking; docs/ARCHITECTURE.md section 6). `q` is passed as it was typed.
+   */
+  async search(
+    client: TenantClient,
+    q: string,
+    cursor: string | undefined,
+    limit: number,
+  ): Promise<ContactPage> {
+    const after = cursor === undefined ? null : JSON.stringify(decodeCursor(q, cursor));
+    const { rows } = await client.query<ContactDbRow & { key: unknown; truncated: boolean }>(
+      'select * from app_contact_search($1, $2::jsonb, $3)',
+      [q, after, limit + 1],
+    );
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    const nextCursor = hasMore && last !== undefined ? encodeCursor(q, last.key) : null;
+    return {
+      contacts: page.map(toContact),
+      hasMore,
+      nextCursor,
+      truncated: rows[0]?.truncated ?? false,
+    };
+  },
+
+  /** Create a contact; `source` is chosen by the calling service, never by a request. The phone must already be E.164. Returns its id. */
+  async create(
+    client: TenantClient,
+    fields: ContactFields,
+    source: ContactSource,
+  ): Promise<string> {
     const { rows } = await client.query<{ id: string }>(
-      'select app_contact_create($1, $2, $3, $4, $5, $6) as id',
+      'select app_contact_create($1, $2, $3, $4, $5, $6, $7) as id',
       [
         fields.phone,
         fields.firstName ?? null,
@@ -192,6 +155,7 @@ export const contacts = {
         fields.email ?? null,
         fields.company ?? null,
         fields.region ?? null,
+        source,
       ],
     );
     const row = rows[0];

@@ -8,6 +8,7 @@ import {
   deleteContact,
   getContact,
   listContacts,
+  searchContacts,
   updateContact,
   type Database,
 } from '../src';
@@ -169,7 +170,7 @@ describe('M2a: contacts are isolated between agencies (C1)', () => {
         expect(r.ok, sql).toBe(false);
       }
       for (const [sql, values] of [
-        ['select app_contact_create($1, null, null, null, null, null)', [NEW.phone]],
+        ["select app_contact_create($1, null, null, null, null, null, 'manual')", [NEW.phone]],
         ['select app_contact_update($1, \'{"first_name":"x"}\'::jsonb)', [aContact]],
         ['select app_contact_delete($1)', [aContact]],
       ] as const) {
@@ -190,7 +191,7 @@ describe('M2a: contacts are isolated between agencies (C1)', () => {
       await inTxAs(t.appUrl, A.agencyId, user, async (c) => {
         expect((await c.query('select 1 from contacts')).rowCount).toBe(0);
         for (const [sql, values] of [
-          ['select app_contact_create($1, null, null, null, null, null)', [NEW.phone]],
+          ["select app_contact_create($1, null, null, null, null, null, 'manual')", [NEW.phone]],
           ['select app_contact_update($1, \'{"first_name":"x"}\'::jsonb)', [aContact]],
           ['select app_contact_delete($1)', [aContact]],
         ] as const) {
@@ -210,7 +211,7 @@ describe('M2a: contacts are isolated between agencies (C1)', () => {
       expect(all.rowCount).toBeGreaterThan(0);
       expect(new Set(all.rows.map((r) => r.agency_id))).toEqual(new Set([A.agencyId]));
       for (const [sql, values] of [
-        ['select app_contact_create($1, null, null, null, null, null)', [NEW.phone]],
+        ["select app_contact_create($1, null, null, null, null, null, 'manual')", [NEW.phone]],
         ['select app_contact_delete($1)', [aContact]],
       ] as const) {
         expect(await tryQuery(c, sql, [...values]), sql).toMatchObject({
@@ -303,7 +304,7 @@ describe('M2a: only owners and admins may write contacts (C2)', () => {
     const a = agent(A);
     expect((await listContacts(db, a)).contacts.length).toBeGreaterThan(0);
     expect((await getContact(db, a, aContact)).phone).toBe(PHONE_A);
-    expect((await listContacts(db, a, { q: 'lovelace' })).contacts.map((c) => c.id)).toEqual([
+    expect((await searchContacts(db, a, { q: 'lovelace' })).contacts.map((c) => c.id)).toEqual([
       aContact,
     ]);
     expect(await code(createContact(db, a, { phone: '+12125550160' }))).toBe('forbidden');
@@ -312,7 +313,7 @@ describe('M2a: only owners and admins may write contacts (C2)', () => {
     // Past the TypeScript check, by hand: the database says no on its own.
     await inTxAs(t.appUrl, A.agencyId, A.agent.userId, async (c) => {
       for (const [sql, values] of [
-        ['select app_contact_create($1, null, null, null, null, null)', ['+12125550160']],
+        ["select app_contact_create($1, null, null, null, null, null, 'manual')", ['+12125550160']],
         ['select app_contact_update($1, \'{"first_name":"Mallory"}\'::jsonb)', [aContact]],
         ['select app_contact_delete($1)', [aContact]],
       ] as const) {
@@ -367,8 +368,8 @@ describe('M2a: only owners and admins may write contacts (C2)', () => {
     expect(await code(updateContact(db, who, bContact, { firstName: 'x' }))).toBe('not_found');
     expect(await code(deleteContact(db, who, bContact))).toBe('not_found');
     expect((await getContact(db, owner(B), bContact)).firstName).toBe('Bob');
-    expect((await listContacts(db, who, { q: PHONE_B })).contacts).toEqual([]);
-    expect((await listContacts(db, who, { q: 'bob' })).contacts).toEqual([]);
+    expect((await searchContacts(db, who, { q: PHONE_B })).contacts).toEqual([]);
+    expect((await searchContacts(db, who, { q: 'bob' })).contacts).toEqual([]);
   });
 });
 
@@ -394,7 +395,11 @@ describe('M2a: phone numbers are unique per agency (C5)', () => {
     for (const phone of [taken, takenOnlyHere]) {
       await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
         errors.push(
-          await failure(c, 'select app_contact_create($1, null, null, null, null, null)', [phone]),
+          await failure(
+            c,
+            "select app_contact_create($1, null, null, null, null, null, 'manual')",
+            [phone],
+          ),
         );
       });
     }
@@ -427,11 +432,11 @@ describe('M2a: phone numbers are unique per agency (C5)', () => {
     await deleteContact(db, owner(A), first.id);
     expect(await code(deleteContact(db, owner(A), first.id))).toBe('not_found');
     expect(await code(updateContact(db, owner(A), first.id, { firstName: 'x' }))).toBe('not_found');
-    expect((await listContacts(db, owner(A), { q: phone })).contacts).toEqual([]);
+    expect((await searchContacts(db, owner(A), { q: phone })).contacts).toEqual([]);
     const again = await createContact(db, owner(A), { phone, firstName: 'New' });
     expect(again.id).not.toBe(first.id);
     expect(
-      (await listContacts(db, owner(A), { q: phone })).contacts.map((c) => c.firstName),
+      (await searchContacts(db, owner(A), { q: phone })).contacts.map((c) => c.firstName),
     ).toEqual(['New']);
     const row = await withClient(t.ownerUrl, (c) =>
       c.query(
@@ -443,9 +448,50 @@ describe('M2a: phone numbers are unique per agency (C5)', () => {
   });
 });
 
+describe('K1: app_contact_create takes the source from its caller, restricted to an allowlist', () => {
+  const AS_OWNER = <T>(fn: (c: pg.Client) => Promise<T>): Promise<T> =>
+    inTxAs(t.appUrl, A.agencyId, A.owner.userId, fn);
+
+  it('stores each allowed source and refuses any other with invalid_input', async () => {
+    await AS_OWNER(async (c) => {
+      let n = 0;
+      for (const source of ['manual', 'import', 'research_promotion', 'inbound']) {
+        n += 1;
+        const { rows } = await c.query<{ id: string }>(
+          'select app_contact_create($1, null, null, null, null, null, $2) as id',
+          [`+164655501${n}0`, source],
+        );
+        const got = await c.query<{ source: string }>('select source from contacts where id = $1', [
+          rows[0]?.id,
+        ]);
+        expect(got.rows[0]?.source, source).toBe(source);
+      }
+      for (const bad of ['', 'Manual', 'fax', 'manual ', "x'; --"]) {
+        expect(
+          await failure(c, 'select app_contact_create($1, null, null, null, null, null, $2)', [
+            '+16465550189',
+            bad,
+          ]),
+          JSON.stringify(bad),
+        ).toMatchObject({ code: 'TT001', message: 'invalid_input' });
+      }
+      expect(
+        await failure(c, 'select app_contact_create($1, null, null, null, null, null, null)', [
+          '+16465550189',
+        ]),
+      ).toMatchObject({ code: 'TT001', message: 'invalid_input' });
+    });
+  });
+
+  it('the HTTP-facing service always writes manual', async () => {
+    const made = await createContact(db, owner(A), { phone: '+16465550195' });
+    expect(made.source).toBe('manual');
+  });
+});
+
 describe('M2a: the database validates and normalises on its own (C4)', () => {
   const create = (c: pg.Client, ...args: (string | null)[]) =>
-    failure(c, 'select app_contact_create($1, $2, $3, $4, $5, $6)', args);
+    failure(c, "select app_contact_create($1, $2, $3, $4, $5, $6, 'manual')", args);
   const AS_OWNER = <T>(fn: (c: pg.Client) => Promise<T>): Promise<T> =>
     inTxAs(t.appUrl, A.agencyId, A.owner.userId, fn);
 
@@ -616,7 +662,7 @@ describe('M2a: audit and shape', () => {
       {
         action: 'contact.created',
         actor_user_id: A.owner.userId,
-        detail: { contact_id: created.id },
+        detail: { contact_id: created.id, source: 'manual' },
       },
       {
         action: 'contact.updated',
@@ -664,10 +710,7 @@ describe('M2a: audit and shape', () => {
       'created_at',
       'updated_at',
       'deleted_at',
-      'search_name',
-      'first_lc',
-      'last_lc',
-      'company_lc',
+      'search_doc',
     ]);
     expect(
       cols.filter((n) => /consent|opt|messag|subscri|status|eligib|dnc|suppress/i.test(n)),
@@ -687,21 +730,20 @@ describe('M2a: audit and shape', () => {
     const defs = Object.fromEntries(idx.map((i) => [i.indexname, i.indexdef.replace(/\s+/g, ' ')]));
     expect(Object.keys(defs).sort()).toEqual([
       'contacts_agency_created_idx',
+      'contacts_agency_id_idx',
       'contacts_agency_phone_key',
-      'contacts_company_lc_idx',
-      'contacts_email_prefix_idx',
-      'contacts_first_lc_idx',
-      'contacts_last_lc_idx',
-      'contacts_phone_prefix_idx',
+      'contacts_created_by_idx',
+      'contacts_deleted_at_idx',
+      'contacts_email_idx',
       'contacts_pkey',
+      'contacts_search_idx',
     ]);
     expect(defs.contacts_agency_phone_key).toMatch(
-      /UNIQUE INDEX .*\(agency_id, phone_e164\) WHERE \(deleted_at IS NULL\)/,
+      /UNIQUE INDEX .*\(agency_id, phone_e164 text_pattern_ops\) WHERE \(deleted_at IS NULL\)/,
     );
-    expect(defs.contacts_phone_prefix_idx).toMatch(/\(agency_id, phone_e164 text_pattern_ops\)/);
-    expect(defs.contacts_first_lc_idx).toMatch(/\(agency_id, first_lc\)/);
-    expect(defs.contacts_email_prefix_idx).toMatch(/\(agency_id, email, id\)/);
+    expect(defs.contacts_email_idx).toMatch(/\(agency_id, email text_pattern_ops, id\)/);
     expect(defs.contacts_agency_created_idx).toMatch(/\(agency_id, created_at DESC, id DESC\)/);
+    expect(defs.contacts_search_idx).toMatch(/USING gin \(agency_id, search_doc gin_trgm_ops\)/);
   });
 });
 
@@ -824,6 +866,7 @@ describe('M2a: services reject what the database would', () => {
     expect(await code(listContacts(db, owner(A), { limit: 0 }))).toBe('invalid_input');
     expect(await code(listContacts(db, owner(A), { limit: 101 }))).toBe('invalid_input');
     expect(await code(listContacts(db, owner(A), { cursor: 'garbage' }))).toBe('invalid_input');
-    expect(await code(listContacts(db, owner(A), { q: 'ab' }))).toBe('invalid_input');
+    expect(await code(searchContacts(db, owner(A), { q: 'a' }))).toBe('query_too_short');
+    expect(await code(searchContacts(db, owner(A), { q: 'x'.repeat(101) }))).toBe('invalid_input');
   });
 });

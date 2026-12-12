@@ -10,6 +10,7 @@ describe('error mapping', () => {
     email_not_ascii: 400,
     invalid_phone: 400,
     invalid_region: 400,
+    query_too_short: 400,
     reserved_audit_action: 400,
     contact_exists: 409,
     forbidden: 403,

@@ -12,11 +12,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Contacts (issue #8, M2a). Migrations `0013` and `0014`: the `contacts` table with forced row-level security and
   the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
   The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
-  `GET` and `POST /api/agencies/:agencyId/contacts` (`q`, `cursor`, `limit`) and `GET`, `PATCH`, `DELETE`
+  `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
   `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
-  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search is a set of prefix range
-  scans (phone, email, start of a name or company), tested on 200,000 rows as `tt_app`; a trigram index is not used because
-  it cannot be under row-level security (see `docs/ARCHITECTURE.md` section 6).
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migration `0015`) is the
+  `SECURITY DEFINER` function `app_contact_search` over a generated search document with a trigram GIN index: substring and
+  mid-word matching, case folding in SQL, exact matches first, a total order with a keyset cursor, `query_too_short` under
+  2 characters, `truncated` past 10,000 text matches; phone and email prefixes use btree indexes. It is `POST
+.../contacts/search`, so what was typed never appears in a URL; `GET .../contacts` refuses `q`. Tested on 200,000 rows
+  (first page of the worst case about 160 ms). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
+  TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
+  soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
 - `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
 
 ### Changed

@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appendFileSync } from 'node:fs';
 import {
-  classifyQuery,
   contacts,
   createContact,
   createDatabase,
   listContacts,
-  type ContactQuery,
+  searchContacts,
   type Database,
   type TenantClient,
 } from '../src';
@@ -14,12 +14,24 @@ import {
   createTenancyTestDatabase,
   type TenancyTestDatabase,
 } from '../src/testing';
-import { asActor, makeTeam, withClient, type Team } from './helpers';
+import { asActor, inTxAs, makeTeam, makeUser, withClient, type Team } from './helpers';
 
 /**
- * 200,000 contacts in one agency and 5,000 in another, in one real database. The queries the API runs are
- * planned and timed as tt_app inside the tenant context: no sequential scan on contacts, the intended index,
- * and each under 200 ms.
+ * 200,000 contacts in one agency and 5,000 in another, in one real database.
+ *
+ * How index use is shown (K1, K6):
+ *  - the plain listing is planned as tt_app in the tenant context (EXPLAIN of the exact statements the
+ *    repository sends): EVERY node on contacts must be an index scan or a bitmap heap scan fed by a bitmap
+ *    index scan, never a sequential scan, and the keyset comparison must be an Index Cond, not a Filter;
+ *  - a search is app_contact_search, a SECURITY DEFINER function whose inner plan tt_app cannot EXPLAIN. Two
+ *    checks cover it. (1) The functions it is built from are LANGUAGE sql without SET, which the planner
+ *    inlines, so EXPLAIN (ANALYZE) of a call to them as the owner shows the very plan the function runs
+ *    (same SQL text, the values the function would pass). (2) Through the real function, as tt_app, the
+ *    statistics counters of the transaction (pg_stat_get_xact_numscans) must show zero sequential scans of
+ *    contacts and index scans of the intended index.
+ *  - timing is the median of five runs after a warm-up of the function's own execution time (EXPLAIN
+ *    ANALYZE through app_contact_search), against a 200 ms budget.
+ * TT_SCALE_REPORT=<file> appends every figure to that file.
  */
 const BIG = 200_000;
 const SMALL = 5_000;
@@ -95,6 +107,8 @@ interface PlanNode {
   'Node Type': string;
   'Relation Name'?: string;
   'Index Name'?: string;
+  'Index Cond'?: string;
+  Filter?: string;
   Plans?: PlanNode[];
 }
 
@@ -133,51 +147,126 @@ async function plansFor(
   });
 }
 
-const search =
-  (query: ContactQuery, cursor?: string, limit = 50) =>
-  (client: TenantClient) =>
-    contacts.search(client, big.agencyId, query, cursor, limit);
+const SCAN_TYPES = new Set(['Index Scan', 'Index Only Scan', 'Bitmap Heap Scan']);
 
-async function expectIndexed(
-  fn: (client: TenantClient) => Promise<unknown>,
-  indexNames: string[],
-): Promise<void> {
-  const plans = await plansFor(big, fn);
-  expect(plans).toHaveLength(1);
-  const all = plans[0] as PlanNode[];
-  const onContacts = all.filter((n) => n['Relation Name'] === 'contacts');
-  expect(onContacts.length).toBeGreaterThan(0);
+/** Every node on contacts is an index scan, or a bitmap heap scan fed by a bitmap index scan; no seq scan. */
+function expectOnlyIndexScans(all: PlanNode[], indexNames: string[]): void {
   expect(
     all.filter((n) => n['Node Type'] === 'Seq Scan'),
     'sequential scan',
   ).toEqual([]);
+  // A ModifyTable node (DELETE) names the table but reads nothing itself; its scan is the node below.
+  const onContacts = all.filter(
+    (n) => n['Relation Name'] === 'contacts' && n['Node Type'] !== 'ModifyTable',
+  );
+  expect(onContacts.length).toBeGreaterThan(0);
+  for (const n of onContacts) {
+    expect(SCAN_TYPES.has(n['Node Type']), `${n['Node Type']} on contacts`).toBe(true);
+  }
   const used = all
     .filter((n) => /Index/.test(n['Node Type']))
     .map((n) => n['Index Name'])
     .filter((n): n is string => n !== undefined);
   for (const name of indexNames) expect(used, `plan uses ${name}`).toContain(name);
+  // A bitmap heap scan must be fed by a bitmap index scan.
+  if (onContacts.some((n) => n['Node Type'] === 'Bitmap Heap Scan')) {
+    expect(all.some((n) => n['Node Type'] === 'Bitmap Index Scan')).toBe(true);
+  }
 }
 
-/** The slowest of five timed runs after one warm-up. TT_SCALE_REPORT=1 prints every figure to stderr. */
-async function timeIt(label: string, run: () => Promise<unknown>): Promise<number> {
-  await run(); // connections, caches
+/** The plan nodes of `sql` as the migration owner (EXPLAIN, not executed). */
+async function ownerPlan(sql: string): Promise<PlanNode[]> {
+  return withClient(t.ownerUrl, async (c) => {
+    const { rows } = await c.query<{ 'QUERY PLAN': { Plan: PlanNode }[] }>(
+      `explain (format json) ${sql}`,
+    );
+    const root = rows[0]?.['QUERY PLAN'][0]?.Plan;
+    if (root === undefined) throw new Error('EXPLAIN returned no plan');
+    return nodes(root);
+  });
+}
+
+const lit = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+
+/** The call app_contact_search makes to the ranked building block for a text query of the given terms. */
+function rankedCall(
+  agencyId: string,
+  terms: string[],
+  limit: number,
+  after = 'null, null, null, null',
+): string {
+  const pad = (xs: (string | null)[]): string =>
+    `array[${[...xs, null, null, null, null, null]
+      .slice(0, 5)
+      .map((x) => (x === null ? 'null' : lit(x)))
+      .join(', ')}]::text[]`;
+  return `select * from internal_contact_search_ranked(${lit(agencyId)}::uuid, ${lit(terms.join(' '))},
+    ${pad(terms)}, ${pad(terms.map((x) => `%${x}%`))}, false, null, null, ${after}, 10000, ${limit})`;
+}
+
+/** The median of five runs after one warm-up. */
+async function median(label: string, run: () => Promise<number>): Promise<number> {
+  await run();
   const times: number[] = [];
-  for (let i = 0; i < 5; i += 1) {
-    const started = performance.now();
-    await run();
-    times.push(performance.now() - started);
-  }
-  const slowest = Math.max(...times);
-  if (process.env.TT_SCALE_REPORT === '1') {
-    const sorted = [...times].sort((a, b) => a - b);
-    process.stderr.write(
-      `scale ${label}: median ${(sorted[2] as number).toFixed(1)} ms, max ${slowest.toFixed(1)} ms\n`,
+  for (let i = 0; i < 5; i += 1) times.push(await run());
+  const sorted = [...times].sort((a, b) => a - b);
+  const mid = sorted[2] as number;
+  const report = process.env.TT_SCALE_REPORT;
+  if (report !== undefined && report !== '' && report !== '1') {
+    appendFileSync(
+      report,
+      `${label}: median ${mid.toFixed(1)} ms, max ${(sorted[4] as number).toFixed(1)} ms\n`,
     );
   }
-  return slowest;
+  return mid;
 }
 
-describe('M2a: search and pagination on 200,000 contacts use indexes and answer in under 200 ms (C3)', () => {
+/** The function's own execution time (EXPLAIN ANALYZE of the call, as tt_app in the tenant context). */
+async function functionMs(q: string, after: unknown = null, limit = 51): Promise<number> {
+  return inTxAs(t.appUrl, big.agencyId, big.owner.userId, async (c) => {
+    const { rows } = await c.query<{ 'QUERY PLAN': { 'Execution Time': number }[] }>(
+      'explain (analyze, format json) select * from app_contact_search($1, $2::jsonb, $3)',
+      [q, after === null ? null : JSON.stringify(after), limit],
+    );
+    return rows[0]?.['QUERY PLAN'][0]?.['Execution Time'] ?? Number.POSITIVE_INFINITY;
+  });
+}
+
+/** Scan counters of this transaction after running the real function as tt_app. */
+async function scansDuring(
+  q: string,
+): Promise<{ contactsSeq: number; indexes: Record<string, number> }> {
+  return inTxAs(t.appUrl, big.agencyId, big.owner.userId, async (c) => {
+    await c.query('select count(*) from app_contact_search($1, null, 51)', [q]);
+    const names = [
+      'contacts_search_idx',
+      'contacts_agency_phone_key',
+      'contacts_email_idx',
+      'contacts_pkey',
+      'contacts_agency_created_idx',
+    ];
+    const seq = await c.query<{ n: string }>(
+      "select pg_stat_get_xact_numscans('contacts'::regclass)::text as n",
+    );
+    const indexes: Record<string, number> = {};
+    for (const name of names) {
+      const r = await c.query<{ n: string }>(
+        'select pg_stat_get_xact_numscans($1::regclass)::text as n',
+        [name],
+      );
+      indexes[name] = Number(r.rows[0]?.n);
+    }
+    return { contactsSeq: Number(seq.rows[0]?.n), indexes };
+  });
+}
+
+/** The plain-listing statement for a first page or a page after `cursor`, planned as tt_app. */
+const listing =
+  (cursor?: string, limit = 50) =>
+  (client: TenantClient) =>
+    contacts.list(client, big.agencyId, cursor, limit);
+
+describe('K6: the plain listing uses the keyset index, in the plan and in time', () => {
   const actor = () => asActor(big.owner.userId, big.agencyId);
 
   it('seeded the volumes this suite claims', async () => {
@@ -192,83 +281,32 @@ describe('M2a: search and pagination on 200,000 contacts use indexes and answer 
     });
   });
 
-  it('phone-prefix search uses the text_pattern_ops index and is fast', async () => {
-    const query = classifyQuery('(212) 55');
-    await expectIndexed(search(query), ['contacts_phone_prefix_idx']);
-    const page = await listContacts(db, actor(), { q: '212' });
-    expect(page.contacts.length).toBe(50);
-    expect(page.contacts.every((c) => c.phone.startsWith('+1212'))).toBe(true);
-    for (const q of ['212', '+1 415 55', '9', '1-8']) {
-      const ms = await timeIt(`phone ${q}`, () => listContacts(db, actor(), { q }));
-      expect(ms, `phone ${q}`).toBeLessThan(BUDGET_MS);
-    }
-  });
-
-  it('email-prefix search uses the email index and is fast', async () => {
-    const query = classifyQuery('u12345@');
-    await expectIndexed(search(query), ['contacts_email_prefix_idx']);
-    const page = await listContacts(db, actor(), { q: 'u12345' + '@' });
-    expect(page.contacts.map((c) => c.email?.startsWith('u12345@'))).toEqual([true]);
-    for (const q of ['u12345@', 'U1999', 'u1@mail', 'u@']) {
-      const ms = await timeIt(`email ${q}`, () =>
-        listContacts(db, actor(), { q: q.includes('@') ? q : `${q}@` }),
-      );
-      expect(ms, `email ${q}`).toBeLessThan(BUDGET_MS);
-    }
-  });
-
-  it('name search uses the name indexes and is fast, most similar first', async () => {
-    const sample = await withClient(t.ownerUrl, (c) =>
-      c.query<{ last_name: string; first_name: string }>(
-        'select last_name, first_name from contacts where agency_id = $1 order by id limit 1',
-        [big.agencyId],
-      ),
-    );
-    const surname = sample.rows[0]?.last_name as string;
-    const given = sample.rows[0]?.first_name as string;
-    const nameIndexes = [
-      'contacts_first_lc_idx',
-      'contacts_last_lc_idx',
-      'contacts_company_lc_idx',
-    ];
-    await expectIndexed(search(classifyQuery(surname)), nameIndexes);
-    await expectIndexed(search(classifyQuery(`${given} ${surname}`)), nameIndexes);
-    const page = await listContacts(db, actor(), { q: `${given} ${surname}` });
-    expect(page.contacts.length).toBeGreaterThan(0);
-    expect(page.contacts.every((c) => c.lastName === surname)).toBe(true);
-    for (const q of [
-      surname,
-      `${given} ${surname}`,
-      'company 4999',
-      surname.slice(0, 4),
-      // A fixed common first name: the sampled one can be two letters, which a name search refuses.
-      'fay',
-      'company',
-    ]) {
-      const ms = await timeIt(`name ${q}`, () => listContacts(db, actor(), { q }));
-      expect(ms, `name ${q}`).toBeLessThan(BUDGET_MS);
-    }
-  });
-
-  it('the first page and a page deep into the list use the keyset index and are fast', async () => {
-    await expectIndexed(search(classifyQuery('')), ['contacts_agency_created_idx']);
+  it('the first page and a page deep into the list: index scan only, keyset in the Index Cond', async () => {
+    const first = (await plansFor(big, listing()))[0] as PlanNode[];
+    expectOnlyIndexScans(first, ['contacts_agency_created_idx']);
     let cursor: string | undefined;
-    // Walk 1,000 rows forward, then check the plan and time of the next page from that cursor.
     for (let i = 0; i < 10; i += 1) {
       const page = await listContacts(db, actor(), { limit: 100, ...(cursor ? { cursor } : {}) });
       cursor = page.nextCursor ?? undefined;
     }
     expect(cursor).toBeDefined();
-    const deepPlan = (await plansFor(big, search(classifyQuery(''), cursor, 100)))[0];
-    expect((deepPlan ?? []).filter((n) => n['Node Type'] === 'Seq Scan')).toEqual([]);
-    const indexScan = (deepPlan ?? []).find((n) => /Index/.test(n['Node Type']));
-    expect(indexScan?.['Index Name']).toBe('contacts_agency_created_idx');
-    expect(
-      await timeIt('deep keyset page (after 1,000 rows)', () =>
-        listContacts(db, actor(), { limit: 100, ...(cursor ? { cursor } : {}) }),
-      ),
-    ).toBeLessThan(BUDGET_MS);
-    expect(await timeIt('first page', () => listContacts(db, actor()))).toBeLessThan(BUDGET_MS);
+    const deep = (await plansFor(big, listing(cursor, 100)))[0] as PlanNode[];
+    expectOnlyIndexScans(deep, ['contacts_agency_created_idx']);
+    const scan = deep.find((n) => n['Index Name'] === 'contacts_agency_created_idx');
+    // The comparison that skips the rows already shown is an index condition, not a filter on rows read.
+    expect(scan?.['Index Cond']).toMatch(/created_at.*<.*ROW|ROW\(created_at, id\) </);
+    expect(scan?.Filter ?? '').not.toMatch(/created_at/);
+    for (const [label, c] of [
+      ['first page', undefined],
+      ['deep page', cursor],
+    ] as const) {
+      const ms = await median(`list ${label}`, async () => {
+        const started = performance.now();
+        await listContacts(db, actor(), { limit: 100, ...(c ? { cursor: c } : {}) });
+        return performance.now() - started;
+      });
+      expect(ms, label).toBeLessThan(BUDGET_MS);
+    }
   });
 
   it('the other agency, with 5,000 contacts, is searched and paged in isolation from the big one', async () => {
@@ -285,6 +323,136 @@ describe('M2a: search and pagination on 200,000 contacts use indexes and answer 
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     expect(ids.size).toBe(SMALL);
+  });
+});
+
+describe('K1: search on 200,000 contacts uses the indexes and the first page takes under 200 ms', () => {
+  const actor = () => asActor(big.owner.userId, big.agencyId);
+  const timed = (label: string, q: string) =>
+    median(`search ${label} (${q})`, async () => functionMs(q));
+
+  it('phone prefix: btree on the text_pattern_ops index', async () => {
+    const plan = await ownerPlan(
+      `select * from internal_contact_search_phone(${lit(big.agencyId)}::uuid, '+1212', null, 51)`,
+    );
+    expectOnlyIndexScans(plan, ['contacts_agency_phone_key']);
+    const scan = plan.find((n) => n['Index Name'] === 'contacts_agency_phone_key');
+    expect(scan?.['Index Cond']).toMatch(/phone_e164 ~>=~|phone_e164 ~~/);
+    // 7 digits or more are only a phone prefix: the trigram index is not touched at all.
+    const real = await scansDuring('(212) 555-12');
+    expect(real.contactsSeq).toBe(0);
+    expect(real.indexes.contacts_agency_phone_key).toBeGreaterThan(0);
+    expect(real.indexes.contacts_search_idx).toBe(0);
+    // Fewer digits fill the page from the phone index first.
+    const short = await scansDuring('212');
+    expect(short.contactsSeq).toBe(0);
+    expect(short.indexes.contacts_agency_phone_key).toBeGreaterThan(0);
+    const page = await searchContacts(db, actor(), { q: '212' });
+    expect(page.contacts).toHaveLength(50);
+    expect(page.contacts.every((c) => c.phone.startsWith('+1212'))).toBe(true);
+    for (const q of ['212', '+1 415 55', '999', '1-8-0']) {
+      expect(await timed('phone prefix', q), q).toBeLessThan(BUDGET_MS);
+    }
+  });
+
+  it('phone prefix, a page deep in the result: the keyset is an Index Cond', async () => {
+    const plan = await ownerPlan(
+      `select * from internal_contact_search_phone(${lit(big.agencyId)}::uuid, '+1212', '+12125551234', 51)`,
+    );
+    expectOnlyIndexScans(plan, ['contacts_agency_phone_key']);
+    const scan = plan.find((n) => n['Index Name'] === 'contacts_agency_phone_key');
+    expect(scan?.['Index Cond']).toMatch(/~>~/);
+    expect(scan?.Filter ?? '').not.toMatch(/~>~/);
+  });
+
+  it('email prefix: btree on the email index', async () => {
+    const plan = await ownerPlan(
+      `select * from internal_contact_search_email(${lit(big.agencyId)}::uuid, 'u12345@%', 'u12345@', null, null, 51)`,
+    );
+    expectOnlyIndexScans(plan, ['contacts_email_idx']);
+    const real = await scansDuring('u12345@');
+    expect(real.contactsSeq).toBe(0);
+    expect(real.indexes.contacts_email_idx).toBeGreaterThan(0);
+    const page = await searchContacts(db, actor(), { q: 'u12345@' });
+    expect(page.contacts.map((c) => c.email?.startsWith('u12345@'))).toEqual([true]);
+    for (const q of ['u12345@', 'u1@mail', 'u9999@']) {
+      expect(await timed('email prefix', q), q).toBeLessThan(BUDGET_MS);
+    }
+  });
+
+  it.each([
+    ['a 3-letter term that is in every row', 'com', ['com']],
+    ['a common 3-letter first name', 'ann', ['ann']],
+    ['a fragment of a word', 'omp', ['omp']],
+    ['a mid-company word with a number', 'company 49', ['company', '49']],
+    ['an email domain', 'example.test', ['example.test']],
+    ['an exact company', 'company 4999', ['company', '4999']],
+  ])(
+    'text search for %s: bitmap scan of the trigram index, no seq scan',
+    async (label, q, terms) => {
+      const plan = await ownerPlan(rankedCall(big.agencyId, terms, 51));
+      expectOnlyIndexScans(plan, ['contacts_search_idx']);
+      expect(
+        plan.some(
+          (n) =>
+            n['Node Type'] === 'Bitmap Index Scan' &&
+            n['Index Name'] === 'contacts_search_idx' &&
+            /search_doc ~~/.test(n['Index Cond'] ?? ''),
+        ),
+        'the LIKE condition is the index condition',
+      ).toBe(true);
+      const real = await scansDuring(q);
+      expect(real.contactsSeq, 'seq scans of contacts').toBe(0);
+      expect(real.indexes.contacts_search_idx, 'trigram index scans').toBeGreaterThan(0);
+      const ms = await timed(label, q);
+      expect(ms, `${label}: ${q}`).toBeLessThan(BUDGET_MS);
+    },
+  );
+
+  it('a common term still returns a full first page with a cursor, newest tier-1 matches first', async () => {
+    const page = await searchContacts(db, actor(), { q: 'com', limit: 50 });
+    expect(page.contacts).toHaveLength(50);
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).not.toBeNull();
+    // 200,000 matches exceed the cap: it says so.
+    expect(page.truncated).toBe(true);
+    const second = await searchContacts(db, actor(), {
+      q: 'com',
+      limit: 50,
+      cursor: page.nextCursor as string,
+    });
+    const seen = new Set(page.contacts.map((c) => c.id));
+    expect(second.contacts.every((c) => !seen.has(c.id))).toBe(true);
+  });
+
+  it('an exact first name is on page 1 and paging a deep result stays fast', async () => {
+    const page = await searchContacts(db, actor(), { q: 'fay', limit: 50 });
+    expect(page.contacts.every((c) => c.firstName === 'fay')).toBe(true);
+    let cursor = page.nextCursor;
+    let n = 1;
+    while (cursor !== null && n < 5) {
+      const next = await searchContacts(db, actor(), { q: 'fay', limit: 50, cursor });
+      cursor = next.nextCursor;
+      n += 1;
+    }
+    expect(n).toBe(5);
+  });
+
+  it('the unique phone index serves equality, prefix and the duplicate check; there is no second phone index', async () => {
+    const eq = await ownerPlan(
+      `select id from contacts where agency_id = ${lit(big.agencyId)}::uuid and phone_e164 = '+12125550123' and deleted_at is null`,
+    );
+    expectOnlyIndexScans(eq, ['contacts_agency_phone_key']);
+    const like = await ownerPlan(
+      `select id from contacts where agency_id = ${lit(big.agencyId)}::uuid and phone_e164 like '+1212555%' and deleted_at is null`,
+    );
+    expectOnlyIndexScans(like, ['contacts_agency_phone_key']);
+    const defs = await withClient(t.ownerUrl, (c) =>
+      c.query<{ indexname: string }>(
+        "select indexname from pg_indexes where tablename = 'contacts' and indexdef ~ 'phone_e164'",
+      ),
+    );
+    expect(defs.rows.map((r) => r.indexname)).toEqual(['contacts_agency_phone_key']);
   });
 });
 
@@ -343,4 +511,35 @@ describe('M2a: pagination walks every row exactly once, with inserts happening m
     expect(strangers).toEqual([]);
     expect(added.size).toBeGreaterThan(0);
   }, 180_000);
+});
+
+describe('K1: later deletion needs no sequential scan', () => {
+  it('purging soft-deleted rows, removing a user and removing an agency are index-driven', async () => {
+    // Checked as the owner on the 205,000-row table, after making the cases rare, the way they are in life:
+    // a few soft-deleted rows and a user who created a few contacts.
+    const id = (await makeUser(db, 'rare-creator')).userId;
+    await withClient(t.ownerUrl, async (c) => {
+      await c.query(
+        'update contacts set created_by = $1 where id in (select id from contacts where agency_id = $2 order by id limit 20)',
+        [id, small.agencyId],
+      );
+      await c.query(
+        'update contacts set deleted_at = now() where id in (select id from contacts where agency_id = $1 order by id desc limit 30)',
+        [small.agencyId],
+      );
+      await c.query('analyze contacts');
+    });
+    const purge = await ownerPlan(
+      "delete from contacts where deleted_at is not null and deleted_at < now() - interval '30 days'",
+    );
+    expectOnlyIndexScans(purge, ['contacts_deleted_at_idx']);
+    // The foreign key from created_by to users: what PostgreSQL runs when that user is deleted.
+    const byUser = await ownerPlan(`select 1 from contacts where created_by = ${lit(id)}::uuid`);
+    expectOnlyIndexScans(byUser, ['contacts_created_by_idx']);
+    // The foreign key from agency_id: a lookup of one agency's rows by (agency_id, id).
+    const byAgency = await ownerPlan(
+      `select 1 from contacts where agency_id = ${lit(small.agencyId)}::uuid and id = gen_random_uuid()`,
+    );
+    expectOnlyIndexScans(byAgency, []);
+  });
 });

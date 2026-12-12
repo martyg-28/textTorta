@@ -21,6 +21,8 @@ export interface ContactPageData {
   contacts: ContactRow[];
   hasMore: boolean;
   nextCursor: string | null;
+  /** A search matched more contacts than can be ranked and paged: the best are shown. */
+  truncated: boolean;
 }
 
 interface Props {
@@ -163,10 +165,21 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
   async function load(q: string, cursor: string | null, nextStack: (string | null)[]) {
     setBusy(true);
     setError(null);
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-    if (q !== '') params.set('q', q);
-    if (cursor !== null) params.set('cursor', cursor);
-    const result = await api<ContactPageData>('GET', `${base}?${params.toString()}`);
+    // A search is a POST so that what was typed never appears in a URL; the plain listing is a GET.
+    const result =
+      q === ''
+        ? await api<ContactPageData>(
+            'GET',
+            `${base}?${new URLSearchParams({
+              limit: String(PAGE_SIZE),
+              ...(cursor === null ? {} : { cursor }),
+            }).toString()}`,
+          )
+        : await api<ContactPageData>('POST', `${base}/search`, {
+            q,
+            limit: PAGE_SIZE,
+            ...(cursor === null ? {} : { cursor }),
+          });
     setBusy(false);
     if (result.ok) {
       setPage(result.data);
@@ -261,8 +274,9 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
           </div>
         </div>
         <p className="muted">
-          Names match the start of a first name, last name or company (at least three letters).
-          Phone numbers and emails match from the start.
+          Type at least 2 characters: every word you type must appear somewhere in the name, company
+          or email. Digits (at least 3) also match phone numbers from the start; text with an @
+          matches emails.
         </p>
       </form>
 
@@ -325,7 +339,9 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
           </p>
         ) : (
           <table>
-            <caption className="muted">Contacts, newest first</caption>
+            <caption className="muted">
+              {query === '' ? 'Contacts, newest first' : 'Best matches first'}
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Name</th>
@@ -401,6 +417,12 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
             </tbody>
           </table>
         )}
+        {page.truncated ? (
+          <p className="muted" data-testid="contacts-truncated">
+            This search matches more than 10,000 contacts, so only the best 10,000 are listed.
+            Refine your search (add another word or more of the phone number) to narrow it.
+          </p>
+        ) : null}
         <nav className="actions pager" aria-label="Pages">
           <button
             type="button"

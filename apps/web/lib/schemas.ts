@@ -6,6 +6,7 @@ import {
   isCleanText,
 } from '@texttorta/core';
 import { z } from 'zod';
+import { HttpError } from './errors';
 
 /**
  * The one string schema every request field is built from: bounded, no NUL character and well-formed UTF-16
@@ -74,11 +75,10 @@ function partialOf<T extends Record<string, z.ZodType>>(
   return out as { [K in keyof T]: z.ZodOptional<T[K]> };
 }
 
-/** The list query string: only q, cursor and limit, each at most once. */
+/** The list query string: only cursor and limit, each at most once. Searching is a POST (searchContactsSchema). */
 export const listContactsQuerySchema = z
   .object({
-    q: text(0, 100).optional(),
-    cursor: text(1, 600).optional(),
+    cursor: text(1, 900).optional(),
     limit: z
       .string()
       .regex(/^[0-9]{1,3}$/)
@@ -87,6 +87,48 @@ export const listContactsQuerySchema = z
       .optional(),
   })
   .strict();
+
+/** The body of a contact search: the text never appears in a URL, so not in logs or history either. */
+export const searchContactsSchema = z
+  .object({
+    q: text(0, 100),
+    cursor: text(1, 900).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+const bad = (message: string): HttpError =>
+  new HttpError({ status: 400, code: 'invalid_input', message });
+
+/**
+ * Parse the query string of GET .../contacts with a message that says what is wrong (a fixed sentence, never
+ * the value): `q` belongs in the POST search body, any other name is unknown, a parameter may not repeat.
+ */
+export function parseListQuery(url: string): z.output<typeof listContactsQuerySchema> {
+  const seen = new Set<string>();
+  const raw: Record<string, string> = {};
+  for (const [key, value] of new URL(url).searchParams) {
+    if (key === 'q') {
+      throw bad(
+        'Searching moved to POST /api/agencies/{agencyId}/contacts/search; this endpoint lists only (cursor and limit).',
+      );
+    }
+    if (key !== 'cursor' && key !== 'limit') {
+      throw bad('Unknown query parameter; this endpoint accepts only cursor and limit.');
+    }
+    if (seen.has(key)) throw bad(`The ${key} parameter may be given only once.`);
+    seen.add(key);
+    raw[key] = value;
+  }
+  const result = listContactsQuerySchema.safeParse(raw);
+  if (result.success) return result.data;
+  const field = result.error.issues[0]?.path[0];
+  throw bad(
+    field === 'limit'
+      ? 'limit must be a whole number from 1 to 100.'
+      : 'cursor is not valid: use the nextCursor of the previous page.',
+  );
+}
 
 /** Parse a URL's query string with `schema`, refusing a repeated parameter. */
 export function parseQuery<S extends z.ZodType>(url: string, schema: S): z.output<S> {

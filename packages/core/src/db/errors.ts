@@ -23,6 +23,7 @@ export const DOMAIN_ERROR_CODES = [
   'token_taken',
   'invalid_phone',
   'invalid_region',
+  'query_too_short',
   'contact_exists',
   'serialization_failure',
   'deadlock_detected',

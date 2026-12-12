@@ -128,20 +128,3 @@ export function formatPhone(e164: string): string {
   const m = /^\+1([2-9]\d{2})([2-9]\d{2})(\d{4})$/.exec(e164);
   return m ? `(${m[1]}) ${m[2]}-${m[3]}` : e164;
 }
-
-/** Does `input` look like something typed into a phone-number search box (digits and phone punctuation)? */
-export const looksLikePhoneQuery = (input: string): boolean =>
-  /^[0-9\s().+-]+$/.test(input) && /\d/.test(input);
-
-/**
- * The E.164 prefix a phone search for `input` should match: digits only, with a leading `+1` (a typed
- * leading `1` or `+1` is the country code, because no area code starts with 1). `4155` becomes `+14155`.
- * Null when `input` is not phone-like. A prefix such as `+10` matches nothing, which is correct.
- */
-export function phonePrefix(input: string): string | null {
-  const value = input.trim();
-  if (!looksLikePhoneQuery(value)) return null;
-  let digits = value.replace(/\D/g, '');
-  if (digits.startsWith('1')) digits = digits.slice(1);
-  return `+1${digits}`;
-}

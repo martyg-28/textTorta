@@ -42,6 +42,7 @@ export default async function ContactsPage() {
           contacts: page.contacts.map(contactJson),
           hasMore: page.hasMore,
           nextCursor: page.nextCursor,
+          truncated: page.truncated,
         }}
       />
     </Shell>

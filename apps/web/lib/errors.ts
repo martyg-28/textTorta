@@ -59,6 +59,10 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
     status: 400,
     message: 'Choose a US state or territory by its two-letter code.',
   },
+  query_too_short: {
+    status: 400,
+    message: 'Type at least 2 characters (or 3 digits of a phone number) to search.',
+  },
   contact_exists: { status: 409, message: 'A contact with this phone number already exists.' },
   reserved_audit_action: { status: 400, message: 'The request is invalid.' },
   forbidden: { status: 403, message: 'You do not have permission to do that.' },

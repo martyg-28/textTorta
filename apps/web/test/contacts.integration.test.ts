@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeAgency, makeTeam, makeUser, type Team } from '../../../packages/core/test/helpers';
 import { call, errorOf, startHarness, type ApiHarness, type CallResult } from './harness';
 import { GET as listGet, POST as createPost } from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as searchPost } from '../app/api/agencies/[agencyId]/contacts/search/route';
 import {
   DELETE as oneDelete,
   GET as oneGet,
@@ -37,6 +38,14 @@ const base = (t: Team): string => `/api/agencies/${t.agencyId}/contacts`;
 
 const list = (t: Team, as: { userId: string }, query = ''): Promise<CallResult> =>
   call(listGet, `${base(t)}${query}`, { cookie: cookie(as), params: { agencyId: t.agencyId } });
+
+const search = (t: Team, as: { userId: string }, body: unknown): Promise<CallResult> =>
+  call(searchPost, `${base(t)}/search`, {
+    method: 'POST',
+    cookie: cookie(as),
+    params: { agencyId: t.agencyId },
+    body,
+  });
 
 const create = (t: Team, as: { userId: string }, body: unknown): Promise<CallResult> =>
   call(createPost, base(t), {
@@ -121,9 +130,9 @@ describe('contacts API: owner and admin write, an agent reads', () => {
     const listed = await list(t, t.agent);
     expect(listed.status).toBe(200);
     expect((listed.json as { contacts: ContactJson[] }).contacts.map((x) => x.id)).toEqual([id]);
-    const byName = await list(t, t.agent, '?q=grace');
+    const byName = await search(t, t.agent, { q: 'grace' });
     expect((byName.json as { contacts: unknown[] }).contacts).toHaveLength(1);
-    const byPhone = await list(t, t.agent, '?q=415-555');
+    const byPhone = await search(t, t.agent, { q: '415-555' });
     expect((byPhone.json as { contacts: unknown[] }).contacts).toHaveLength(1);
 
     const denied = [
@@ -293,21 +302,29 @@ describe('contacts API: validation', () => {
     }
     expect((await list(t, t.owner, '?limit=1')).status).toBe(200);
     expect((await list(t, t.owner, '?limit=100')).status).toBe(200);
-    for (const q of ['?foo=1', '?q=a&q=b', '?limit=1&limit=2', `?q=${'a'.repeat(101)}`]) {
-      expect((await list(t, t.owner, q)).status, q).toBe(400);
+    // K6: each wrong query says what is wrong, in a fixed sentence that does not echo the value.
+    const messages: [string, RegExp][] = [
+      ['?foo=1', /Unknown query parameter.*only cursor and limit/],
+      ['?q=grace', /Searching moved to POST .*\/contacts\/search/],
+      ['?q=a&q=b', /Searching moved to POST/],
+      ['?limit=1&limit=2', /limit parameter may be given only once/],
+      ['?cursor=a&cursor=b', /cursor parameter may be given only once/],
+      ['?limit=0', /limit must be a whole number from 1 to 100/],
+      ['?cursor=%00', /cursor is not valid/],
+    ];
+    for (const [qs, message] of messages) {
+      const r = await list(t, t.owner, qs);
+      expect(r.status, qs).toBe(400);
+      expect(errorOf(r).code).toBe('invalid_input');
+      expect(errorOf(r).message, qs).toMatch(message);
+      expect(errorOf(r).message).not.toContain('grace');
     }
-    // A lone surrogate cannot survive URL decoding (it becomes U+FFFD), so only NUL and bidi are sent here.
-    for (const bad of [NUL, BIDI]) {
-      expect((await list(t, t.owner, `?q=${encodeURIComponent(`ab${bad}c`)}`)).status).toBe(400);
-    }
-    // A too-short name search is refused with a clear 400.
-    expect((await list(t, t.owner, '?q=ab')).status).toBe(400);
     for (const cursor of [
       'garbage',
       '!!!',
       Buffer.from('{"v":2}').toString('base64url'),
       Buffer.from('[]').toString('base64url'),
-      'a'.repeat(601),
+      'a'.repeat(901),
     ]) {
       const r = await list(t, t.owner, `?cursor=${encodeURIComponent(cursor)}`);
       expect(r.status, cursor.slice(0, 20)).toBe(400);
@@ -342,13 +359,14 @@ describe('contacts API: validation', () => {
     }
     expect(seen).toHaveLength(5);
     expect(new Set(seen).size).toBe(5);
-    // The cursor of a plain listing is refused for a search.
-    const reuse = await list(
-      t,
-      t.owner,
-      `?q=pat&cursor=${encodeURIComponent(first?.nextCursor ?? '')}`,
-    );
+    // The cursor of a plain listing is refused for a search, and a search cursor for another query.
+    const reuse = await search(t, t.owner, { q: 'pat', cursor: first?.nextCursor ?? '' });
     expect(reuse.status).toBe(400);
+    const made = await search(t, t.owner, { q: 'pat', limit: 2 });
+    const cursor2 = (made.json as { nextCursor: string }).nextCursor;
+    expect((await search(t, t.owner, { q: 'pat', limit: 2, cursor: cursor2 })).status).toBe(200);
+    expect((await search(t, t.owner, { q: 'pata', limit: 2, cursor: cursor2 })).status).toBe(400);
+    expect((await list(t, t.owner, `?cursor=${encodeURIComponent(cursor2)}`)).status).toBe(400);
   });
 
   it('does not let another user probe by sending someone else’s user id as the actor', async () => {
@@ -362,5 +380,68 @@ describe('contacts API: validation', () => {
       headers: { 'X-User-Id': t.owner.userId, 'X-Role': 'owner' },
     });
     expect(r.status).toBe(403);
+  });
+});
+
+describe('K1: POST /contacts/search', () => {
+  it('finds by substring, answers query_too_short, and puts nothing the user typed in a URL', async () => {
+    const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search');
+    await create(t, t.owner, { phone: '4155550150', company: 'Acme Roofing And Gutters' });
+    await create(t, t.owner, { phone: '4155550151', firstName: 'Jo', email: 'jo@sunrise.test' });
+    const mid = await search(t, t.agent, { q: 'gutters' });
+    expect(mid.status).toBe(200);
+    expect(mid.json).toMatchObject({ hasMore: false, nextCursor: null, truncated: false });
+    expect((mid.json as { contacts: ContactJson[] }).contacts).toHaveLength(1);
+    expect(
+      ((await search(t, t.agent, { q: '@sunrise' })).json as { contacts: unknown[] }).contacts
+        .length,
+    ).toBe(1);
+    const short = await search(t, t.agent, { q: 'a' });
+    expect(short.status).toBe(400);
+    expect(errorOf(short)).toMatchObject({
+      code: 'query_too_short',
+      message: 'Type at least 2 characters (or 3 digits of a phone number) to search.',
+    });
+    expect((await search(t, t.agent, { q: '' })).status).toBe(400);
+  });
+
+  it('validates the body: strict keys, types, bounds and hidden characters', async () => {
+    const NUL = String.fromCharCode(0);
+    const BIDI = String.fromCharCode(0x202e);
+    const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search-body');
+    for (const body of [
+      {},
+      { q: 5 },
+      { q: 'ab', agencyId: t.agencyId },
+      { q: 'ab', limit: 0 },
+      { q: 'ab', limit: 101 },
+      { q: 'ab', limit: 1.5 },
+      { q: 'x'.repeat(101) },
+      { q: `ab${NUL}c` },
+      { q: `ab${BIDI}c` },
+      { q: 'ab\u200Bcd' },
+      { q: 'ab', cursor: 'garbage' },
+      { q: 'ab cd ef gh ij kl' },
+    ]) {
+      const r = await search(t, t.owner, body);
+      expect(r.status, JSON.stringify(body)).toBe(400);
+    }
+  });
+
+  it('is scoped to the caller: a member of another agency gets 403, an outsider cannot search by id', async () => {
+    const a = await makeTeam(h.db, h.t.ownerUrl, 'c-search-a');
+    const b = await makeTeam(h.db, h.t.ownerUrl, 'c-search-b');
+    await create(a, a.owner, { phone: '4155550160', firstName: 'Secretive' });
+    const r = await call(searchPost, `${base(a)}/search`, {
+      method: 'POST',
+      cookie: cookie(b.owner),
+      params: { agencyId: a.agencyId },
+      body: { q: 'secretive' },
+    });
+    expect(r.status).toBe(403);
+    expect(JSON.stringify(r.json)).not.toContain('Secretive');
+    expect(
+      ((await search(b, b.owner, { q: 'secretive' })).json as { contacts: unknown[] }).contacts,
+    ).toEqual([]);
   });
 });

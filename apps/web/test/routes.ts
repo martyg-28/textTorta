@@ -13,6 +13,7 @@ import {
   GET as contactsGet,
   POST as contactsPost,
 } from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as contactsSearch } from '../app/api/agencies/[agencyId]/contacts/search/route';
 import {
   DELETE as contactDelete,
   GET as contactGet,
@@ -164,6 +165,15 @@ export function authedRoutes(ids: {
       path: `${base}/contacts`,
       params: { agencyId },
       body: { phone: '(415) 555-0142' },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST contacts search',
+      handler: contactsSearch,
+      method: 'POST',
+      path: `${base}/contacts/search`,
+      params: { agencyId },
+      body: { q: 'ab' },
       agencyScoped: true,
     },
     {

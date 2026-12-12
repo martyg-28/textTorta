@@ -1,26 +1,23 @@
 import { createContact, listContacts } from '@texttorta/core';
 import { agencyIdParam, authedRoute, json, readJson } from '../../../../../lib/http';
 import { contactJson } from '../../../../../lib/contacts';
-import {
-  createContactSchema,
-  listContactsQuerySchema,
-  parseQuery,
-} from '../../../../../lib/schemas';
+import { createContactSchema, parseListQuery } from '../../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
 
-/** One page of contacts, or the matches of `q`. Any active member. */
+/** One page of contacts, (newest first; `cursor` and `limit` only, a search is POST .../search). Any active member. */
 export const GET = authedRoute<{ agencyId: string }>(
   { route: '/api/agencies/:agencyId/contacts' },
   async ({ app, user, params, request, bindAgency }) => {
     const agencyId = agencyIdParam(params.agencyId);
     bindAgency(agencyId);
-    const query = parseQuery(request.url, listContactsQuerySchema);
+    const query = parseListQuery(request.url);
     const page = await listContacts(app.db, { userId: user.userId, agencyId }, query);
     return json({
       contacts: page.contacts.map(contactJson),
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
+      truncated: page.truncated,
     });
   },
 );

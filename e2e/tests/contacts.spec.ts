@@ -74,6 +74,16 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   await owner.getByRole('button', { name: 'Search' }).click();
   await expect(owner.getByTestId('contact-row')).toHaveCount(1);
   await expect(owner.getByTestId('contact-row')).toContainText('Ada');
+  // A word from the middle of a name is found, and what was typed is never in the page URL.
+  await owner.getByLabel('Search by name, phone or email').fill('opper');
+  await owner.getByRole('button', { name: 'Search' }).click();
+  await expect(owner.getByTestId('contact-row')).toHaveCount(1);
+  await expect(owner.getByTestId('contact-row')).toContainText('Grace');
+  expect(owner.url()).not.toContain('opper');
+  // One character is too short: the message is shown.
+  await owner.getByLabel('Search by name, phone or email').fill('g');
+  await owner.getByRole('button', { name: 'Search' }).click();
+  await expect(owner.getByRole('alert')).toContainText('Type at least 2 characters');
   await owner.getByLabel('Search by name, phone or email').fill('nobody');
   await owner.getByRole('button', { name: 'Search' }).click();
   await expect(owner.getByTestId('contacts-empty')).toContainText('No contacts match');

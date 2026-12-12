@@ -1,7 +1,7 @@
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
-  classifyQuery,
+  MAX_QUERY_LENGTH,
   type Contact,
   type ContactPage,
 } from '../contacts';
@@ -58,8 +58,13 @@ export interface ContactInput {
 }
 
 export interface ListContactsInput {
-  /** The search box: a phone prefix, an email prefix, or words from a name or company. */
-  q?: string | undefined;
+  cursor?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface SearchContactsInput {
+  /** The search box: a phone prefix, an email, or words found anywhere in a name, company or email. */
+  q: string;
   cursor?: string | undefined;
   limit?: number | undefined;
 }
@@ -76,14 +81,7 @@ function toFields(input: ContactChanges): Partial<ContactFields> {
   return out;
 }
 
-/** One page of the agency's live contacts, newest first, or the matches of a search. Any active member. */
-export async function listContacts(
-  db: Database,
-  actor: Actor,
-  input: ListContactsInput = {},
-): Promise<ContactPage> {
-  const agencyId = uuidArg(actor.agencyId);
-  const userId = uuidArg(actor.userId);
+function pageArgs(input: ListContactsInput): { limit: number; cursor: string | undefined } {
   const limit = input.limit ?? DEFAULT_PAGE_SIZE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
     throw new DomainError('invalid_input');
@@ -91,10 +89,45 @@ export async function listContacts(
   if (input.cursor !== undefined && typeof input.cursor !== 'string') {
     throw new DomainError('invalid_input');
   }
-  const query = classifyQuery(input.q);
+  return { limit, cursor: input.cursor };
+}
+
+/** One page of the agency's live contacts, newest first. Any active member. */
+export async function listContacts(
+  db: Database,
+  actor: Actor,
+  input: ListContactsInput = {},
+): Promise<ContactPage> {
+  const agencyId = uuidArg(actor.agencyId);
+  const userId = uuidArg(actor.userId);
+  const { limit, cursor } = pageArgs(input);
   return db.withTenantRetry(agencyId, userId, async (client) => {
     requireContactAction(client, 'contact.read');
-    return contacts.search(client, agencyId, query, input.cursor, limit);
+    return contacts.list(client, agencyId, cursor, limit);
+  });
+}
+
+/**
+ * One page of a search over the agency's live contacts (what the query means: docs/ARCHITECTURE.md section
+ * 6). `query_too_short` for fewer than two characters; DomainError('invalid_input') for a value that is too
+ * long or holds control or invisible characters. Any active member.
+ */
+export async function searchContacts(
+  db: Database,
+  actor: Actor,
+  input: SearchContactsInput,
+): Promise<ContactPage> {
+  const agencyId = uuidArg(actor.agencyId);
+  const userId = uuidArg(actor.userId);
+  const { limit, cursor } = pageArgs(input);
+  const q = input.q;
+  if (typeof q !== 'string' || q.length > MAX_QUERY_LENGTH || !isCleanText(q)) {
+    throw new DomainError('invalid_input');
+  }
+  if (!hasNoHiddenCharacters(q)) throw new DomainError('invalid_input');
+  return db.withTenantRetry(agencyId, userId, async (client) => {
+    requireContactAction(client, 'contact.read');
+    return contacts.search(client, q, cursor, limit);
   });
 }
 
@@ -125,7 +158,7 @@ export async function createContact(
   const userId = uuidArg(actor.userId);
   return db.withTenantRetry(agencyId, userId, async (client) => {
     requireContactAction(client, 'contact.write');
-    const id = await contacts.create(client, toFields(input) as ContactFields);
+    const id = await contacts.create(client, toFields(input) as ContactFields, 'manual');
     const created = await contacts.get(client, agencyId, id);
     if (created === null) throw new Error('created contact is not readable');
     return created;

@@ -4,9 +4,7 @@ import {
   PHONE_REJECTION_MESSAGES,
   formatPhone,
   isE164,
-  looksLikePhoneQuery,
   normalizePhone,
-  phonePrefix,
   type PhoneRejection,
 } from './index';
 
@@ -146,26 +144,5 @@ describe('formatPhone and isE164', () => {
     ]) {
       expect(isE164(bad), String(bad)).toBe(false);
     }
-  });
-});
-
-describe('phone search queries', () => {
-  it('recognises phone-like input', () => {
-    for (const q of ['415', '(415) 55', '+1415', '1-415', '415.555']) {
-      expect(looksLikePhoneQuery(q), q).toBe(true);
-    }
-    for (const q of ['', '()', 'ann', '415a', 'a@b.co', '- -']) {
-      expect(looksLikePhoneQuery(q), q).toBe(false);
-    }
-  });
-
-  it('turns it into an E.164 prefix, treating a leading 1 as the country code', () => {
-    expect(phonePrefix('415')).toBe('+1415');
-    expect(phonePrefix('(415) 555')).toBe('+1415555');
-    expect(phonePrefix('1 415 5')).toBe('+14155');
-    expect(phonePrefix('+1415')).toBe('+1415');
-    expect(phonePrefix('14155550123')).toBe('+14155550123');
-    expect(phonePrefix('1')).toBe('+1');
-    expect(phonePrefix('ann')).toBeNull();
   });
 });

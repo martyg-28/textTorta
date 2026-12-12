@@ -3,10 +3,8 @@ import { makeTeam, makeUser } from '../../../packages/core/test/helpers';
 import { call, startHarness, type ApiHarness } from './harness';
 import { POST as invitesPost } from '../app/api/agencies/[agencyId]/invites/route';
 import { GET as membersGet } from '../app/api/agencies/[agencyId]/members/route';
-import {
-  GET as contactsGet,
-  POST as contactsPost,
-} from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as contactsPost } from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as contactsSearch } from '../app/api/agencies/[agencyId]/contacts/search/route';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as acceptPost } from '../app/api/invites/accept/route';
 
@@ -130,8 +128,18 @@ describe('structured request logging', () => {
       params,
       body: { ...body, phone: '415-555-01' },
     });
-    const found = await call(contactsGet, `${path}?q=quillf`, { cookie, params });
-    const phoneSearch = await call(contactsGet, `${path}?q=415-555-0177`, { cookie, params });
+    const found = await call(contactsSearch, `${path}/search`, {
+      method: 'POST',
+      cookie,
+      params,
+      body: { q: 'quillf' },
+    });
+    const phoneSearch = await call(contactsSearch, `${path}/search`, {
+      method: 'POST',
+      cookie,
+      params,
+      body: { q: '415-555-0177' },
+    });
     expect([ok.status, dup.status, bad.status, found.status, phoneSearch.status]).toEqual([
       201, 409, 400, 200, 200,
     ]);

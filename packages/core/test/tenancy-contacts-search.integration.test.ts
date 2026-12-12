@@ -3,10 +3,9 @@ import {
   createContact,
   createDatabase,
   deleteContact,
-  encodeCursor,
   listContacts,
+  searchContacts,
   type Contact,
-  type ContactQuery,
   type Database,
 } from '../src';
 import {
@@ -14,7 +13,19 @@ import {
   createTenancyTestDatabase,
   type TenancyTestDatabase,
 } from '../src/testing';
-import { asActor, code, makeTeam, withClient, type Team } from './helpers';
+import {
+  addMember,
+  asActor,
+  code,
+  inTx,
+  inTxAs,
+  makeTeam,
+  makeUser,
+  pgError,
+  tryQuery,
+  withClient,
+  type Team,
+} from './helpers';
 
 const dbs: TenancyTestDatabase[] = [];
 let t: TenancyTestDatabase;
@@ -24,13 +35,29 @@ let B: Team;
 
 const owner = (team: Team) => asActor(team.owner.userId, team.agencyId);
 
-/** Every page of a search, with the limit given, in order. */
-async function walk(team: Team, q: string | undefined, limit: number): Promise<Contact[][]> {
+/** Every page of the plain listing, with the limit given, in order. */
+async function walkList(team: Team, limit: number): Promise<Contact[][]> {
   const pages: Contact[][] = [];
   let cursor: string | undefined;
   do {
     const page = await listContacts(db, owner(team), {
-      ...(q === undefined ? {} : { q }),
+      ...(cursor === undefined ? {} : { cursor }),
+      limit,
+    });
+    pages.push(page.contacts);
+    expect(page.hasMore).toBe(page.nextCursor !== null);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return pages;
+}
+
+/** Every page of a search, with the limit given, in order. */
+async function walk(team: Team, q: string, limit: number): Promise<Contact[][]> {
+  const pages: Contact[][] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await searchContacts(db, owner(team), {
+      q,
       ...(cursor === undefined ? {} : { cursor }),
       limit,
     });
@@ -42,6 +69,60 @@ async function walk(team: Team, q: string | undefined, limit: number): Promise<C
 }
 
 const ids = (pages: Contact[][]): string[] => pages.flat().map((c) => c.id);
+const first = async (team: Team, q: string, limit = 50): Promise<Contact[]> =>
+  (await searchContacts(db, owner(team), { q, limit })).contacts;
+const phones = async (team: Team, q: string): Promise<string[]> =>
+  (await first(team, q)).map((c) => c.phone);
+
+interface Seed {
+  phone: string;
+  first?: string | null;
+  last?: string | null;
+  email?: string | null;
+  company?: string | null;
+  deleted?: boolean;
+}
+
+/** One contact, inserted as the owner (the service refuses nothing here, the table CHECKs still apply). */
+async function seed(team: Team, rows: Seed[]): Promise<void> {
+  await withClient(t.ownerUrl, async (c) => {
+    for (const r of rows) {
+      await c.query(
+        `insert into contacts (agency_id, phone_e164, first_name, last_name, email, company, source,
+                               created_by, deleted_at)
+         values ($1, $2, $3, $4, $5, $6, 'manual', $7, case when $8 then now() end)`,
+        [
+          team.agencyId,
+          r.phone,
+          r.first ?? null,
+          r.last ?? null,
+          r.email ?? null,
+          r.company ?? null,
+          team.owner.userId,
+          r.deleted ?? false,
+        ],
+      );
+    }
+  });
+}
+
+/** Set-based filler: `count` contacts named `<prefix><n>` created `n` seconds apart (newest is n = 1). */
+async function fill(
+  team: Team,
+  count: number,
+  prefix: string,
+  column: 'first_name' | 'company' = 'first_name',
+): Promise<void> {
+  await withClient(t.ownerUrl, (c) =>
+    c.query(
+      `insert into contacts (agency_id, phone_e164, ${column}, source, created_by, created_at, updated_at)
+       select $1, '+1212' || (220 + n / 10000)::text || lpad((n % 10000)::text, 4, '0'),
+              $2 || n, 'manual', $3, clock_timestamp() - make_interval(secs => n), clock_timestamp()
+         from generate_series(1, $4::int) n`,
+      [team.agencyId, prefix, team.owner.userId, count],
+    ),
+  );
+}
 
 beforeAll(async () => {
   t = await createTenancyTestDatabase();
@@ -82,7 +163,7 @@ describe('M2a: listing and keyset pagination', () => {
     expect(page.contacts).toHaveLength(50);
     expect(page.hasMore).toBe(true);
     expect(page.nextCursor).toEqual(expect.any(String));
-    expect(Object.keys(page).sort()).toEqual(['contacts', 'hasMore', 'nextCursor']);
+    expect(Object.keys(page).sort()).toEqual(['contacts', 'hasMore', 'nextCursor', 'truncated']);
     const times = page.contacts.map((c) => c.createdAt.getTime());
     expect(times).toEqual([...times].sort((a, b) => b - a));
   });
@@ -90,7 +171,7 @@ describe('M2a: listing and keyset pagination', () => {
   it.each([1, 7, 50, 100])(
     'walks every contact exactly once with a page size of %i',
     async (limit) => {
-      const all = ids(await walk(A, undefined, limit));
+      const all = ids(await walkList(A, limit));
       expect(all).toHaveLength(120);
       expect(new Set(all).size).toBe(120);
     },
@@ -109,6 +190,7 @@ describe('M2a: listing and keyset pagination', () => {
       contacts: [],
       hasMore: false,
       nextCursor: null,
+      truncated: false,
     });
   });
 
@@ -138,7 +220,7 @@ describe('M2a: listing and keyset pagination', () => {
 
   it('only ever shows contacts of the caller’s agency, even with a cursor made in another agency', async () => {
     const a = await listContacts(db, owner(A), { limit: 10 });
-    const ownIds = new Set((await walk(A, undefined, 100)).flat().map((c) => c.id));
+    const ownIds = new Set((await walkList(A, 100)).flat().map((c) => c.id));
     const b = await listContacts(db, owner(B), { limit: 100 });
     expect(b.contacts.every((c) => !ownIds.has(c.id))).toBe(true);
     // A's cursor, presented by B: structurally valid, and it only moves B around among B's own rows.
@@ -150,206 +232,535 @@ describe('M2a: listing and keyset pagination', () => {
   });
 });
 
-describe('M2a: phone search', () => {
-  it.each(['212', '(212)', '1-212', '+1 212', '1 (212) 555', '212.555', '+1212555'])(
-    'finds the 212 numbers by the prefix %j, in phone order',
-    async (q) => {
-      const pages = await walk(A, q, 9);
-      const all = pages.flat();
-      expect(all).toHaveLength(60);
-      expect(all.every((c) => c.phone.startsWith('+1212'))).toBe(true);
-      const phones = all.map((c) => c.phone);
-      expect(phones).toEqual([...phones].sort());
-      expect(new Set(ids(pages)).size).toBe(60);
-    },
-  );
-
+describe('K1: phone search', () => {
   it('narrows as more digits are typed, and finds one exact number', async () => {
-    expect(
-      (await listContacts(db, owner(A), { q: '212555000' })).contacts.map((c) => c.phone),
-    ).toEqual(['+12125550002', '+12125550004', '+12125550006', '+12125550008']);
-    const exact = await listContacts(db, owner(A), { q: '(415) 555-0003' });
-    expect(exact.contacts.map((c) => c.firstName)).toEqual(['Filler3']);
+    const e212 = await first(A, '212', 100);
+    expect(e212).toHaveLength(60);
+    expect(e212.every((c) => c.phone.startsWith('+1212'))).toBe(true);
+    expect((await first(A, '(212) 555-00')).length).toBe(49);
+    expect(await phones(A, '+1 212 555 0002')).toEqual(['+12125550002']);
+    expect(await phones(A, '1-212-555-0002')).toEqual(['+12125550002']);
   });
 
-  it('matches nothing for a prefix no number can have, a number that is not there, or too many digits', async () => {
-    for (const q of ['0', '011', '+1 0', '212 555 99999', '999']) {
-      expect((await listContacts(db, owner(A), { q })).contacts, q).toEqual([]);
-    }
+  it('lists matches in phone order', async () => {
+    const list = await phones(A, '415');
+    expect(list).toEqual([...list].sort());
+  });
+
+  it('matches nothing for a number that is not there or has too many digits', async () => {
+    expect(await phones(A, '212 555 9999')).toEqual([]);
+    expect(await phones(A, '212555000299999')).toEqual([]);
   });
 
   it('is scoped to the agency: the same prefix in B gives only B’s contacts', async () => {
-    const b = await walk(B, '212', 100);
-    expect(b.flat()).toHaveLength(15);
-    const aIds = new Set(ids(await walk(A, '212', 100)));
-    expect(b.flat().every((c) => !aIds.has(c.id))).toBe(true);
+    const b = await first(B, '212', 100);
+    expect(b).toHaveLength(15);
+    const own = new Set(ids(await walk(B, '212', 100)));
+    const a = new Set((await first(A, '212', 100)).map((c) => c.id));
+    expect([...own].some((id) => a.has(id))).toBe(false);
   });
 
   it('does not show a soft-deleted number', async () => {
-    const x = await makeTeam(db, t.ownerUrl, 'search-deleted');
-    const c1 = await createContact(db, owner(x), { phone: '+13105550141' });
-    await createContact(db, owner(x), { phone: '+13105550142' });
-    await deleteContact(db, owner(x), c1.id);
-    expect((await listContacts(db, owner(x), { q: '310' })).contacts.map((c) => c.phone)).toEqual([
-      '+13105550142',
+    const x = await makeTeam(db, t.ownerUrl, 'search-phone-deleted');
+    const made = await createContact(db, owner(x), { phone: '+13105550142' });
+    expect(await phones(x, '310555')).toEqual(['+13105550142']);
+    await deleteContact(db, owner(x), made.id);
+    expect(await phones(x, '310555')).toEqual([]);
+  });
+
+  it('a short digit query (under 7 digits) also matches the text fields', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'search-digits-text');
+    await seed(x, [
+      { phone: '+12024550123' },
+      { phone: '+13105550199', company: '2024 Roofing' },
+      { phone: '+14155550123', company: 'Route 1999 Diner' },
     ]);
-    expect((await listContacts(db, owner(x))).contacts).toHaveLength(1);
+    const found = await first(x, '2024');
+    expect(found.map((c) => c.phone)).toEqual(['+12024550123', '+13105550199']);
+    expect(await phones(x, '1999')).toEqual(['+14155550123']);
   });
 });
 
-describe('M2a: email search', () => {
-  it('matches the start of the address, ignoring case, in address order', async () => {
-    const x = await makeTeam(db, t.ownerUrl, 'search-email');
-    for (const [i, email] of [
-      'ada.lovelace@example.test',
-      'Ada.Byron@Example.test',
-      'adam@example.test',
-      'bob@example.test',
-      'a_b@example.test',
-      'axb@example.test',
-    ].entries()) {
-      await createContact(db, owner(x), { phone: `+1212555${2000 + i}`, email });
-    }
-    const emails = async (q: string): Promise<string[]> =>
-      (await walk(x, q, 2)).flat().map((c) => c.email ?? '');
-    expect(await emails('ada')).toEqual([]); // no @: this is a name search, not an address prefix
-    expect(await emails('ada@')).toEqual([]);
-    expect(await emails('ada.@')).toEqual([]);
-    expect(await emails('ADA.')).toEqual([]);
-    expect(await emails('ada.byron@ex')).toEqual(['ada.byron@example.test']);
-    expect(await emails('Ada.Lovelace@')).toEqual(['ada.lovelace@example.test']);
-    expect(await emails('a_b@')).toEqual(['a_b@example.test']); // _ is a letter, not a wildcard
-    expect(await emails('a%@')).toEqual([]); // % is a letter, not a wildcard
-    expect(await emails('@example.test')).toEqual([]);
+describe('K1: email search', () => {
+  let x: Team;
+  beforeAll(async () => {
+    x = await makeTeam(db, t.ownerUrl, 'search-email');
+    await seed(x, [
+      { phone: '+12125550101', email: 'jane.doe@sunrise-roofing.test' },
+      { phone: '+12125550102', email: 'doe.john@elsewhere.test' },
+      { phone: '+12125550104', email: 'ab@cd.test', deleted: true },
+    ]);
+    // Through the service, which normalises the address (the table accepts only lower case).
+    await createContact(db, owner(x), { phone: '+12125550103', email: 'Mixed.Case@Example.TEST' });
+  });
+
+  it('finds an address by a substring of the local part', async () => {
+    expect((await first(x, 'doe')).map((c) => c.phone).sort()).toEqual([
+      '+12125550101',
+      '+12125550102',
+    ]);
+    expect(await phones(x, 'e.doe')).toEqual(['+12125550101']);
+  });
+
+  it('finds an address by its domain, with or without the @', async () => {
+    expect(await phones(x, 'sunrise-roofing')).toEqual(['+12125550101']);
+    expect(await phones(x, '@sunrise')).toEqual(['+12125550101']);
+    expect(await phones(x, '@elsewhere.test')).toEqual(['+12125550102']);
+  });
+
+  it('puts addresses that start with the query first, then those that contain it, any case', async () => {
+    expect(await phones(x, 'doe.john@')).toEqual(['+12125550102']);
+    expect(await phones(x, 'MIXED.case@example')).toEqual(['+12125550103']);
+    expect(await phones(x, 'jane.doe@')).toEqual(['+12125550101']);
+    // "doe" starts one address and is inside another: the one it starts comes first.
+    expect(await phones(x, 'doe')).toEqual(['+12125550102', '+12125550101']);
+  });
+
+  it('never returns a deleted contact', async () => {
+    expect(await phones(x, 'ab@cd')).toEqual([]);
   });
 
   it('pages through addresses shared by several contacts exactly once', async () => {
-    const all = (await walk(A, 'filler@d', 4)).flat();
-    expect(all).toHaveLength(120);
-    const emails = all.map((c) => c.email ?? '');
-    expect(emails).toEqual([...emails].sort());
-    expect(new Set(all.map((c) => c.id)).size).toBe(all.length);
-    // The same address on several contacts is allowed (only phones are unique) and paged correctly.
-    const x = await makeTeam(db, t.ownerUrl, 'search-sharedmail');
-    for (let i = 0; i < 9; i += 1) {
-      await createContact(db, owner(x), {
-        phone: `+1212555${3000 + i}`,
-        email: 'team@shared.test',
-      });
+    const y = await makeTeam(db, t.ownerUrl, 'search-email-pages');
+    await fill(y, 230, 'same');
+    await withClient(t.ownerUrl, (c) =>
+      c.query("update contacts set email = 'shared@example.test' where agency_id = $1", [
+        y.agencyId,
+      ]),
+    );
+    for (const limit of [7, 50, 100]) {
+      const all = ids(await walk(y, 'shared@example', limit));
+      expect(all).toHaveLength(230);
+      expect(new Set(all).size).toBe(230);
     }
-    const shared = ids(await walk(x, 'team@', 2));
-    expect(shared).toHaveLength(9);
-    expect(new Set(shared).size).toBe(9);
   });
 });
 
-describe('M2a: name and company search', () => {
+describe('K1: text search', () => {
   let x: Team;
   beforeAll(async () => {
-    x = await makeTeam(db, t.ownerUrl, 'search-names');
-    const people: [string, string, string | undefined][] = [
-      ['Ada', 'Lovelace', 'Analytical Engines'],
-      ['Adam', 'Smith', 'Wealth Co'],
-      ['Annabel', 'Smith', undefined],
-      ['Ann', 'Smith', undefined],
-      ['Anna', 'Smithers', undefined],
-      ['Bob', 'Ross', 'Happy Trees'],
-      ['José', 'Álvarez', 'Café Álvarez'],
+    x = await makeTeam(db, t.ownerUrl, 'search-text');
+    await seed(x, [
+      {
+        phone: '+12125550201',
+        first: 'Maria',
+        last: 'Gonzalez',
+        company: 'Acme Roofing And Gutters',
+      },
+      { phone: '+12125550202', first: 'Mario', last: 'Rossi', company: 'Bella Pizza' },
+      { phone: '+12125550203', first: 'Ann', last: 'Lee', company: 'Lee Gutters' },
+      { phone: '+12125550204', first: 'Marianne', last: 'Gutierrez' },
+      { phone: '+12125550205', first: 'Gone', last: 'Gutters', company: 'Gutters', deleted: true },
+    ]);
+  });
+
+  it('finds a word in the middle of a company name', async () => {
+    expect((await first(x, 'roofing')).map((c) => c.phone)).toEqual(['+12125550201']);
+    expect((await first(x, 'gutters')).map((c) => c.phone).sort()).toEqual([
+      '+12125550201',
+      '+12125550203',
+    ]);
+  });
+
+  it('finds a substring inside a word', async () => {
+    expect((await first(x, 'ianne')).map((c) => c.phone)).toEqual(['+12125550204']);
+    expect((await first(x, 'zale')).map((c) => c.phone)).toEqual(['+12125550201']);
+  });
+
+  it('requires every word, in any order and in any field', async () => {
+    expect((await first(x, 'gonzalez gutters')).map((c) => c.phone)).toEqual(['+12125550201']);
+    expect((await first(x, 'gutters maria')).map((c) => c.phone)).toEqual(['+12125550201']);
+    expect(await first(x, 'maria rossi')).toEqual([]);
+  });
+
+  it('ranks an exact field first, then one that starts with it, then the rest', async () => {
+    // "ann": Ann (the whole first name) before Marianne (contains it).
+    expect((await first(x, 'ann')).map((c) => c.firstName)).toEqual(['Ann', 'Marianne']);
+    // "mari": Maria and Mario start with it (word start), Marianne too; the order is deterministic.
+    const mari = (await first(x, 'mari')).map((c) => c.firstName);
+    expect(new Set(mari)).toEqual(new Set(['Maria', 'Mario', 'Marianne']));
+  });
+
+  it('does not show a deleted contact', async () => {
+    expect((await first(x, 'gone')).length).toBe(0);
+  });
+
+  it('is scoped to the agency', async () => {
+    expect(await first(B, 'gutters')).toEqual([]);
+  });
+
+  it('finds names however the query is cased or typed (all case folding is in SQL)', async () => {
+    const u = await makeTeam(db, t.ownerUrl, 'search-unicode');
+    await seed(u, [
+      { phone: '+12125550301', first: 'İsmail' },
+      { phone: '+12125550302', last: 'Müller' },
+      { phone: '+12125550303', first: 'Łukasz' },
+      { phone: '+12125550304', company: 'Straße Cafe' },
+    ]);
+    const cases: [string[], string][] = [
+      [['İsmail', 'ismail', 'ISMAIL', 'İSMAİL', 'smail'], '+12125550301'],
+      [['Müller', 'müller', 'MÜLLER', 'muller', 'MULLER', 'üll'], '+12125550302'],
+      [['Łuk', 'łuk', 'ŁUK', 'luk', 'LUK'], '+12125550303'],
+      [['Straße', 'straße', 'STRASSE', 'strasse', 'Strasse cafe', 'ße'], '+12125550304'],
     ];
-    for (const [i, [firstName, lastName, company]] of people.entries()) {
-      await createContact(db, owner(x), {
-        phone: `+1212555${4000 + i}`,
-        firstName,
-        lastName,
-        ...(company === undefined ? {} : { company }),
-      });
+    for (const [queries, phone] of cases) {
+      for (const q of queries) {
+        expect(
+          (await first(u, q)).map((c) => c.phone),
+          q,
+        ).toEqual([phone]);
+      }
     }
   });
 
-  const names = async (q: string): Promise<string[]> =>
-    (await walk(x, q, 2)).flat().map((c) => `${c.firstName} ${c.lastName}`);
+  it('treats %, _ and \\ as ordinary characters', async () => {
+    const u = await makeTeam(db, t.ownerUrl, 'search-meta');
+    await seed(u, [
+      { phone: '+12125550401', company: '100% Pure' },
+      { phone: '+12125550402', company: 'a_b Supply' },
+      { phone: '+12125550403', company: 'axb Supply' },
+      { phone: '+12125550404', company: 'back\\slash Inc' },
+      { phone: '+12125550405', company: 'backslash Inc' },
+      { phone: '+12125550406', company: 'Plain Co' },
+    ]);
+    expect(await phones(u, '0% pu')).toEqual(['+12125550401']);
+    expect(await phones(u, '%%')).toEqual([]);
+    expect(await phones(u, 'a_b')).toEqual(['+12125550402']);
+    expect(await phones(u, '_b')).toEqual(['+12125550402']);
+    expect(await phones(u, 'k\\s')).toEqual(['+12125550404']);
+  });
+});
 
-  it('matches the start of the first name, last name or company, any case, every term required', async () => {
-    expect(await names('love')).toEqual(['Ada Lovelace']);
-    expect(await names('LOVELACE')).toEqual(['Ada Lovelace']);
-    expect((await names('smi')).sort()).toEqual(
-      ['Adam Smith', 'Ann Smith', 'Anna Smithers', 'Annabel Smith'].sort(),
+describe('K1: how a query is judged', () => {
+  it('query_too_short: fewer than 2 characters (spaces not counted), not a phone prefix', async () => {
+    for (const q of ['', ' ', 'a', ' a ', 'a   ', '1', '%']) {
+      expect(await code(searchContacts(db, owner(A), { q })), JSON.stringify(q)).toBe(
+        'query_too_short',
+      );
+    }
+    for (const q of ['ab', 'a b', '12', '123', '@a']) {
+      expect(await code(searchContacts(db, owner(A), { q })), q).toBe('ok');
+    }
+  });
+
+  it('refuses a query that is too long, has NUL, a lone surrogate or a hidden character', async () => {
+    for (const q of ['x'.repeat(101), 'a\u0000b', 'a\ud800b', 'ab​cd', 'ab\u0007cd', 'a\nb']) {
+      expect(await code(searchContacts(db, owner(A), { q })), JSON.stringify(q)).toBe(
+        'invalid_input',
+      );
+    }
+  });
+
+  it('refuses more than five words', async () => {
+    expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij kl' }))).toBe(
+      'invalid_input',
     );
-    expect(await names('ada love')).toEqual(['Ada Lovelace']);
-    expect(await names('love ada')).toEqual(['Ada Lovelace']);
-    expect(await names('analytical')).toEqual(['Ada Lovelace']);
-    expect(await names('happy')).toEqual(['Bob Ross']);
-    expect(await names('ada ross')).toEqual([]);
-    expect(await names('zzz')).toEqual([]);
+    expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij' }))).toBe('ok');
   });
 
-  it('does not match the middle of a word: this is a prefix search', async () => {
-    expect(await names('ovelace')).toEqual([]);
+  it('refuses limits outside 1 to 100', async () => {
+    for (const limit of [0, 101, -1, 1.5, Number.NaN]) {
+      expect(await code(searchContacts(db, owner(A), { q: 'ab', limit })), String(limit)).toBe(
+        'invalid_input',
+      );
+    }
   });
 
-  it('ranks the most similar first, and pages through the ranking exactly once', async () => {
-    // The expected order comes from a separate query: the same matches, ordered by similarity.
-    const expected = await withClient(t.ownerUrl, (c) =>
-      c.query<{ name: string }>(
-        `select first_name || ' ' || last_name as name from contacts
-          where agency_id = $1 and deleted_at is null
-            and (first_lc like 'ann%' or last_lc like 'ann%' or company_lc like 'ann%')
-            and (first_lc like 'smith%' or last_lc like 'smith%' or company_lc like 'smith%')
-          order by round(similarity(search_name, 'ann smith')::numeric, 4) desc, id`,
+  it('refuses a cursor made for a different search, a forged one and garbage', async () => {
+    const page = await searchContacts(db, owner(A), { q: 'filler', limit: 5 });
+    const cursor = page.nextCursor as string;
+    expect(await code(searchContacts(db, owner(A), { q: 'filler', limit: 5, cursor }))).toBe('ok');
+    expect(await code(searchContacts(db, owner(A), { q: 'fille', limit: 5, cursor }))).toBe(
+      'invalid_input',
+    );
+    const forge = (key: unknown): string => {
+      const fake = JSON.parse(Buffer.from(cursor, 'base64url').toString()) as Record<
+        string,
+        unknown
+      >;
+      fake.k = key;
+      return Buffer.from(JSON.stringify(fake)).toString('base64url');
+    };
+    for (const key of [
+      {},
+      { s: 3 },
+      {
+        s: 2,
+        t: 9,
+        m: 1,
+        c: '2026-01-01T00:00:00.000000Z',
+        i: '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b',
+      },
+      { s: 2, t: 1, m: 1, c: 'yesterday', i: '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b' },
+      { s: 2, t: 1, m: 1, c: '2026-01-01T00:00:00.000000Z', i: 'x' },
+      { s: 1, p: "+1'; drop table contacts; --" },
+      { s: 1, e: 5, i: 'x' },
+      {
+        s: 2,
+        t: 1,
+        m: 1,
+        c: '2026-01-01T00:00:00.000000Z',
+        i: '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b',
+        extra: 1,
+      },
+    ]) {
+      expect(
+        await code(searchContacts(db, owner(A), { q: 'filler', limit: 5, cursor: forge(key) })),
+        JSON.stringify(key),
+      ).toBe('invalid_input');
+    }
+  });
+});
+
+describe('K1: ranking and complete paging', () => {
+  it('finds the exact match on page 1 among 7,000 rows that share its prefix', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'search-7000-exact');
+    await fill(x, 7000, 'Annabel');
+    // The oldest contact in the agency, so recency alone would put it last.
+    await seed(x, [{ phone: '+13105550100', first: 'Ann' }]);
+    await withClient(t.ownerUrl, (c) =>
+      c.query(
+        "update contacts set created_at = now() - interval '10 years' where agency_id = $1 and first_name = 'Ann'",
         [x.agencyId],
       ),
     );
-    expect(expected.rows).toHaveLength(3);
-    const ranked = await names('Ann Smith');
-    expect(ranked).toEqual(expected.rows.map((r) => r.name));
-    expect(ranked[0]).toBe('Ann Smith');
-    const all = ids(await walk(x, 'smi', 1));
-    expect(all).toHaveLength(4);
-    expect(new Set(all).size).toBe(4);
-  });
+    const page = await searchContacts(db, owner(x), { q: 'ann', limit: 10 });
+    expect(page.contacts[0]?.phone).toBe('+13105550100');
+    expect(page.truncated).toBe(false);
+    expect(page.hasMore).toBe(true);
+  }, 60_000);
 
-  it('handles accented letters and quotes without errors', async () => {
-    expect(await names('josé')).toEqual(['José Álvarez']);
-    expect(await names("o'brien")).toEqual([]);
-    expect(await names('50% off_sale')).toEqual([]);
-  });
+  it('pages a 7,000-row result: every row exactly once, in a stable order', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'search-7000-paging');
+    await fill(x, 7000, 'Pagename');
+    const pages = await walk(x, 'pagename', 100);
+    const all = ids(pages);
+    expect(all).toHaveLength(7000);
+    expect(new Set(all).size).toBe(7000);
+    // Same query, other page size: the same sequence.
+    expect(ids(await walk(x, 'pagename', 37))).toEqual(all);
+  }, 120_000);
+
+  it('truncated: the best 10,000 (ordered before the cap) are paged, and it says so', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'search-cap');
+    await fill(x, 10_050, 'Capname');
+    const firstPage = await searchContacts(db, owner(x), { q: 'capname', limit: 100 });
+    expect(firstPage.truncated).toBe(true);
+    const all = ids(await walk(x, 'capname', 100));
+    expect(all).toHaveLength(10_000);
+    expect(new Set(all).size).toBe(10_000);
+    // The 50 oldest contacts (n = 10,001 ... 10,050) are the ones left out.
+    const left = await withClient(t.ownerUrl, (c) =>
+      c.query<{ id: string }>(
+        `select id from contacts where agency_id = $1 order by created_at asc, id limit 50`,
+        [x.agencyId],
+      ),
+    );
+    const inList = new Set(all);
+    expect(left.rows.every((r) => !inList.has(r.id))).toBe(true);
+    // A search under the cap is not truncated.
+    expect((await searchContacts(db, owner(x), { q: 'capname1', limit: 100 })).truncated).toBe(
+      false,
+    );
+  }, 240_000);
+
+  it('orders contacts with identical created_at deterministically and pages them completely', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'search-ties');
+    await fill(x, 1000, 'Tiename');
+    await withClient(t.ownerUrl, (c) =>
+      c.query("update contacts set created_at = '2026-01-01T00:00:00Z' where agency_id = $1", [
+        x.agencyId,
+      ]),
+    );
+    const a = ids(await walk(x, 'tiename', 33));
+    expect(a).toHaveLength(1000);
+    expect(new Set(a).size).toBe(1000);
+    expect(ids(await walk(x, 'tiename', 100))).toEqual(a);
+  }, 60_000);
 });
 
-describe('M2a: bad cursors, limits and queries are 400-class domain errors', () => {
-  it('refuses a cursor made for a different search, a forged one and garbage', async () => {
-    const list = await listContacts(db, owner(A), { limit: 5 });
-    const cursor = list.nextCursor as string;
-    expect(await code(listContacts(db, owner(A), { q: '212', cursor }))).toBe('invalid_input');
-    expect(await code(listContacts(db, owner(A), { q: 'filler', cursor }))).toBe('invalid_input');
-    const phoneCursor = encodeCursor({ kind: 'phone', prefix: '+1212' } as ContactQuery, {
-      kind: 'phone',
-      phone: '+12125550002',
+describe('K1: the search function and who may call it', () => {
+  const call = (c: import('pg').Client, q = 'filler') =>
+    c.query('select * from app_contact_search($1, null, 50)', [q]);
+
+  it('has the required shape: STABLE, SECURITY DEFINER, pinned search_path, EXECUTE for tt_app only', async () => {
+    await withClient(t.ownerUrl, async (c) => {
+      const { rows } = await c.query<{
+        provolatile: string;
+        prosecdef: boolean;
+        proconfig: string[];
+        pronargs: number;
+        argtypes: string[];
+        acl: string[] | null;
+        owner: string;
+        src: string;
+      }>(
+        `select provolatile, prosecdef, proconfig, pronargs, proargtypes::regtype[]::text[] as argtypes,
+                proacl::text[] as acl, pg_get_userbyid(proowner) as owner, prosrc as src
+           from pg_proc where proname = 'app_contact_search'`,
+      );
+      expect(rows).toHaveLength(1);
+      const f = rows[0];
+      expect(f?.provolatile).toBe('s');
+      expect(f?.prosecdef).toBe(true);
+      const sp = (f?.proconfig ?? []).find((x) => x.startsWith('search_path='));
+      expect(sp?.endsWith('pg_temp')).toBe(true);
+      // No argument names an agency, a user or a role: nothing to pass to read another agency.
+      expect(f?.pronargs).toBe(3);
+      expect(f?.argtypes).toEqual(['text', 'jsonb', 'integer']);
+      // EXECUTE: the owner and tt_app; nobody else, and not PUBLIC.
+      const grantees = (f?.acl ?? []).map((a) => a.split('=')[0]).sort();
+      expect(grantees).toEqual(['', 'tt_app', f?.owner].sort().filter((g) => g !== ''));
+      // It writes nothing: no data-changing statement in its body.
+      expect(f?.src).not.toMatch(/\b(insert|update|delete|truncate|merge)\b/i);
     });
-    expect(await code(listContacts(db, owner(A), { cursor: phoneCursor }))).toBe('invalid_input');
-    expect(await code(listContacts(db, owner(A), { q: '415', cursor: phoneCursor }))).toBe(
-      'invalid_input',
-    );
-    for (const bad of ['', 'x', '!!!!', 'e30', cursor.slice(0, -4), `${cursor}A`]) {
-      const outcome = await code(listContacts(db, owner(A), { cursor: bad }));
-      expect(['invalid_input', 'ok'], bad).toContain(outcome);
+    for (const [role, expected] of [
+      ['tt_app', true],
+      ['tt_system', false],
+      ['public', false],
+    ] as const) {
+      const r = await withClient(t.ownerUrl, (c) =>
+        c.query<{ ok: boolean }>(
+          role === 'public'
+            ? "select has_function_privilege('public', 'app_contact_search(text,jsonb,integer)', 'execute') as ok"
+            : `select has_function_privilege('${role}', 'app_contact_search(text,jsonb,integer)', 'execute') as ok`,
+        ),
+      );
+      expect(r.rows[0]?.ok, role).toBe(expected);
     }
-    expect(await code(listContacts(db, owner(A), { cursor: 'not a cursor!' }))).toBe(
-      'invalid_input',
-    );
   });
 
-  it('refuses limits outside 1 to 100 and queries with NUL, lone surrogates or only short words', async () => {
-    for (const limit of [0, -1, 101, 1.5, Number.NaN]) {
-      expect(await code(listContacts(db, owner(A), { limit })), String(limit)).toBe(
-        'invalid_input',
-      );
+  it('a member reads their own agency; a removed member, another agency’s member and no user read nothing', async () => {
+    const gone = await makeUser(db, 'gone');
+    await addMember(t.ownerUrl, A.agencyId, gone.userId, 'agent', 'removed');
+    const outsider = B.owner.userId;
+    const stranger = '00000000-0000-4000-8000-000000000000';
+    await inTxAs(t.appUrl, A.agencyId, A.agent.userId, async (c) => {
+      expect((await call(c)).rowCount).toBe(50);
+    });
+    for (const user of [gone.userId, outsider, stranger]) {
+      await inTxAs(t.appUrl, A.agencyId, user, async (c) => {
+        expect(await pgError(call(c)), user).toMatchObject({ code: 'TT001', message: 'forbidden' });
+      });
     }
-    for (const q of ['ab', 'a\u0000bc', 'abc\ud800', 'x'.repeat(101)]) {
-      expect(await code(listContacts(db, owner(A), { q })), JSON.stringify(q)).toBe(
-        'invalid_input',
+    // An empty user id without the system marker, and no agency at all.
+    await inTx(
+      t.appUrl,
+      A.agencyId,
+      async (c) => {
+        await c.query("select set_config('app.user_id', '', true)");
+        expect(await pgError(call(c))).toMatchObject({ message: 'forbidden' });
+      },
+      null,
+    );
+    await inTx(t.appUrl, null, async (c) => {
+      expect(await pgError(call(c))).toMatchObject({ message: 'forbidden' });
+    });
+    await inTxAs(t.appUrl, '00000000-0000-4000-8000-000000000001', A.owner.userId, async (c) => {
+      expect(await pgError(call(c))).toMatchObject({ message: 'forbidden' });
+    });
+  });
+
+  it('cannot read another agency: B’s member in B sees only B, and a cursor naming A’s row leads nowhere', async () => {
+    await inTxAs(t.appUrl, B.agencyId, B.owner.userId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'select * from app_contact_search($1, null, 100)',
+        ['filler'],
       );
-    }
-    expect(await code(listContacts(db, owner(A), { limit: 100 }))).toBe('ok');
-    expect(await code(listContacts(db, owner(A), { limit: 1 }))).toBe('ok');
+      expect(rows).toHaveLength(30);
+      const aIds = new Set(ids(await walkList(A, 100)));
+      expect(rows.some((r) => aIds.has(r.id))).toBe(false);
+    });
+    // The function takes no agency or user argument: a four-argument call does not exist.
+    await inTxAs(t.appUrl, B.agencyId, B.owner.userId, async (c) => {
+      const aAgency = A.agencyId;
+      expect(
+        await pgError(
+          c.query('select * from app_contact_search($1, null, 50, $2::uuid)', ['ab', aAgency]),
+        ),
+      ).toMatchObject({ code: '42883' });
+    });
+  });
+
+  it('a forged system-actor marker reads only the agency named in the setting, and can write nothing', async () => {
+    const sys = (agency: string, fn: (c: import('pg').Client) => Promise<void>) =>
+      inTx(t.appUrl, agency, async (c) => {
+        await c.query("select set_config('app.actor_kind', 'system', true)");
+        await fn(c);
+      });
+    await sys(A.agencyId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'select * from app_contact_search($1, null, 100)',
+        ['filler'],
+      );
+      expect(rows).toHaveLength(100);
+      const aIds = new Set(ids(await walkList(A, 100)));
+      expect(rows.every((r) => aIds.has(r.id))).toBe(true);
+    });
+    await sys(B.agencyId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'select * from app_contact_search($1, null, 100)',
+        ['filler'],
+      );
+      expect(rows).toHaveLength(30);
+    });
+    // No writes: the marker grants read access only.
+    await sys(A.agencyId, async (c) => {
+      for (const sql of [
+        "update contacts set company = 'hacked' where agency_id = $1",
+        'delete from contacts where agency_id = $1',
+        "insert into contacts (agency_id, phone_e164, source) values ($1, '+12125559999', 'manual')",
+      ]) {
+        const r = await tryQuery(c, sql, [A.agencyId]);
+        expect(r.ok ? r.rowCount : 0, sql).toBe(0);
+      }
+      for (const sql of [
+        "select app_contact_create('+12125559999', null, null, null, null, null, 'manual')",
+        `select app_contact_update('${A.owner.userId}', '{}'::jsonb)`,
+        `select app_contact_delete('${A.owner.userId}')`,
+      ]) {
+        const r = await tryQuery(c, sql);
+        expect(r.ok, sql).toBe(false);
+      }
+    });
+  });
+
+  it('the application role cannot read the search document directly', async () => {
+    await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
+      expect(await pgError(c.query('select search_doc from contacts limit 1'))).toMatchObject({
+        code: '42501',
+      });
+    });
+  });
+
+  it('has none of the old prefix columns and indexes, and has the new ones', async () => {
+    await withClient(t.ownerUrl, async (c) => {
+      const cols = await c.query<{ column_name: string }>(
+        `select column_name from information_schema.columns where table_name = 'contacts'`,
+      );
+      const names = cols.rows.map((r) => r.column_name);
+      for (const gone of ['search_name', 'first_lc', 'last_lc', 'company_lc']) {
+        expect(names, gone).not.toContain(gone);
+      }
+      expect(names).toContain('search_doc');
+      const idx = await c.query<{ indexname: string; indexdef: string }>(
+        `select indexname, indexdef from pg_indexes where tablename = 'contacts' order by 1`,
+      );
+      const byName = new Map(idx.rows.map((r) => [r.indexname, r.indexdef]));
+      expect([...byName.keys()].sort()).toEqual(
+        [
+          'contacts_agency_created_idx',
+          'contacts_agency_id_idx',
+          'contacts_agency_phone_key',
+          'contacts_created_by_idx',
+          'contacts_deleted_at_idx',
+          'contacts_email_idx',
+          'contacts_pkey',
+          'contacts_search_idx',
+        ].sort(),
+      );
+      expect(byName.get('contacts_agency_phone_key')).toMatch(/text_pattern_ops/);
+      expect(byName.get('contacts_search_idx')).toMatch(/gin .*gin_trgm_ops/);
+    });
   });
 });
