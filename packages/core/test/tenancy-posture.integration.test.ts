@@ -17,6 +17,11 @@ const tag = unique('pst')
   .replace(/[^a-z0-9]/gi, '_')
   .toLowerCase();
 const roleName = (label: string): string => `tt_pst_${label}_${tag}`;
+// This file never touches the cluster-wide tt_app and tt_system roles (other test files use them in
+// parallel): it builds its own uniquely named group roles and tells createDatabase to expect those.
+const APP_GROUP = `tt_pst_gapp_${tag}`;
+const SYS_GROUP = `tt_pst_gsys_${tag}`;
+const groupRoles = { app: APP_GROUP, system: SYS_GROUP };
 const urlFor = (user: string): string => {
   const u = new URL(t.url);
   u.username = user;
@@ -51,7 +56,10 @@ const GOOD_SYSTEM = (): string => urlFor(roleName('sys'));
 async function rejection(appUrl: string, systemUrl: string): Promise<string> {
   let db: Database | undefined;
   try {
-    db = await createDatabase({ DATABASE_URL: appUrl, DATABASE_URL_SYSTEM: systemUrl }, { max: 1 });
+    db = await createDatabase(
+      { DATABASE_URL: appUrl, DATABASE_URL_SYSTEM: systemUrl },
+      { max: 1, groupRoles },
+    );
   } catch (e) {
     expect(e).toBeInstanceOf(PostureError);
     return (e as PostureError).message;
@@ -63,7 +71,11 @@ async function rejection(appUrl: string, systemUrl: string): Promise<string> {
 beforeAll(async () => {
   t = await createTenancyTestDatabase();
   dbs.push(t);
-  await mkRole('sys', 'login', ['tt_system']);
+  for (const group of [APP_GROUP, SYS_GROUP]) {
+    roles.push(group);
+    await withClient(DATABASE_URL_ADMIN, (c) => c.query(`create role "${group}" nologin`));
+  }
+  await mkRole('sys', 'login', [SYS_GROUP]);
 });
 
 afterAll(async () => {
@@ -75,20 +87,20 @@ afterAll(async () => {
 
 describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
   it('accepts unprivileged members of exactly their group, and reports them', async () => {
-    const app = await mkRole('ok', 'login', ['tt_app']);
-    const db = await createDatabase({
-      DATABASE_URL: urlFor(app),
-      DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
-    });
+    const app = await mkRole('ok', 'login', [APP_GROUP]);
+    const db = await createDatabase(
+      { DATABASE_URL: urlFor(app), DATABASE_URL_SYSTEM: GOOD_SYSTEM() },
+      { groupRoles },
+    );
     try {
       expect(await readPosture(db.app)).toMatchObject({
         user: app,
-        memberOf: ['tt_app'],
+        memberOf: [APP_GROUP],
         ownedRelations: 0,
       });
       expect(await readPosture(db.systemPool)).toMatchObject({
         user: roleName('sys'),
-        memberOf: ['tt_system'],
+        memberOf: [SYS_GROUP],
       });
     } finally {
       await db.close();
@@ -107,40 +119,46 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
   });
 
   it('rejects a login with CREATEDB or CREATEROLE', async () => {
-    const createDb = await mkRole('cdb', 'login createdb', ['tt_app']);
+    const createDb = await mkRole('cdb', 'login createdb', [APP_GROUP]);
     expect(await rejection(urlFor(createDb), GOOD_SYSTEM())).toMatch(/has CREATEDB/);
-    const createRole = await mkRole('crole', 'login createrole', ['tt_app']);
+    const createRole = await mkRole('crole', 'login createrole', [APP_GROUP]);
     expect(await rejection(urlFor(createRole), GOOD_SYSTEM())).toMatch(/has CREATEROLE/);
   });
 
   it('rejects membership of any other role, direct or inherited', async () => {
     const extra = await mkGroup('extra');
-    const direct = await mkRole('direct', 'login', ['tt_app', extra]);
+    const direct = await mkRole('direct', 'login', [APP_GROUP, extra]);
     expect(await rejection(urlFor(direct), GOOD_SYSTEM())).toMatch(
       new RegExp(`also a member of ${extra}`),
     );
     const top = await mkGroup('top');
     const mid = await mkGroup('mid', [top]);
-    const inherited = await mkRole('inherit', 'login', ['tt_app', mid]);
+    const inherited = await mkRole('inherit', 'login', [APP_GROUP, mid]);
     const message = await rejection(urlFor(inherited), GOOD_SYSTEM());
     expect(message).toContain(mid);
     expect(message).toContain(top);
     // The group role itself must not be a member of anything either.
-    const viaGroup = await mkRole('viagroup', 'login', ['tt_app']);
-    await withClient(DATABASE_URL_ADMIN, (c) => c.query(`grant "${top}" to tt_app`));
+    const viaGroup = await mkRole('viagroup', 'login', [APP_GROUP]);
+    await withClient(DATABASE_URL_ADMIN, (c) => c.query(`grant "${top}" to "${APP_GROUP}"`));
     try {
       expect(await rejection(urlFor(viaGroup), GOOD_SYSTEM())).toContain(top);
     } finally {
-      await withClient(DATABASE_URL_ADMIN, (c) => c.query(`revoke "${top}" from tt_app`));
+      await withClient(DATABASE_URL_ADMIN, (c) => c.query(`revoke "${top}" from "${APP_GROUP}"`));
     }
   });
 
   it('rejects the wrong group, both groups and no group', async () => {
-    expect(await rejection(GOOD_SYSTEM(), GOOD_SYSTEM())).toMatch(/not a member of tt_app/);
-    const both = await mkRole('both', 'login', ['tt_app', 'tt_system']);
-    expect(await rejection(urlFor(both), GOOD_SYSTEM())).toMatch(/also a member of tt_system/);
+    expect(await rejection(GOOD_SYSTEM(), GOOD_SYSTEM())).toMatch(
+      new RegExp(`not a member of ${APP_GROUP}`),
+    );
+    const both = await mkRole('both', 'login', [APP_GROUP, SYS_GROUP]);
+    expect(await rejection(urlFor(both), GOOD_SYSTEM())).toMatch(
+      new RegExp(`also a member of ${SYS_GROUP}`),
+    );
     const none = await mkRole('none', 'login');
-    expect(await rejection(urlFor(none), GOOD_SYSTEM())).toMatch(/not a member of tt_app/);
+    expect(await rejection(urlFor(none), GOOD_SYSTEM())).toMatch(
+      new RegExp(`not a member of ${APP_GROUP}`),
+    );
     const appAsSystem = await rejection(urlFor(roleName('ok')), urlFor(roleName('ok')));
     expect(appAsSystem).toMatch(/the tt_system pool connects as/);
   });
@@ -166,7 +184,7 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
       ],
       ['ownsch', (n: string) => `create schema sch_${n} authorization "${n}"`, /owns 1 schema/],
     ] as const) {
-      const name = await mkRole(label, 'login', ['tt_app']);
+      const name = await mkRole(label, 'login', [APP_GROUP]);
       await withClient(DATABASE_URL_ADMIN, (c) =>
         c.query(`grant "${name}" to current_user with set true`),
       );
@@ -179,8 +197,8 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
   });
 
   it('rejects a connection whose role was switched behind the URL (session user differs)', async () => {
-    const target = await mkRole('switch', 'nologin', ['tt_app']);
-    const login = await mkRole('switcher', 'login', ['tt_app', target]);
+    const target = await mkRole('switch', 'nologin', [APP_GROUP]);
+    const login = await mkRole('switcher', 'login', [APP_GROUP, target]);
     // A per-role default (not a URL parameter, which the guard now refuses) switches the role at login.
     await withClient(DATABASE_URL_ADMIN, (c) =>
       c.query(`alter role "${login}" set role = "${target}"`),
@@ -189,15 +207,15 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
     expect(message).toMatch(/not the session user/);
   });
 
-  it('F6: rejects a login whose membership of tt_app does not inherit (pg_has_role USAGE, not just MEMBER)', async () => {
+  it('F6: rejects a login whose membership of the app group does not inherit (pg_has_role USAGE, not just MEMBER)', async () => {
     const login = await mkRole('noinherit', 'login');
     await withClient(DATABASE_URL_ADMIN, (c) =>
-      c.query(`grant tt_app to "${login}" with inherit false`),
+      c.query(`grant "${APP_GROUP}" to "${login}" with inherit false`),
     );
     const member = await withClient(DATABASE_URL_ADMIN, (c) =>
       c.query<{ m: boolean; u: boolean }>(
-        `select pg_has_role($1, 'tt_app', 'MEMBER') as m, pg_has_role($1, 'tt_app', 'USAGE') as u`,
-        [login],
+        `select pg_has_role($1, $2, 'MEMBER') as m, pg_has_role($1, $2, 'USAGE') as u`,
+        [login, APP_GROUP],
       ),
     );
     // The point of the test: MEMBER alone would have accepted this login.
@@ -208,7 +226,7 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
   });
 
   it('F6: rejects a connection that starts with the tenant context already set (PGOPTIONS)', async () => {
-    const app = await mkRole('preset', 'login', ['tt_app']);
+    const app = await mkRole('preset', 'login', [APP_GROUP]);
     const agency = '00000000-0000-4000-8000-0000000000aa';
     const saved = process.env.PGOPTIONS;
     const settings = ['app.actor_kind', 'app.agency_id', 'app.user_id'];
@@ -229,14 +247,14 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
       else process.env.PGOPTIONS = saved;
     }
     // Without it the same login is accepted, and readPosture sees nothing preset.
-    const db = await createDatabase({
-      DATABASE_URL: urlFor(app),
-      DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
-    });
+    const db = await createDatabase(
+      { DATABASE_URL: urlFor(app), DATABASE_URL_SYSTEM: GOOD_SYSTEM() },
+      { groupRoles },
+    );
     try {
       expect(await readPosture(db.app)).toMatchObject({
         presetContext: [],
-        inheritsFrom: ['tt_app'],
+        inheritsFrom: [APP_GROUP],
       });
     } finally {
       await db.close();
@@ -266,10 +284,13 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
       /DATABASE_URL_SYSTEM must not use the query parameter\(s\) options/,
     );
     // The allowlisted parameters are accepted.
-    const db = await createDatabase({
-      DATABASE_URL: `${good}?application_name=tt-test&connect_timeout=5&sslmode=disable`,
-      DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
-    });
+    const db = await createDatabase(
+      {
+        DATABASE_URL: `${good}?application_name=tt-test&connect_timeout=5&sslmode=disable`,
+        DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
+      },
+      { groupRoles },
+    );
     await db.close();
   });
 
@@ -293,10 +314,13 @@ describe('D7: pool posture is decided by the database, in every TT_ENV', () => {
     const unreachable = new pg.Pool({ connectionString: urlFor(roleName('ok')), max: 1 });
     await unreachable.end();
     await expect(
-      createDatabase({
-        DATABASE_URL: urlFor(roleName('ok')).replace('pw', 'wrong-password'),
-        DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
-      }),
+      createDatabase(
+        {
+          DATABASE_URL: urlFor(roleName('ok')).replace('pw', 'wrong-password'),
+          DATABASE_URL_SYSTEM: GOOD_SYSTEM(),
+        },
+        { groupRoles },
+      ),
     ).rejects.toMatchObject({ code: '28P01' });
   });
 });

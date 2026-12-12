@@ -208,10 +208,19 @@ describe('db:provision-logins', () => {
       await admin((c) => c.query(`create role "${name}" ${attrs} password 'old-pw'`));
       return name;
     };
-    const attempt = async (
-      name: string,
-      group: 'tt_app' | 'tt_system' = 'tt_app',
-    ): Promise<string> => {
+    // Throwaway group roles: this block never grants anything to, or revokes anything from, the cluster-wide
+    // tt_app and tt_system, which other test files use at the same time.
+    const mkGroup = async (label: string): Promise<string> => {
+      const name = `tt_pv_g${label}_${unique('x')
+        .replace(/[^a-z0-9]/gi, '_')
+        .toLowerCase()}`;
+      roles.push(name);
+      await admin((c) => c.query(`create role "${name}" nologin`));
+      return name;
+    };
+    let appGroup = '';
+    let sysGroup = '';
+    const attempt = async (name: string, group: string = appGroup): Promise<string> => {
       try {
         await provisionLogins(DATABASE_URL_ADMIN, [{ name, password: 'new-pw', group }]);
       } catch (e) {
@@ -224,6 +233,8 @@ describe('db:provision-logins', () => {
     beforeAll(async () => {
       loginDb = await createTestDatabase();
       dbs.push(loginDb);
+      appGroup = await mkGroup('app');
+      sysGroup = await mkGroup('sys');
     });
     /** No runtime group membership was granted and the old password still works, the new one does not. */
     const untouched = async (name: string): Promise<void> => {
@@ -231,8 +242,8 @@ describe('db:provision-logins', () => {
         c.query(
           `select 1 from pg_auth_members m join pg_roles g on g.oid = m.roleid
             join pg_roles u on u.oid = m.member
-           where u.rolname = $1 and g.rolname in ('tt_app', 'tt_system')`,
-          [name],
+           where u.rolname = $1 and g.rolname in ($2, $3)`,
+          [name, appGroup, sysGroup],
         ),
       );
       expect(groups.rowCount).toBe(0);
@@ -250,10 +261,12 @@ describe('db:provision-logins', () => {
 
     it('a login that already belongs to the other runtime group', async () => {
       const name = await mkExisting('wronggroup');
-      await admin((c) => c.query(`grant tt_system to "${name}"`));
-      expect(await attempt(name, 'tt_app')).toMatch(/member of other roles \(tt_system\)/);
+      await admin((c) => c.query(`grant "${sysGroup}" to "${name}"`));
+      expect(await attempt(name, appGroup)).toMatch(
+        new RegExp(`member of other roles \\(${sysGroup}\\)`),
+      );
       // The same role is fine for the group it is already in.
-      await provisionLogins(DATABASE_URL_ADMIN, [{ name, password: 'ok-pw', group: 'tt_system' }]);
+      await provisionLogins(DATABASE_URL_ADMIN, [{ name, password: 'ok-pw', group: sysGroup }]);
     });
 
     it('a role that owns an object, in any database', async () => {
@@ -278,14 +291,14 @@ describe('db:provision-logins', () => {
 
     it('the role of the admin connection itself', async () => {
       const adminRole = await mkExisting('adminrole', 'login createrole');
-      await admin((c) => c.query(`grant tt_app to "${adminRole}" with admin option`));
+      await admin((c) => c.query(`grant "${appGroup}" to "${adminRole}" with admin option`));
       const u = new URL(DATABASE_URL_ADMIN);
       u.username = adminRole;
       u.password = 'old-pw';
       let message = '';
       try {
         await provisionLogins(u.toString(), [
-          { name: adminRole, password: 'new-pw', group: 'tt_app' },
+          { name: adminRole, password: 'new-pw', group: appGroup },
         ]);
       } catch (e) {
         expect(e).toBeInstanceOf(ProvisionError);
@@ -301,8 +314,8 @@ describe('db:provision-logins', () => {
       const bad = await mkExisting('badone', 'login createdb');
       await expect(
         provisionLogins(DATABASE_URL_ADMIN, [
-          { name: fresh, password: 'new-pw', group: 'tt_app' },
-          { name: bad, password: 'new-pw', group: 'tt_system' },
+          { name: fresh, password: 'new-pw', group: appGroup },
+          { name: bad, password: 'new-pw', group: sysGroup },
         ]),
       ).rejects.toBeInstanceOf(ProvisionError);
       await untouched(fresh);

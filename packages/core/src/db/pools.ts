@@ -3,7 +3,13 @@ import pg from 'pg';
 import { runtimeUrlProblems, type RuntimeConfig } from '../config';
 import { ROLES, type Role } from '../rbac';
 import { DatabaseUnavailableError, DomainError, isRetryable, mapPgError } from './errors';
-import { PostureError, evaluatePosture, readPosture } from './posture';
+import {
+  DEFAULT_GROUP_ROLES,
+  PostureError,
+  evaluatePosture,
+  readPosture,
+  type GroupRoles,
+} from './posture';
 import { createSystemApi, type SystemApi } from './system';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -93,6 +99,12 @@ export interface PoolOptions extends TenantTimeouts {
    * DatabaseUnavailableError instead of hanging (default 5 000 ms). Applies to both pools.
    */
   connectionTimeoutMs?: number;
+  /**
+   * The group roles the app and system logins must belong to. Leave unset: the default is tt_app and tt_system.
+   * It exists so a test that needs an unusual role setup can build its own throwaway group roles instead of
+   * changing the cluster-wide ones.
+   */
+  groupRoles?: GroupRoles;
 }
 
 export interface Database {
@@ -364,6 +376,7 @@ export async function createDatabase(
   ];
   if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const defaults = resolveTenantTimeouts(options);
+  const groups = options.groupRoles ?? DEFAULT_GROUP_ROLES;
   const app = makePool(config.DATABASE_URL, options);
   const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
   try {
@@ -372,8 +385,8 @@ export async function createDatabase(
       readPosture(systemPool),
     ]);
     const problems = [
-      ...evaluatePosture(appPosture, 'tt_app'),
-      ...evaluatePosture(systemPosture, 'tt_system'),
+      ...evaluatePosture(appPosture, groups.app, 'tt_app'),
+      ...evaluatePosture(systemPosture, groups.system, 'tt_system'),
     ];
     if (appPosture.user === systemPosture.user) {
       problems.push('the app and system pools must connect as different users');

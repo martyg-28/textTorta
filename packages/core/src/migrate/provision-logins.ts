@@ -12,8 +12,11 @@ export interface LoginSpec {
   name: string;
   /** Password. Comes from an environment variable, never from source. Never logged. */
   password: string;
-  /** Group role the login joins (and only that one). */
-  group: 'tt_app' | 'tt_system';
+  /**
+   * Group role the login joins (and only that one): tt_app or tt_system. Any other name exists only so a test
+   * can use its own throwaway group instead of altering the cluster-wide ones.
+   */
+  group: string;
 }
 
 export class ProvisionError extends Error {
@@ -62,7 +65,7 @@ export async function provisionLogins(
   try {
     await client.query('SELECT pg_advisory_lock($1)', [PROVISION_LOCK_KEY]);
     try {
-      for (const group of ['tt_app', 'tt_system']) {
+      for (const group of new Set(specs.map((spec) => spec.group))) {
         const { rowCount } = await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [
           group,
         ]);

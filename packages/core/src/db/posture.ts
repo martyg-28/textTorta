@@ -33,7 +33,16 @@ export interface PoolPosture {
 /** The session settings that carry the tenant context. */
 export const CONTEXT_SETTINGS = ['app.agency_id', 'app.user_id', 'app.actor_kind'] as const;
 
-export type PoolGroup = 'tt_app' | 'tt_system';
+/** The two runtime pools. */
+export type PoolName = 'tt_app' | 'tt_system';
+
+/** The group roles the pools must belong to. Production always uses the defaults (tt_app, tt_system). */
+export interface GroupRoles {
+  app: string;
+  system: string;
+}
+
+export const DEFAULT_GROUP_ROLES: GroupRoles = { app: 'tt_app', system: 'tt_system' };
 
 /** The runtime posture of a connection is unacceptable. Messages name roles and attributes only. */
 export class PostureError extends Error {
@@ -49,12 +58,16 @@ export class PostureError extends Error {
 /**
  * Everything wrong with a connection that is supposed to be the `group` login. The rule is "an
  * unprivileged member of exactly this group role, owning nothing": whatever the role is called, and
- * however the URL was assembled.
+ * however the URL was assembled. `pool` only names the pool in the messages (it is `group` by default).
  */
-export function evaluatePosture(posture: PoolPosture, group: PoolGroup): string[] {
-  const who = `the ${group} pool connects as "${posture.user}", which`;
+export function evaluatePosture(
+  posture: PoolPosture,
+  group: string,
+  pool: PoolName = group as PoolName,
+): string[] {
+  const who = `the ${pool} pool connects as "${posture.user}", which`;
   const problems: string[] = [];
-  if (posture.user === '') problems.push(`the ${group} pool has no current user`);
+  if (posture.user === '') problems.push(`the ${pool} pool has no current user`);
   if (posture.sessionUser !== posture.user) {
     problems.push(`${who} is not the session user ("${posture.sessionUser}"): a role was switched`);
   }
