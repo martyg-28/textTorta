@@ -66,11 +66,34 @@ export async function startHarness(
     pool?: PoolOptions;
     /** Extra environment variables for the configuration. */
     env?: Record<string, string>;
+    /** Called with the throwaway database as soon as it exists (the harness's own failure-path test uses it). */
+    onDatabase?: (t: TenancyTestDatabase) => void;
   } = {},
 ): Promise<ApiHarness> {
-  const baseUrl = options.secure === true ? SECURE_BASE_URL : BASE_URL;
   const idp = options.idp === true ? await createFakeIdp() : options.idp;
   const t = await createTenancyTestDatabase();
+  options.onDatabase?.(t);
+  const opened: { db?: Database } = {};
+  try {
+    return await assemble(t, idp, options, opened);
+  } catch (error) {
+    // A failed start must not leak its throwaway database, nor leave pools open on it.
+    await closeApp().catch(() => undefined);
+    await opened.db?.close().catch(() => undefined);
+    await t.drop().catch(() => undefined);
+    throw error;
+  }
+}
+
+type HarnessOptions = NonNullable<Parameters<typeof startHarness>[0]>;
+
+async function assemble(
+  t: TenancyTestDatabase,
+  idp: FakeIdp | undefined,
+  options: HarnessOptions,
+  opened: { db?: Database },
+): Promise<ApiHarness> {
+  const baseUrl = options.secure === true ? SECURE_BASE_URL : BASE_URL;
   const sessionSecret = randomBytes(32).toString('base64url');
   const env = {
     TT_ENV: 'test',
@@ -90,6 +113,7 @@ export async function startHarness(
   const runtime = loadRuntimeConfig(env);
   const auth = loadAuthConfig(env);
   const db = await createDatabase(runtime, { max: 8, ...options.pool });
+  opened.db = db;
   const logs: Record<string, unknown>[] = [];
   const logger = createLogger({
     level: 'info',

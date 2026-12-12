@@ -33,21 +33,31 @@ async function main(): Promise<void> {
   const clientId = 'texttorta-e2e';
   const clientSecret = randomBytes(24).toString('base64url');
   const db = await createTenancyTestDatabase();
-  const provider = await startTestOidcProvider({
-    port: OIDC_PORT,
-    clientId,
-    clientSecret,
-    redirectUris: [`${base}/api/auth/callback`],
-    postLogoutRedirectUris: [base],
-    users: Object.values(USERS),
-  });
-  writeFileSync(
-    STACK_FILE,
-    JSON.stringify({ ownerUrl: db.ownerUrl, base, issuer: provider.issuer }),
-    {
-      mode: 0o600,
-    },
-  );
+  let provider: Awaited<ReturnType<typeof startTestOidcProvider>>;
+  try {
+    provider = await startTestOidcProvider({
+      port: OIDC_PORT,
+      clientId,
+      clientSecret,
+      redirectUris: [`${base}/api/auth/callback`],
+      postLogoutRedirectUris: [base],
+      users: Object.values(USERS),
+    });
+  } catch (error) {
+    // A failed start must not leak the throwaway database.
+    await db.drop().catch(() => undefined);
+    throw error;
+  }
+  try {
+    writeFileSync(
+      STACK_FILE,
+      JSON.stringify({ ownerUrl: db.ownerUrl, base, issuer: provider.issuer }),
+      { mode: 0o600 },
+    );
+  } catch (error) {
+    await Promise.allSettled([provider.close(), db.drop()]);
+    throw error;
+  }
 
   const child: ChildProcess = spawn(process.execPath, [server], {
     cwd: path.dirname(server),
