@@ -764,3 +764,19 @@ describe('K1: the search function and who may call it', () => {
     });
   });
 });
+
+describe('K6: ties on created_at', () => {
+  it('the plain listing pages 1,000 contacts with an identical created_at exactly once, in a stable order', async () => {
+    const x = await makeTeam(db, t.ownerUrl, 'list-ties');
+    await fill(x, 1000, 'Listtie');
+    await withClient(t.ownerUrl, (c) =>
+      c.query("update contacts set created_at = '2026-01-01T00:00:00Z' where agency_id = $1", [
+        x.agencyId,
+      ]),
+    );
+    const a = ids(await walkList(x, 33));
+    expect(a).toHaveLength(1000);
+    expect(new Set(a).size).toBe(1000);
+    expect(ids(await walkList(x, 100))).toEqual(a);
+  }, 60_000);
+});
