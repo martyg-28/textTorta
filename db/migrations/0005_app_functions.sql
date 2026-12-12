@@ -112,9 +112,14 @@ BEGIN
      AND i.accepted_at IS NULL AND i.revoked_at IS NULL
      AND (v_actor_role = 'owner' OR i.role <> 'owner');
 
-  INSERT INTO public.invites (agency_id, email, role, token_hash, expires_at, invited_by)
-    VALUES (v_agency, v_email, p_role, p_token_hash, now() + make_interval(days => p_ttl_days), v_actor)
-    RETURNING id, expires_at INTO v_id, v_expires;
+  BEGIN
+    INSERT INTO public.invites (agency_id, email, role, token_hash, expires_at, invited_by)
+      VALUES (v_agency, v_email, p_role, p_token_hash, now() + make_interval(days => p_ttl_days), v_actor)
+      RETURNING id, expires_at INTO v_id, v_expires;
+  EXCEPTION WHEN unique_violation THEN
+    -- Only token_hash can collide: a token is 32 random bytes, so this is a caller reusing a token.
+    RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'token_taken';
+  END;
   INSERT INTO public.audit_log (agency_id, actor_user_id, action, detail)
     VALUES (v_agency, v_actor, 'invite.created', jsonb_build_object('invite_id', v_id, 'role', p_role));
   RETURN QUERY SELECT v_id, v_expires;
@@ -231,7 +236,7 @@ DECLARE
   v_name text;
 BEGIN
   SELECT c.o_agency_id, c.o_user_id INTO v_agency, v_actor FROM public.internal_actor_context() c;
-  v_name := btrim(p_name);
+  v_name := public.normalize_name(p_name);
   IF v_name IS NULL OR char_length(v_name) NOT BETWEEN 1 AND 200 THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;

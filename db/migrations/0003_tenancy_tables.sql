@@ -33,9 +33,18 @@ BEGIN
 END
 $$;
 
+-- Trim ALL leading and trailing whitespace ([[:space:]]: space, tab, newline, carriage return, form feed,
+-- vertical tab), not only spaces. A name made of nothing but whitespace trims to '' and is rejected by the
+-- length check wherever this is used. Used by the table CHECK and by the functions that write a name, so
+-- they cannot disagree.
+CREATE FUNCTION normalize_name(p_name text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
+  SELECT regexp_replace(p_name, '^[[:space:]]+|[[:space:]]+$', '', 'g')
+$$;
+
 CREATE TABLE agencies (
   id                   uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-  name                 text        NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 200),
+  name                 text        NOT NULL CHECK (name = normalize_name(name) AND char_length(name) BETWEEN 1 AND 200),
   slug                 text        NOT NULL UNIQUE
                                    CHECK (slug ~ '^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$'),
   live_sending_enabled boolean     NOT NULL DEFAULT false,

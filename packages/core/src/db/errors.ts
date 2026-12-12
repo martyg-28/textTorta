@@ -17,6 +17,7 @@ export const DOMAIN_ERROR_CODES = [
   'email_not_ascii',
   'email_not_verified',
   'reserved_audit_action',
+  'token_taken',
   'serialization_failure',
   'deadlock_detected',
   'lock_timeout',
@@ -83,6 +84,9 @@ export function mapPgError(error: unknown): unknown {
   }
   if (error.code === '23505' && error.constraint === 'agencies_slug_key') {
     return new DomainError('slug_taken');
+  }
+  if (error.code === '23505' && error.constraint === 'invites_token_hash_key') {
+    return new DomainError('token_taken');
   }
   const retryable = error.code === undefined ? undefined : RETRYABLE_SQLSTATES[error.code];
   if (retryable !== undefined && error.code !== undefined) {

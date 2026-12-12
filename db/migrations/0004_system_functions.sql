@@ -43,7 +43,7 @@ BEGIN
   IF p_user_id IS NULL OR p_name IS NULL OR p_slug IS NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;
-  v_name := btrim(p_name);
+  v_name := public.normalize_name(p_name);
   IF char_length(v_name) NOT BETWEEN 1 AND 200 OR p_slug !~ '^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$' THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;

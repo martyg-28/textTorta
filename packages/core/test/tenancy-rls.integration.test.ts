@@ -993,6 +993,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
         'select internal_actor_role($1, $1)',
         'select internal_authorize_manager($1, $1)',
         'select normalize_email($1)',
+        'select normalize_name($1)',
         'select memberships_keep_owner()',
       ]) {
         await expect(
