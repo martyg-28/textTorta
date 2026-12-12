@@ -21,7 +21,21 @@ describe('config', () => {
       ...valid,
       LOG_LEVEL: 'info',
       DB_CONNECTION_TIMEOUT_MS: 5000,
+      SEARCH_STATEMENT_TIMEOUT_MS: 2000,
     });
+  });
+
+  it('F2: SEARCH_STATEMENT_TIMEOUT_MS defaults to 2 seconds, is configurable and bounded', () => {
+    expect(loadRuntimeConfig(valid).SEARCH_STATEMENT_TIMEOUT_MS).toBe(2000);
+    expect(
+      loadRuntimeConfig({ ...valid, SEARCH_STATEMENT_TIMEOUT_MS: '750' })
+        .SEARCH_STATEMENT_TIMEOUT_MS,
+    ).toBe(750);
+    for (const bad of ['0', '-5', '30001', '1.5', 'soon']) {
+      expect(() => loadRuntimeConfig({ ...valid, SEARCH_STATEMENT_TIMEOUT_MS: bad }), bad).toThrow(
+        /SEARCH_STATEMENT_TIMEOUT_MS: invalid/,
+      );
+    }
   });
 
   it('G5: DB_CONNECTION_TIMEOUT_MS defaults to 5 seconds, is configurable and bounded', () => {
