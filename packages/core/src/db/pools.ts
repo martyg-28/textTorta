@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import type { RuntimeConfig } from '../config';
 import { mapPgError } from './errors';
@@ -14,9 +15,27 @@ export function assertUuid(value: unknown, label = 'id'): string {
   return value.toLowerCase();
 }
 
+/** Misuse of the tenant context: using a TenantClient after its transaction ended, or nesting withTenant. */
+export class TenantContextError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TenantContextError';
+  }
+}
+
+interface TenantScope {
+  readonly pool: pg.Pool;
+  active: boolean;
+}
+
+/** The withTenant call the current async flow is running inside, if any. */
+const tenantScope = new AsyncLocalStorage<TenantScope>();
+
 /**
  * The only handle repositories get inside `withTenant`: it can run queries but cannot release,
- * commit or roll back the transaction that carries the tenant context.
+ * commit or roll back the transaction that carries the tenant context. It is valid only until the
+ * `withTenant` callback settles: afterwards every `query` rejects with TenantContextError, so a stray
+ * un-awaited query cannot run on a pooled connection that already belongs to another tenant.
  */
 export interface TenantClient {
   readonly agencyId: string;
@@ -78,35 +97,61 @@ export async function withTenantOn<T>(
 ): Promise<T> {
   const id = assertUuid(agencyId, 'agencyId');
   const actor = userId === null ? null : assertUuid(userId, 'userId');
-  const client = await pool.connect();
-  let broken: Error | undefined;
-  try {
-    await client.query('BEGIN');
-    try {
-      await client.query(
-        "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
-        [id, actor ?? ''],
-      );
-      const tenant: TenantClient = {
-        agencyId: id,
-        userId: actor,
-        query: (text, values) => client.query(text, values === undefined ? undefined : [...values]),
-      };
-      const result = await fn(tenant);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch (rollbackError) {
-        // The connection is in an unknown state: destroy it instead of returning it to the pool.
-        broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
-      }
-      throw mapPgError(error);
-    }
-  } finally {
-    client.release(broken);
+  // Checked before connecting: with a small pool a nested call would otherwise wait forever for the
+  // connection its own caller holds, and with a large one it would silently run in a second transaction
+  // that sees nothing of the first.
+  const outer = tenantScope.getStore();
+  if (outer?.active === true && outer.pool === pool) {
+    throw new TenantContextError(
+      'withTenant cannot be nested: use the TenantClient you were given, or finish the outer call first',
+    );
   }
+  const scope: TenantScope = { pool, active: true };
+  return tenantScope.run(scope, async () => {
+    const client = await pool.connect();
+    let broken: Error | undefined;
+    try {
+      await client.query('BEGIN');
+      try {
+        await client.query(
+          "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
+          [id, actor ?? ''],
+        );
+        let closed = false;
+        const tenant: TenantClient = {
+          agencyId: id,
+          userId: actor,
+          query: (text, values) => {
+            if (closed) {
+              return Promise.reject(
+                new TenantContextError('TenantClient used after its withTenant call returned'),
+              );
+            }
+            return client.query(text, values === undefined ? undefined : [...values]);
+          },
+        };
+        let result: T;
+        try {
+          result = await fn(tenant);
+        } finally {
+          closed = true;
+        }
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          // The connection is in an unknown state: destroy it instead of returning it to the pool.
+          broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
+        }
+        throw mapPgError(error);
+      }
+    } finally {
+      scope.active = false;
+      client.release(broken);
+    }
+  });
 }
 
 export function createDatabase(
@@ -119,7 +164,7 @@ export function createDatabase(
     app,
     systemPool,
     system: createSystemApi(systemPool),
-    withTenant: (agencyId, userId, fn) =>
+    withTenant: async (agencyId, userId, fn) =>
       withTenantOn(app, agencyId, assertUuid(userId, 'userId'), fn),
     withTenantNoActor: (agencyId, fn) => withTenantOn(app, agencyId, null, fn),
     async close() {
