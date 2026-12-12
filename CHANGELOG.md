@@ -7,6 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Contacts (issue #8, M2a). Migrations `0013` and `0014`: the `contacts` table with forced row-level security and
+  the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
+  The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
+  `GET` and `POST /api/agencies/:agencyId/contacts` (`q`, `cursor`, `limit`) and `GET`, `PATCH`, `DELETE`
+  `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search is a set of prefix range
+  scans (phone, email, start of a name or company), tested on 200,000 rows as `tt_app`; a trigram index is not used because
+  it cannot be under row-level security (see `docs/ARCHITECTURE.md` section 6).
+- `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+
+### Changed
+
+- Logging (breaking for callers). `logger.info('message', { field })`: a literal message and allowlisted `LogFields`
+  (`packages/core/src/logger/fields.ts`); `maskPhone` and `maskEmail` return branded types; `logError(logger, message,
+error)` replaces passing an `Error`. The old pino argument order, printf formatting and free-form objects no longer
+  compile. Every existing call was migrated, including the console lines of the edge proxy and the start-up check. The
+  request log line now carries `error_name` and `error_kind` (`domain`, `database`, ...) instead of the error's class name
+  in `error_kind`.
+
 ### Fixed
 
 - Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,

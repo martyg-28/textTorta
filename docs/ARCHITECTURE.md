@@ -254,8 +254,39 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 
 ## 6. Contacts, import, research
 
-- `contacts`: phone stored as E.164, unique `(agency_id, phone_e164)`; trigram index on name, `text_pattern_ops`
-  index for phone prefix search.
+- `contacts` (M2a, migrations `0013` and `0014`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
+  `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
+  again). Name, email, company, region (a US state or territory code) and `source` (`manual` now; `import`,
+  `research_promotion` and `inbound` are reserved) are optional. Row-level security is forced like every tenant table; `tt_app`
+  has column-level `SELECT` only, and writes go through `app_contact_create`, `app_contact_update` and `app_contact_delete`,
+  which check the caller is an owner or admin of the agency, normalise and validate the text, and write an audit row
+  (`contact.created`, `contact.updated`, `contact.deleted`) holding ids and the names of changed fields, never values.
+- **A contact has no consent and is not messageable.** The table has no consent, opt-in, suppression or messaging column and
+  a test keeps it that way. Being in the contact list says nothing about permission to text the person; eligibility is
+  decided in section 7 from records that do not exist yet (M3), and a contact is never sent to merely because it exists.
+- Phone normalisation lives in one place in TypeScript (`packages/core/src/phone`): any common US format becomes E.164 or is
+  refused with a reason (`empty`, `extension`, `invalid_characters`, `invalid_format`, `wrong_length`, `not_nanp`,
+  `invalid_area_code`, `invalid_exchange`) that the API returns in its error message. The table `CHECK` is the backstop for
+  anything written around the service.
+- Search (`GET /api/agencies/:agencyId/contacts?q=&cursor=&limit=`) classifies the query: digits and phone punctuation search
+  the phone prefix; a query with `@` searches the email prefix; anything else searches the start of the first name, last
+  name or company (each word at least three letters, at most five words). Every mode is a range scan on a btree index and
+  the plain listing is a keyset scan on `(agency_id, created_at DESC, id DESC)`; a page is at most 100 rows and there is no
+  total count (it would not scale). Name matches are ranked by trigram similarity, among at most `MAX_NAME_MATCHES` (1000)
+  candidates. The cursor is opaque, strictly validated and bound to its query; it is not signed, because every query
+  filters by the caller's agency whatever the cursor says.
+- **Why prefix range scans and not a trigram GIN index (a deviation from the first plan).** Under row-level security the
+  planner may use a query condition to drive an index only if its operator is `LEAKPROOF`, because a policy must be
+  evaluated first and a non-leakproof operator could reveal rows it hides through an error. `LIKE`, `ILIKE`, the `pg_trgm`
+  operators, `lower()` and the array and text-search operators are not leakproof, and only a superuser may mark a function
+  so; the migration owner is not one. As `tt_app`, a trigram GIN index was never used (`EXPLAIN` showed a sequential scan of
+  200,000 rows), although it was used by the owner. The text comparison operators and the `text_pattern_ops` operators
+  (`~>=~`, `~<~`) are leakproof, so the indexes are: `text_pattern_ops` on the phone, a `COLLATE "C"` email column (stored
+  lower-case ASCII by a `CHECK`, so no `lower()`), and generated `COLLATE "C"` lower-case columns for first name, last name and
+  company. The cost is that name search matches the start of a word, not any substring. `tenancy-contacts-scale` plans every
+  query as `tt_app` inside `withTenant` and fails on a `Seq Scan` of `contacts`.
+- Measured on 200,000 contacts in one agency (plus 5,000 in another): every search and page answers in well under the 200 ms
+  budget (a few milliseconds; see the C3 table in `DEVELOPMENT_STATUS.md`).
 - Import: presigned upload to S3 -> `import_jobs` row + outbox -> worker streams the file, `COPY`s into a
   staging table, then `INSERT ... ON CONFLICT DO NOTHING`. The job records total, inserted, duplicate and invalid counts
   and keeps rejected rows with reasons. Storage is behind a `BlobStore` port (S3 in production, filesystem in tests).
@@ -338,7 +369,25 @@ Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTR
 
 ## 13. Cross-cutting
 
-- Logging: JSON lines with `ts`, `level`, `msg`, `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers.
+- Logging: JSON lines with `ts`, `level` and `msg`, plus an allowlisted set of fields; never message bodies, contact data or
+  full phone numbers. This is enforced by construction, in three layers:
+  1. `Logger` methods take a literal message and a `LogFields` object (`packages/core/src/logger/fields.ts`): request, agency,
+     user, contact, import and job ids, route template, method, status, durations, counts, attempt, queue, error code, kind
+     and class, and similar. Values are strings that are ids, numbers, booleans or string-literal unions. A phone number or
+     email can only be logged as the branded `MaskedPhone` (`***0123`) or `MaskedEmail` (`a***@example.com`), made by
+     `maskPhone` and `maskEmail`. There is no key for a message body, a name or an address.
+  2. `logError(logger, 'literal message', error)` is the only way to log a caught error: it records the class name, a code
+     (a `DomainError` code or an SQLSTATE) and a message class (the leading words before the first digit or punctuation). The
+     raw message and stack are added only when `TT_ENV` is `development` or `test`.
+  3. `texttorta/safe-log-calls` (`tools/eslint`) refuses, in every logging call (`console`, `log`, `logger`, `app.logger`,
+     `logError`, `logLine`), a message that is not a string literal (variable, template literal with expressions,
+     concatenation), an object in the message position, a fields object with a spread, a computed key or a key outside
+     `tools/eslint/log-fields.json` (a test keeps it identical to `LOG_FIELD_KEYS`), a raw `Error`, and printf-style extra
+     arguments. Its tests run in the CI lint job. No `eslint-disable` comment exists.
+  The regex scrubber (`redact.ts`) remains as a backstop for anything that gets past the layers above.
+  What this does not guarantee: a string-typed field (`route`, `queue`, `request_id`) is not inspected for content; the lint
+  rule does not see through an alias (`const l = app.logger`), a wrapper with another name or code in `legacy/`; `error_class`
+  is a heuristic; and the type cannot stop someone casting. Review remains necessary there.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.
