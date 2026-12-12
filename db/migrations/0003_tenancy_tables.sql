@@ -21,7 +21,7 @@ BEGIN
   IF p_email IS NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_email';
   END IF;
-  v := btrim(p_email);
+  v := btrim(p_email, E' \t\r\n');
   IF v ~ '[^\x01-\x7F]' THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'email_not_ascii';
   END IF;
