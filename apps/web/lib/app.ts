@@ -7,18 +7,15 @@ import {
   type AuthConfig,
   type Database,
   type Env,
-  type IdentityProvider,
   type Logger,
   type RuntimeConfig,
 } from '@texttorta/core';
-import { createIdentityProvider } from '@texttorta/providers';
 
 export interface App {
   runtime: RuntimeConfig;
   auth: AuthConfig;
   db: Database;
   oidc: OidcClient;
-  identity: IdentityProvider;
   logger: Logger;
 }
 
@@ -46,7 +43,6 @@ async function create(): Promise<App> {
     db,
     logger,
     oidc: new OidcClient({ config: auth }),
-    identity: createIdentityProvider(auth.identityProvider),
   };
 }
 

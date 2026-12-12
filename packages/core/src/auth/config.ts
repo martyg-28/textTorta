@@ -10,8 +10,6 @@ import { TT_ENVS, parseEnv, type Env, type TtEnv } from '../config';
 const COGNITO_ISSUER_RE =
   /^https:\/\/cognito-idp\.([a-z]{2}(?:-[a-z]+)+-[0-9]+)\.amazonaws\.com\/(\1_[A-Za-z0-9]+)$/;
 
-const COGNITO_POOL_ID_RE = /^([a-z]{2}(?:-[a-z]+)+-[0-9]+)_[A-Za-z0-9]+$/;
-
 /** Region and pool id of a Cognito issuer URL, or null when the URL is not exactly that form. */
 export function parseCognitoIssuer(issuer: string): { region: string; userPoolId: string } | null {
   const match = COGNITO_ISSUER_RE.exec(issuer);
@@ -117,10 +115,6 @@ export const authConfigSchema = z
      */
     SESSION_SECRET_PREVIOUS: sessionSecret.optional(),
     APP_BASE_URL: urlString,
-    /** When set, invited users are created in this Cognito pool; when absent the `none` adapter is used. */
-    COGNITO_USER_POOL_ID: z.string().min(1).optional(),
-    /** Region for the Cognito API; defaults to the region in COGNITO_USER_POOL_ID. */
-    AWS_REGION: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
     const production = productionRules(env).strict;
@@ -168,24 +162,12 @@ export const authConfigSchema = z
       );
     }
     if (production) {
-      const cognito = parseCognitoIssuer(env.AUTH_ISSUER);
-      if (cognito === null) {
+      if (parseCognitoIssuer(env.AUTH_ISSUER) === null) {
         fail(
           'AUTH_ISSUER',
           'in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>',
         );
-      } else if (
-        env.COGNITO_USER_POOL_ID !== undefined &&
-        env.COGNITO_USER_POOL_ID !== cognito.userPoolId
-      ) {
-        fail('COGNITO_USER_POOL_ID', 'must be the user pool named by AUTH_ISSUER');
       }
-    }
-    if (
-      env.COGNITO_USER_POOL_ID !== undefined &&
-      !COGNITO_POOL_ID_RE.test(env.COGNITO_USER_POOL_ID)
-    ) {
-      fail('COGNITO_USER_POOL_ID', 'must look like <region>_<id>');
     }
   });
 
@@ -196,9 +178,6 @@ function tryUrl(value: string): URL | null {
     return null;
   }
 }
-
-export type IdentityProviderConfig =
-  { kind: 'none' } | { kind: 'cognito'; userPoolId: string; region: string };
 
 export interface AuthConfig {
   env: TtEnv;
@@ -220,7 +199,6 @@ export interface AuthConfig {
   testIssuerAllowed: boolean;
   /** True when the production rules apply (see productionRules): the discovery document is held to them too. */
   strict: boolean;
-  identityProvider: IdentityProviderConfig;
 }
 
 /** The secrets a sealed cookie may have been sealed with, newest first (see SESSION_SECRET_PREVIOUS). */
@@ -241,11 +219,6 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
   const base = new URL(v.APP_BASE_URL);
   const { strict, testIssuerAllowed } = productionRules(v);
   const secureCookies = !(!strict && isLoopbackHttp(base));
-  let identityProvider: IdentityProviderConfig = { kind: 'none' };
-  if (v.COGNITO_USER_POOL_ID !== undefined) {
-    const region = v.AWS_REGION ?? (COGNITO_POOL_ID_RE.exec(v.COGNITO_USER_POOL_ID)?.[1] as string);
-    identityProvider = { kind: 'cognito', userPoolId: v.COGNITO_USER_POOL_ID, region };
-  }
   return {
     env: v.TT_ENV,
     issuer: v.AUTH_ISSUER,
@@ -258,6 +231,5 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
     secureCookies,
     testIssuerAllowed,
     strict,
-    identityProvider,
   };
 }

@@ -8,7 +8,6 @@ import {
   loadAuthConfig,
   loadRuntimeConfig,
   type Database,
-  type IdentityProvider,
 } from '@texttorta/core';
 import { createTenancyTestDatabase, type TenancyTestDatabase } from '@texttorta/core/testing';
 import { closeApp, installApp, type App } from '../lib/app';
@@ -18,11 +17,6 @@ import { createFakeIdp, type FakeIdentity, type FakeIdp } from './fake-idp';
 
 export const BASE_URL = 'http://127.0.0.1:3100';
 export const ISSUER = 'http://127.0.0.1:4999';
-
-export interface RecordingIdentityProvider extends IdentityProvider {
-  calls: string[];
-  failWith: Error | undefined;
-}
 
 export const SECURE_BASE_URL = 'https://app.example.test';
 
@@ -50,7 +44,6 @@ export interface ApiHarness {
   db: Database;
   t: TenancyTestDatabase;
   logs: Record<string, unknown>[];
-  identity: RecordingIdentityProvider;
   sessionSecret: string;
   /** Cookie header value for a valid session of `userId`. */
   cookieFor(userId: string, now?: Date): string;
@@ -63,7 +56,6 @@ export interface ApiHarness {
  */
 export async function startHarness(
   options: {
-    identityKind?: 'none' | 'cognito';
     previousSecret?: string;
     /** https://app.example.test, so the cookies are Secure and `__Host-` prefixed. */
     secure?: boolean;
@@ -91,9 +83,6 @@ export async function startHarness(
     ...(options.previousSecret === undefined
       ? {}
       : { SESSION_SECRET_PREVIOUS: options.previousSecret }),
-    ...(options.identityKind === 'cognito'
-      ? { COGNITO_USER_POOL_ID: 'us-east-1_TestPool', AWS_REGION: 'us-east-1' }
-      : {}),
   };
   const runtime = loadRuntimeConfig(env);
   const auth = loadAuthConfig(env);
@@ -107,19 +96,11 @@ export async function startHarness(
       },
     },
   });
-  const identity: RecordingIdentityProvider = {
-    calls: [],
-    failWith: undefined,
-    createInvitedUser(input) {
-      this.calls.push(input.email);
-      return this.failWith === undefined ? Promise.resolve() : Promise.reject(this.failWith);
-    },
-  };
   const oidc = new OidcClient({
     config: auth,
     ...(idp === undefined ? {} : { fetch: idp.fetch, keyResolver: idp.keyResolver }),
   });
-  const app: App = { runtime, auth, db, logger, oidc, identity };
+  const app: App = { runtime, auth, db, logger, oidc };
   installApp(app);
   const names = cookieNames(auth.secureCookies);
   return {
@@ -155,7 +136,6 @@ export async function startHarness(
     db,
     t,
     logs,
-    identity,
     sessionSecret,
     cookieFor: (userId, now) => `${names.session}=${createSession(sessionSecret, userId, now)}`,
     async close() {

@@ -31,6 +31,10 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
       <main>
         {heading}
         <p>Sign in with the email address this invitation was sent to, then accept it.</p>
+        <p className="muted">
+          No account yet? Register on the sign-in page with that same address and confirm it from
+          the email you receive, then open this link again.
+        </p>
         <p>
           <a
             className="button"

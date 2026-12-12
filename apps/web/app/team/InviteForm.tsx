@@ -8,7 +8,6 @@ interface InviteResponse {
   invite: { email: string; role: string };
   inviteUrl: string;
   emailDelivery: 'not_sent';
-  identityProvider: 'created' | 'skipped' | 'failed';
 }
 
 export function InviteForm({
@@ -93,12 +92,10 @@ export function InviteForm({
             value={created.inviteUrl}
             onFocus={(e) => e.currentTarget.select()}
           />
-          {created.identityProvider === 'failed' ? (
-            <p className="error">
-              The identity provider could not create an account for this address. The link still
-              works for someone who already has an account.
-            </p>
-          ) : null}
+          <p className="muted">
+            If they do not have an account yet, they register themselves on the sign-in page and
+            confirm their email address, then open this link.
+          </p>
         </div>
       )}
     </>

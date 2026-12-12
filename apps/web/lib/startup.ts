@@ -23,7 +23,6 @@ export function checkStartupConfig(env: NodeJS.ProcessEnv = process.env): void {
         tt_env: auth.env,
         issuer_host: new URL(auth.issuer).host,
         test_issuer_allowed: auth.testIssuerAllowed,
-        identity_provider: auth.identityProvider.kind,
       }),
     );
   } catch (error) {

@@ -48,7 +48,6 @@ describe('production issuer rule', () => {
     const c = loadAuthConfig(prod);
     expect(c.issuer).toBe(COGNITO);
     expect(c.secureCookies).toBe(true);
-    expect(c.identityProvider).toEqual({ kind: 'none' });
   });
 
   it.each([
@@ -103,16 +102,15 @@ describe('production issuer rule', () => {
     expect(issuesOf(env).join()).toMatch(/APP_BASE_URL.*https/);
   });
 
-  it('checks COGNITO_USER_POOL_ID against the issuer in production', () => {
-    expect(issuesOf({ ...prod, COGNITO_USER_POOL_ID: 'us-east-1_Other' }).join()).toMatch(
-      /COGNITO_USER_POOL_ID/,
-    );
-    const c = loadAuthConfig({ ...prod, COGNITO_USER_POOL_ID: 'us-east-1_AbC123xyz' });
-    expect(c.identityProvider).toEqual({
-      kind: 'cognito',
-      userPoolId: 'us-east-1_AbC123xyz',
-      region: 'us-east-1',
+  it('G8: the region comes from the issuer alone; AWS_REGION and a pool id are not configuration', () => {
+    const c = loadAuthConfig({
+      ...prod,
+      AWS_REGION: 'eu-west-1',
+      COGNITO_USER_POOL_ID: 'eu-west-1_Other',
     });
+    expect(c).not.toHaveProperty('identityProvider');
+    expect(JSON.stringify(c)).not.toMatch(/eu-west-1|Other/);
+    expect(parseCognitoIssuer(c.issuer)?.region).toBe('us-east-1');
   });
 
   it('parses a Cognito issuer into region and pool id', () => {
@@ -335,16 +333,5 @@ describe('authentication config validation', () => {
       }).secureCookies,
     ).toBe(true);
     expect(loadAuthConfig(prod).secureCookies).toBe(true);
-  });
-
-  it('selects the none identity provider without a pool and cognito with one', () => {
-    expect(loadAuthConfig(dev).identityProvider).toEqual({ kind: 'none' });
-    expect(
-      loadAuthConfig({ ...dev, COGNITO_USER_POOL_ID: 'eu-west-2_Pool1', AWS_REGION: 'eu-west-2' })
-        .identityProvider,
-    ).toEqual({ kind: 'cognito', userPoolId: 'eu-west-2_Pool1', region: 'eu-west-2' });
-    expect(issuesOf({ ...dev, COGNITO_USER_POOL_ID: 'nonsense' }).join()).toMatch(
-      /COGNITO_USER_POOL_ID/,
-    );
   });
 });

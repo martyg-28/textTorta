@@ -1,7 +1,6 @@
 export * from './auth';
 export * from './config';
 export * from './db';
-export * from './identity';
 export * from './logger';
 export * from './migrate';
 export * from './migrate/create-db';

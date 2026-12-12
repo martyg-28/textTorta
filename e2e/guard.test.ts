@@ -5,11 +5,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 /**
  * The test OIDC provider (e2e/support/oidc-provider.ts) can mint tokens for any user. It must never be part
- * of what ships: nothing under apps/ and nothing in the source of packages/core or packages/providers may
+ * of what ships: nothing under apps/ and nothing in the source of packages/core may
  * import it or anything else under e2e/.
  */
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const SCANNED = ['apps', 'packages/core/src', 'packages/providers/src'];
+const SCANNED = ['apps', 'packages/core/src'];
 const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'coverage']);
 
@@ -77,7 +77,7 @@ afterAll(async () => {
 });
 
 describe('the test OIDC provider is never imported by shipped code', () => {
-  it('nothing under apps/ or packages/core|providers/src imports e2e/ or the provider', async () => {
+  it('nothing under apps/ or packages/core/src imports e2e/ or the provider', async () => {
     expect(await findViolations(repoRoot, SCANNED)).toEqual([]);
   });
 
@@ -87,6 +87,17 @@ describe('the test OIDC provider is never imported by shipped code', () => {
       for await (const file of walk(path.join(repoRoot, rel))) files.push(file);
       expect(files.length, rel).toBeGreaterThan(0);
     }
+  });
+
+  it('G1: nothing imports an identity-provider SDK (inviting never creates provider accounts)', async () => {
+    const hits: string[] = [];
+    for (const rel of SCANNED) {
+      for await (const file of walk(path.join(repoRoot, rel))) {
+        if (/@aws-sdk\//.test(await readFile(file, 'utf8')))
+          hits.push(path.relative(repoRoot, file));
+      }
+    }
+    expect(hits).toEqual([]);
   });
 
   it('the scanner detects every way of importing it', async () => {

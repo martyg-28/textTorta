@@ -1,4 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import http from 'node:http';
+import https from 'node:https';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeTeam, makeUser, withClient } from '../../../packages/core/test/helpers';
 import { call, errorOf, startHarness, type ApiHarness, type CallResult } from './harness';
 import {
@@ -13,7 +17,7 @@ import { GET as meGet } from '../app/api/me/route';
 let h: ApiHarness;
 
 beforeAll(async () => {
-  h = await startHarness();
+  h = await startHarness({ idp: true });
 });
 
 afterAll(async () => {
@@ -97,36 +101,35 @@ describe('inviting', () => {
     expect(JSON.stringify(h.logs)).not.toContain('/invite/');
   });
 
-  it('creates the identity-provider account when a user pool is configured, and survives its failure', async () => {
+  it('G1: inviting makes no identity-provider call and no network request at all', async () => {
     const x = await makeTeam(h.db, h.t.ownerUrl, 'inv-idp');
-    const none = await invite(x.agencyId, x.owner.userId, 'none@example.com');
-    expect(none.body).toMatchObject({ identityProvider: 'skipped' });
-    expect(h.identity.calls).toEqual([]);
-
-    const none2 = h.app.auth;
-    h.app.auth = {
-      ...none2,
-      identityProvider: { kind: 'cognito', userPoolId: 'us-east-1_TestPool', region: 'us-east-1' },
-    };
+    const idp = h.idp as NonNullable<typeof h.idp>;
+    const before = idp.requests.length;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const httpsSpy = vi.spyOn(https, 'request');
+    const httpSpy = vi.spyOn(http, 'request');
     try {
-      const ok = await invite(x.agencyId, x.owner.userId, '  Cog@Example.com ');
-      expect(ok.body).toMatchObject({ identityProvider: 'created' });
-      expect(h.identity.calls).toEqual(['cog@example.com']);
-
-      h.identity.failWith = Object.assign(new Error('boom for failing@example.com'), {
-        name: 'IdentityProviderError',
-      });
-      h.logs.length = 0;
-      const failed = await invite(x.agencyId, x.owner.userId, 'failing@example.com');
-      expect(failed.body).toMatchObject({ identityProvider: 'failed' });
-      expect(failed.inviteUrl).toContain('/invite/');
-      expect(JSON.stringify(h.logs)).not.toContain('failing@example.com');
-      expect(JSON.stringify(h.logs)).toContain(
-        'identity provider could not create the invited user',
+      const created = await invite(x.agencyId, x.owner.userId, 'Fresh.Person@Example.com');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(httpsSpy).not.toHaveBeenCalled();
+      expect(httpSpy).not.toHaveBeenCalled();
+      expect(idp.requests.length).toBe(before);
+      // No account was created anywhere: the response says nothing of an identity provider, and the
+      // invitee has no user row until they sign in themselves.
+      expect(Object.keys(created.body).sort()).toEqual(['emailDelivery', 'invite', 'inviteUrl']);
+      const users = await withClient(h.t.ownerUrl, (c) =>
+        c.query("select 1 from users where email = 'fresh.person@example.com'"),
       );
+      expect(users.rowCount).toBe(0);
     } finally {
-      h.identity.failWith = undefined;
-      h.app.auth = none2;
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('G1: the web app and core have no dependency on an identity-provider SDK', async () => {
+    for (const rel of ['package.json', 'apps/web/package.json', 'packages/core/package.json']) {
+      const text = await readFile(path.resolve(import.meta.dirname, '../../..', rel), 'utf8');
+      expect(text, rel).not.toMatch(/@aws-sdk|aws-sdk-client-mock|@texttorta\/providers/);
     }
   });
 

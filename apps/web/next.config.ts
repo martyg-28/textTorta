@@ -7,7 +7,7 @@ const config: NextConfig = {
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
   poweredByHeader: false,
   // The workspace packages are TypeScript sources.
-  transpilePackages: ['@texttorta/core', '@texttorta/providers'],
+  transpilePackages: ['@texttorta/core'],
   serverExternalPackages: ['pg', 'pino'],
   experimental: {
     // Enables forbidden() so a removed member gets a real 403 page.
