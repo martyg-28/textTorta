@@ -31,3 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `npm run db:create`), `DATABASE_URL_OWNER` (migration target, the application database) and
   `DATABASE_URL` (runtime). Added `npm run db:create`.
 - `DATABASE_URL` and the other database URLs must include a host and a database name.
+- Migration runner: rejects pending migrations numbered below the highest applied version and
+  name mismatches on applied ones; a failing ROLLBACK no longer masks the original error; bounded
+  advisory-lock wait and per-migration `lock_timeout`; `-- migrate:no-transaction` directive;
+  `public.schema_migrations`; migrations directory from an argument, `MIGRATIONS_DIR` or
+  `<cwd>/db/migrations`; `.gitattributes` forces LF in `.sql` files.

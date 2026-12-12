@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import pg from 'pg';
 
 /** Constant key for pg_advisory_lock; serialises concurrent migration runs on one database. */
-const ADVISORY_LOCK_KEY = 7_409_113_002;
+export const ADVISORY_LOCK_KEY = 7_409_113_002;
 
 const FILE_RE = /^(\d{4})_([a-z0-9][a-z0-9_]*)\.sql$/;
 
@@ -22,6 +21,8 @@ export interface MigrationFile {
   filename: string;
   checksum: string;
   sql: string;
+  /** Run outside a transaction (first line `-- migrate:no-transaction`). */
+  noTransaction: boolean;
 }
 
 export interface MigrateResult {
@@ -31,13 +32,36 @@ export interface MigrateResult {
 
 export interface MigrateOptions {
   databaseUrl: string;
-  /** Directory holding NNNN_name.sql files. Defaults to the repository's db/migrations. */
+  /** Directory holding NNNN_name.sql files. See resolveMigrationsDir for the default. */
   dir?: string;
+  /** `SET LOCAL lock_timeout` for each migration. Default 10 000 ms. */
+  lockTimeoutMs?: number;
+  /** Longest wait for the advisory lock that serialises runs. Default 60 000 ms. */
+  advisoryLockTimeoutMs?: number;
   onApply?: (migration: MigrationFile) => void;
 }
 
-export function defaultMigrationsDir(): string {
-  return fileURLToPath(new URL('../../../../db/migrations', import.meta.url));
+/**
+ * Migration directory: the explicit argument, else MIGRATIONS_DIR, else <cwd>/db/migrations.
+ * Deliberately independent of where this code is installed or bundled.
+ */
+export function resolveMigrationsDir(
+  explicit?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  cwd: string = process.cwd(),
+): string {
+  if (explicit !== undefined && explicit !== '') return explicit;
+  const fromEnv = env.MIGRATIONS_DIR;
+  if (fromEnv !== undefined && fromEnv !== '') return fromEnv;
+  return path.join(cwd, 'db', 'migrations');
+}
+
+const NO_TRANSACTION_DIRECTIVE = '-- migrate:no-transaction';
+
+/** True when the first line of the file is the `-- migrate:no-transaction` directive. */
+export function hasNoTransactionDirective(sql: string): boolean {
+  const firstLine = sql.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] ?? '';
+  return firstLine.trim() === NO_TRANSACTION_DIRECTIVE;
 }
 
 export function checksumOf(sql: string): string {
@@ -59,6 +83,7 @@ export async function loadMigrationFiles(dir: string): Promise<MigrationFile[]> 
       filename,
       checksum: checksumOf(sql),
       sql,
+      noTransaction: hasNoTransactionDirective(sql),
     });
   }
   files.sort((a, b) => a.version - b.version);
@@ -80,35 +105,72 @@ interface AppliedRow {
   checksum: string;
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function acquireAdvisoryLock(client: pg.Client, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await client.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_lock($1) AS locked',
+      [ADVISORY_LOCK_KEY],
+    );
+    if (rows[0]?.locked) return;
+    if (Date.now() >= deadline) {
+      throw new MigrationError(
+        `Timed out after ${timeoutMs} ms waiting for the migration advisory lock; ` +
+          'another migration run may be in progress.',
+      );
+    }
+    await sleep(100);
+  }
+}
+
+const describeError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 /**
- * Apply pending migrations in numeric order, each in its own transaction. A session-level advisory
- * lock makes concurrent runs safe: the second run waits, then finds nothing pending.
- * An applied migration whose file changed, or went missing, aborts the run before anything is applied.
+ * Apply pending migrations in numeric order, each in its own transaction (unless the file starts with
+ * `-- migrate:no-transaction`). A session-level advisory lock, acquired with a bounded wait, makes
+ * concurrent runs safe: the second run waits, then finds nothing pending. Before anything is applied the
+ * runner aborts if an applied migration changed, was renamed, or is missing, or if a pending migration
+ * is numbered below the highest applied version.
+ *
+ * A no-transaction file is sent as a single simple query and is not atomic with its bookkeeping row:
+ * keep it to one idempotent statement (for example CREATE INDEX CONCURRENTLY IF NOT EXISTS).
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
-  const dir = options.dir ?? defaultMigrationsDir();
+  const dir = resolveMigrationsDir(options.dir);
+  const lockTimeoutMs = Math.trunc(options.lockTimeoutMs ?? 10_000);
+  const advisoryLockTimeoutMs = options.advisoryLockTimeoutMs ?? 60_000;
   const files = await loadMigrationFiles(dir);
   const client = new pg.Client({ connectionString: options.databaseUrl });
+  // Without a listener, an idle-connection error would crash the process.
+  client.on('error', () => undefined);
   await client.connect();
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_KEY]);
+    await acquireAdvisoryLock(client, advisoryLockTimeoutMs);
     try {
       await client.query(`
-        CREATE TABLE IF NOT EXISTS schema_migrations (
+        CREATE TABLE IF NOT EXISTS public.schema_migrations (
           version     integer     PRIMARY KEY,
           name        text        NOT NULL,
           checksum    text        NOT NULL,
           applied_at  timestamptz NOT NULL DEFAULT now()
         )`);
       const { rows } = await client.query<AppliedRow>(
-        'SELECT version, name, checksum FROM schema_migrations ORDER BY version',
+        'SELECT version, name, checksum FROM public.schema_migrations ORDER BY version',
       );
       const byVersion = new Map(files.map((f) => [f.version, f]));
       for (const row of rows) {
+        const label = `${String(row.version).padStart(4, '0')}_${row.name}`;
         const file = byVersion.get(row.version);
         if (!file) {
+          throw new MigrationError(`Migration ${label} is applied but its file is missing`);
+        }
+        if (file.name !== row.name) {
           throw new MigrationError(
-            `Migration ${String(row.version).padStart(4, '0')}_${row.name} is applied but its file is missing`,
+            `Name mismatch for applied migration version ${row.version}: ` +
+              `recorded "${row.name}", file is "${file.name}". Applied migrations must not be renamed.`,
           );
         }
         if (file.checksum !== row.checksum) {
@@ -119,21 +181,43 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
         }
       }
       const appliedVersions = new Set(rows.map((r) => r.version));
-      const applied: string[] = [];
-      for (const file of files) {
-        if (appliedVersions.has(file.version)) continue;
-        await client.query('BEGIN');
-        try {
-          await client.query(file.sql);
-          await client.query(
-            'INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
-            [file.version, file.name, file.checksum],
-          );
-          await client.query('COMMIT');
-        } catch (error) {
-          await client.query('ROLLBACK');
+      const highestApplied = rows.reduce((max, r) => Math.max(max, r.version), 0);
+      const pending = files.filter((f) => !appliedVersions.has(f.version));
+      for (const file of pending) {
+        if (file.version < highestApplied) {
           throw new MigrationError(
-            `Migration ${file.filename} failed and was rolled back: ${error instanceof Error ? error.message : String(error)}`,
+            `Pending migration ${file.filename} is numbered below the highest applied version ` +
+              `${highestApplied}. Renumber it above ${highestApplied}.`,
+          );
+        }
+      }
+      const applied: string[] = [];
+      for (const file of pending) {
+        try {
+          if (file.noTransaction) {
+            await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
+            try {
+              await client.query(file.sql);
+            } finally {
+              await client.query('RESET lock_timeout').catch(() => undefined);
+            }
+            await record(client, file);
+          } else {
+            await client.query('BEGIN');
+            try {
+              await client.query(`SET LOCAL lock_timeout = ${lockTimeoutMs}`);
+              await client.query(file.sql);
+              await record(client, file);
+              await client.query('COMMIT');
+            } catch (error) {
+              // A failing ROLLBACK (for example a dead connection) must not hide the original error.
+              await client.query('ROLLBACK').catch(() => undefined);
+              throw error;
+            }
+          }
+        } catch (error) {
+          throw new MigrationError(
+            `Migration ${file.filename} failed${file.noTransaction ? '' : ' and was rolled back'}: ${describeError(error)}`,
           );
         }
         applied.push(file.filename);
@@ -146,6 +230,13 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       });
     }
   } finally {
-    await client.end();
+    await client.end().catch(() => undefined);
   }
+}
+
+async function record(client: pg.Client, file: MigrationFile): Promise<void> {
+  await client.query(
+    'INSERT INTO public.schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+    [file.version, file.name, file.checksum],
+  );
 }

@@ -7,6 +7,7 @@ async function main(): Promise<void> {
   const config = loadOwnerConfig();
   const result = await migrate({
     databaseUrl: config.DATABASE_URL_OWNER,
+    ...(process.argv[2] ? { dir: process.argv[2] } : {}),
     onApply: (m) => logger.info({ version: m.version, name: m.name }, 'migration applied'),
   });
   logger.info({ applied: result.applied.length }, 'migrations complete');

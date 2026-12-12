@@ -4,7 +4,7 @@ import path from 'node:path';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { loadAdminConfig } from '../src/config';
-import { migrate, MigrationError } from '../src/migrate';
+import { ADVISORY_LOCK_KEY, migrate, MigrationError } from '../src/migrate';
 import { createDatabaseIfMissing } from '../src/migrate/create-db';
 import { createTestDatabase, type TestDatabase } from '../src/testing';
 
@@ -177,5 +177,124 @@ describe('db:create helper (real PostgreSQL)', () => {
     } finally {
       await throwaway.drop();
     }
+  });
+});
+
+describe('migration runner safeguards (real PostgreSQL)', () => {
+  const dbs: TestDatabase[] = [];
+  const dirs: string[] = [];
+
+  async function freshDb(): Promise<TestDatabase> {
+    const db = await createTestDatabase();
+    dbs.push(db);
+    return db;
+  }
+
+  async function fixtureDir(files: Record<string, string>): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tt-migrations-'));
+    dirs.push(dir);
+    await writeMigrations(dir, files);
+    return dir;
+  }
+
+  afterAll(async () => {
+    for (const db of dbs) await db.drop();
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('rejects a pending migration numbered below the highest applied version', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer);',
+      '0003_c.sql': 'CREATE TABLE c (id integer);',
+    });
+    await migrate({ databaseUrl: db.url, dir });
+    await writeFile(path.join(dir, '0002_b.sql'), 'CREATE TABLE b (id integer);');
+    await expect(migrate({ databaseUrl: db.url, dir })).rejects.toThrow(
+      /0002_b\.sql.*below the highest applied version 3/,
+    );
+    const b = await query(db.url, "SELECT 1 FROM pg_tables WHERE tablename = 'b'");
+    expect(b).toEqual([]);
+  });
+
+  it('aborts when an applied migration was renamed but kept its content', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({ '0001_old_name.sql': 'CREATE TABLE a (id integer);' });
+    await migrate({ databaseUrl: db.url, dir });
+    await rm(path.join(dir, '0001_old_name.sql'));
+    await writeFile(path.join(dir, '0001_new_name.sql'), 'CREATE TABLE a (id integer);');
+    await expect(migrate({ databaseUrl: db.url, dir })).rejects.toThrow(
+      /name mismatch.*old_name.*new_name/is,
+    );
+  });
+
+  it('reports the original error when the connection dies and ROLLBACK also fails', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({
+      '0001_kill.sql': 'SELECT pg_terminate_backend(pg_backend_pid());',
+    });
+    await expect(migrate({ databaseUrl: db.url, dir })).rejects.toThrow(
+      /0001_kill\.sql failed.*terminat/is,
+    );
+  });
+
+  it('applies lock_timeout inside each migration transaction', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({ '0001_a.sql': 'CREATE TABLE a (id integer);' });
+    await migrate({ databaseUrl: db.url, dir });
+    await writeFile(path.join(dir, '0002_alter.sql'), 'ALTER TABLE a ADD COLUMN x integer;');
+    const holder = new pg.Client({ connectionString: db.url });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE a IN ACCESS EXCLUSIVE MODE');
+      const started = Date.now();
+      await expect(migrate({ databaseUrl: db.url, dir, lockTimeoutMs: 300 })).rejects.toThrow(
+        /0002_alter\.sql failed.*lock timeout/is,
+      );
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      await holder.query('ROLLBACK');
+      await holder.end();
+    }
+  });
+
+  it('gives up with a clear error when the advisory lock cannot be acquired in time', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({ '0001_a.sql': 'CREATE TABLE a (id integer);' });
+    const holder = new pg.Client({ connectionString: db.url });
+    await holder.connect();
+    try {
+      await holder.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_KEY]);
+      await expect(
+        migrate({ databaseUrl: db.url, dir, advisoryLockTimeoutMs: 400 }),
+      ).rejects.toThrow(/advisory lock/);
+    } finally {
+      await holder.end();
+    }
+  });
+
+  it('runs a file marked "-- migrate:no-transaction" outside a transaction', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer);',
+      '0002_index.sql':
+        '-- migrate:no-transaction\nCREATE INDEX CONCURRENTLY a_id_idx ON a (id);\n',
+    });
+    const result = await migrate({ databaseUrl: db.url, dir });
+    expect(result.applied).toEqual(['0001_a.sql', '0002_index.sql']);
+    const idx = await query(db.url, "SELECT 1 FROM pg_indexes WHERE indexname = 'a_id_idx'");
+    expect(idx).toHaveLength(1);
+    const rows = await query<{ n: string }>(db.url, 'SELECT count(*) AS n FROM schema_migrations');
+    expect(rows[0]?.n).toBe('2');
+  });
+
+  it('the same statement without the directive fails inside the transaction', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer);',
+      '0002_index.sql': 'CREATE INDEX CONCURRENTLY a_id_idx ON a (id);\n',
+    });
+    await expect(migrate({ databaseUrl: db.url, dir })).rejects.toThrow(/0002_index\.sql failed/);
   });
 });
