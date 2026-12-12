@@ -176,12 +176,15 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
             where n.nspname = 'public' and p.proname like 'app\\_%' order by 1`,
         ),
       );
-      expect(rows.rowCount).toBe(6);
-      // The only uuid arguments name a target member or invite of the current agency; nothing names an
-      // agency or an actor.
+      expect(rows.rowCount).toBe(9);
+      // The only uuid arguments name a target member, invite or contact of the current agency; nothing
+      // names an agency or an actor.
       expect(rows.rows.map((r) => r.args)).toEqual([
         "p_action text, p_detail jsonb DEFAULT '{}'::jsonb",
         'p_target_user_id uuid, p_role text',
+        'p_phone text, p_first_name text, p_last_name text, p_email text, p_company text, p_region text',
+        'p_contact_id uuid',
+        'p_contact_id uuid, p_changes jsonb',
         'p_email text, p_role text, p_token_hash bytea, p_ttl_days integer',
         'p_target_user_id uuid',
         'p_name text',

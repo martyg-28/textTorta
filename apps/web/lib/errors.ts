@@ -1,4 +1,5 @@
 import {
+  PHONE_REJECTION_MESSAGES,
   isAuthError,
   isDatabaseUnavailable,
   isDomainError,
@@ -50,6 +51,15 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
     status: 400,
     message: 'Email addresses with non-ASCII characters are not supported.',
   },
+  invalid_phone: {
+    status: 400,
+    message: 'Enter a valid US phone number, for example (415) 555-0123.',
+  },
+  invalid_region: {
+    status: 400,
+    message: 'Choose a US state or territory by its two-letter code.',
+  },
+  contact_exists: { status: 409, message: 'A contact with this phone number already exists.' },
   reserved_audit_action: { status: 400, message: 'The request is invalid.' },
   forbidden: { status: 403, message: 'You do not have permission to do that.' },
   email_not_verified: {
@@ -111,6 +121,11 @@ export function describeError(error: unknown): HttpErrorInfo {
     const known = DOMAIN[error.code];
     const info: HttpErrorInfo = { status: known.status, code: error.code, message: known.message };
     if (RETRYABLE.has(error.code)) info.retryAfter = 1;
+    if (error.code === 'invalid_phone' && error.reason !== undefined) {
+      const reason =
+        PHONE_REJECTION_MESSAGES[error.reason as keyof typeof PHONE_REJECTION_MESSAGES];
+      if (reason !== undefined) info.message = reason;
+    }
     if (error.code === 'invite_rate_quota') {
       const seconds = error.retryAfterSeconds ?? 60;
       info.retryAfter = seconds;

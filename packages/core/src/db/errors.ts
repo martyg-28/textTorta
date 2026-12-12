@@ -21,6 +21,9 @@ export const DOMAIN_ERROR_CODES = [
   'invite_rate_quota',
   'agency_quota',
   'token_taken',
+  'invalid_phone',
+  'invalid_region',
+  'contact_exists',
   'serialization_failure',
   'deadlock_detected',
   'lock_timeout',
@@ -32,12 +35,21 @@ export class DomainError extends Error {
   readonly code: DomainErrorCode;
   /** For a rate quota: whole seconds until the operation may succeed again (computed by the database). */
   readonly retryAfterSeconds: number | undefined;
+  /**
+   * For `invalid_phone` raised by the phone normaliser: why (one of PHONE_REJECTIONS). A short fixed word,
+   * never part of the input.
+   */
+  readonly reason: string | undefined;
 
-  constructor(code: DomainErrorCode, options?: ErrorOptions & { retryAfterSeconds?: number }) {
+  constructor(
+    code: DomainErrorCode,
+    options?: ErrorOptions & { retryAfterSeconds?: number; reason?: string },
+  ) {
     super(code, options);
     this.name = 'DomainError';
     this.code = code;
     this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.reason = options?.reason;
   }
 }
 
@@ -118,6 +130,16 @@ export function mapPgError(error: unknown): unknown {
   }
   if (error.code === '23505' && error.constraint === 'invites_token_hash_key') {
     return new DomainError('token_taken');
+  }
+  // A contact column CHECK that the functions and the application should have caught first (backstop).
+  if (error.code === '23514' && error.constraint === 'contacts_phone_e164_check') {
+    return new DomainError('invalid_phone');
+  }
+  if (error.code === '23514' && error.constraint === 'contacts_region_check') {
+    return new DomainError('invalid_region');
+  }
+  if (error.code === '23514' && error.constraint?.startsWith('contacts_')) {
+    return new DomainError('invalid_input');
   }
   // Text the database cannot hold (a NUL, bytes that are not UTF-8, a \u0000 escape in JSON): the caller
   // sent bad input. Normally refused earlier (see isCleanText); this is the backstop.
