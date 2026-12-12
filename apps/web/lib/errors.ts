@@ -59,6 +59,10 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
   },
   not_found: { status: 404, message: 'Not found.' },
   invite_not_found: { status: 404, message: 'This invitation does not exist.' },
+  quota_exceeded: {
+    status: 429,
+    message: 'A limit has been reached. Try again later, or revoke some pending invitations.',
+  },
   last_owner: { status: 409, message: 'An agency must keep at least one owner.' },
   slug_taken: { status: 409, message: 'That agency address is already taken.' },
   already_member: { status: 409, message: 'You are already a member of this agency.' },

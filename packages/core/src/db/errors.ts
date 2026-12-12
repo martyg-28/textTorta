@@ -17,6 +17,7 @@ export const DOMAIN_ERROR_CODES = [
   'email_not_ascii',
   'email_not_verified',
   'reserved_audit_action',
+  'quota_exceeded',
   'token_taken',
   'serialization_failure',
   'deadlock_detected',

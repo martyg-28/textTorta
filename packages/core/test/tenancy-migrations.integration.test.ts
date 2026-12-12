@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -30,7 +31,10 @@ afterAll(async () => {
   });
 });
 
-const MIGRATION_COUNT = 7;
+/** Every migration file in the repository: the count follows the directory, not a number kept here. */
+const MIGRATION_COUNT = readdirSync(
+  path.resolve(import.meta.dirname, '../../../db/migrations'),
+).filter((f) => f.endsWith('.sql')).length;
 
 describe('T9: migrations', () => {
   it('apply from zero and re-run as a no-op, leaving the roles intact', async () => {

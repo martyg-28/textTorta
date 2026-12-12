@@ -24,6 +24,7 @@ describe('error mapping', () => {
     serialization_failure: 503,
     deadlock_detected: 503,
     lock_timeout: 503,
+    quota_exceeded: 429,
   };
 
   it('maps every domain code to a status, a code and a fixed message', () => {

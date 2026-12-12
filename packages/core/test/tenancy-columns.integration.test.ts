@@ -70,7 +70,8 @@ describe('F8: column-level SELECT on agencies', () => {
     });
     expect(r.table).toBe(false);
     expect(r.cols).toEqual(COLUMNS);
-    expect(r.all.map((x) => x.attname)).toEqual(COLUMNS);
+    // created_by (0008) exists but is deliberately not granted: only the database functions read it.
+    expect(r.all.map((x) => x.attname)).toEqual([...COLUMNS, 'created_by'].sort());
   });
 
   it('the agency row is still readable through the granted columns, with a context', async () => {
