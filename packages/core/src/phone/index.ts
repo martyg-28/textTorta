@@ -1,8 +1,20 @@
 /**
  * Phone numbers: the one place a human-typed US or Canadian (NANP) number becomes E.164. Every caller
  * (the contacts service, search, later the CSV import) goes through `normalizePhone`; the database only
- * validates the result (`CHECK (phone_e164 ~ '^\+1[2-9][0-9]{2}[2-9][0-9]{6}$')`), it never parses formats.
+ * validates the result (`contact_phone_rejection(phone_e164) IS NULL`, generated from the same rules file,
+ * see ./rules), it never parses formats.
+ *
+ * Which numbers are refused: not +1 numbers at all (anything else), area codes and exchanges starting with
+ * 0 or 1, N11 service codes, the 555 area code, premium-rate (900, 976), toll-free (800, 833, 844, 855,
+ * 866, 877, 888) and non-geographic (5XX personal communication, 700, 710) numbers. Which +1 numbers are US
+ * is NOT decided here: Canadian and Caribbean +1 numbers are accepted as contacts, the country is
+ * determined by provider lookup in the verification milestone, and non-US numbers will be ineligible for
+ * messaging.
  */
+
+import { RULE_REASONS, ruleReason } from './rules';
+
+export { PHONE_RULES, phoneRulesSql } from './rules';
 
 /** Why a phone number was refused. Stable: shown to people and asserted by tests. */
 export const PHONE_REJECTIONS = [
@@ -14,6 +26,12 @@ export const PHONE_REJECTIONS = [
   'not_nanp',
   'invalid_area_code',
   'invalid_exchange',
+  'service_area_code',
+  'service_exchange',
+  'fictional_area_code',
+  'premium_rate',
+  'toll_free',
+  'non_geographic',
 ] as const;
 export type PhoneRejection = (typeof PHONE_REJECTIONS)[number];
 
@@ -30,7 +48,22 @@ export const PHONE_REJECTION_MESSAGES: Readonly<Record<PhoneRejection, string>> 
   not_nanp: 'Only US and Canadian (+1) phone numbers are supported.',
   invalid_area_code: 'The area code is not valid.',
   invalid_exchange: 'The exchange (the first three digits after the area code) is not valid.',
+  service_area_code: 'That area code is a service code (such as 911), not a phone number.',
+  service_exchange: 'That exchange is a service code (such as 911), not a phone number.',
+  fictional_area_code: 'The 555 area code is not assigned to real phone lines.',
+  premium_rate: 'Premium-rate numbers (900 and 976) cannot be contacts.',
+  toll_free: 'Toll-free numbers (800, 833, 844, 855, 866, 877, 888) cannot be contacts.',
+  non_geographic:
+    'Personal-communication and other non-geographic numbers (5XX, 700, 710) cannot be contacts.',
 };
+
+// The rule file and the reasons list must agree: a reason in rules.json that is not here would reach people
+// without a message.
+for (const reason of RULE_REASONS) {
+  if (!(PHONE_REJECTIONS as readonly string[]).includes(reason)) {
+    throw new Error(`phone rules: unknown rejection reason ${reason}`);
+  }
+}
 
 const EXTENSION_RE = /[x#;,]|ext/i;
 const ALLOWED_RE = /^[0-9\s().+-]+$/;
@@ -38,14 +71,13 @@ const ALLOWED_RE = /^[0-9\s().+-]+$/;
 // separated by nothing, spaces, dots or dashes.
 const STRUCTURE_RE = /^(?:\+?1[\s.-]*)?(?:\(\d{3}\)|\d{3})[\s.-]*\d{3}[\s.-]*\d{4}$/;
 
-const isN11 = (code: string): boolean => code.slice(1) === '11';
-
 /**
  * Normalise a US or Canadian phone number to E.164 (`+14155550123`), or say why it cannot be. Accepts
  * `(415) 555-0123`, `415-555-0123`, `415.555.0123`, `1 415 555 0123`, `+1 (415) 555-0123` and `+14155550123`.
- * Refuses an extension, numbers outside the +1 plan, and area codes or exchanges that start with 0 or 1 or
- * are N11 service codes. The reserved fictional range 555-01xx is accepted: tests and examples use it.
- * Never throws; the input is not echoed anywhere.
+ * Refuses an extension, numbers outside the +1 plan, area codes or exchanges that start with 0 or 1, and
+ * the structurally non-recipient numbers of rules.json (N11, 555 area code, premium, toll-free,
+ * non-geographic), each with its own reason. Exchange 555 (the reserved fictional range 555-01xx that tests
+ * and examples use) is accepted. Never throws; the input is not echoed anywhere.
  */
 export function normalizePhone(input: string): PhoneResult {
   const value = input.trim();
@@ -65,14 +97,31 @@ export function normalizePhone(input: string): PhoneResult {
   const national = digits.slice(-10);
   const area = national.slice(0, 3);
   const exchange = national.slice(3, 6);
-  if (/^[01]/.test(area) || isN11(area)) return { ok: false, reason: 'invalid_area_code' };
-  if (/^[01]/.test(exchange) || isN11(exchange)) return { ok: false, reason: 'invalid_exchange' };
+  const reason = nationalRejection(area, exchange);
+  if (reason !== null) return { ok: false, reason };
   return { ok: true, e164: `+1${national}` };
 }
 
-/** True for an E.164 string the database accepts (the same expression as the table CHECK). */
+/** Area and exchange rules in the order the database function decides them (see phoneRulesSql). */
+function nationalRejection(area: string, exchange: string): PhoneRejection | null {
+  if (/^[01]/.test(area)) return 'invalid_area_code';
+  if (/^[01]/.test(exchange)) return 'invalid_exchange';
+  return (ruleReason('area', area) ?? ruleReason('exchange', exchange)) as PhoneRejection | null;
+}
+
+/**
+ * Why the database refuses a stored E.164 string, or null when it accepts it: the TypeScript twin of
+ * `contact_phone_rejection` (the table CHECK). `invalid_format` when it is not `+1` and ten digits.
+ */
+export function e164Rejection(value: string): PhoneRejection | null {
+  const m = /^\+1([0-9]{3})([0-9]{3})[0-9]{4}$/.exec(value);
+  if (m === null) return 'invalid_format';
+  return nationalRejection(m[1] as string, m[2] as string);
+}
+
+/** True for an E.164 string the database accepts (the same rules as the table CHECK). */
 export const isE164 = (value: unknown): value is string =>
-  typeof value === 'string' && /^\+1[2-9][0-9]{2}[2-9][0-9]{6}$/.test(value);
+  typeof value === 'string' && e164Rejection(value) === null;
 
 /** `(415) 555-0123` for a stored `+14155550123`; any other string is returned unchanged. */
 export function formatPhone(e164: string): string {

@@ -60,7 +60,7 @@ $$;
 CREATE FUNCTION internal_contact_phone(p_phone text) RETURNS text
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  IF p_phone IS NULL OR p_phone !~ '^\+1[2-9][0-9]{2}[2-9][0-9]{6}$' THEN
+  IF public.contact_phone_rejection(p_phone) IS NOT NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_phone';
   END IF;
   RETURN p_phone;
@@ -229,6 +229,7 @@ REVOKE ALL ON FUNCTION internal_contact_email(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_contact_region(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_contact_phone(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION normalize_contact_text(text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION contact_phone_rejection(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION is_us_region(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_create(text, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_update(uuid, jsonb) FROM PUBLIC;

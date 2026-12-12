@@ -42,6 +42,31 @@ BEGIN
 END
 $$;
 
+-- Phone numbers that cannot be a person's phone. The rules are ONE data file, packages/core/src/phone/rules.json,
+-- read by the TypeScript normaliser and embedded below as generated SQL; the unit test "phone-rules: the
+-- migration embeds the generated SQL" fails when the two differ, and the integration test "phone-rules: 5,000
+-- generated numbers get the same verdict from TypeScript and SQL" compares their decisions. Returns the
+-- reason a stored E.164 number is refused, NULL when it is acceptable. Which +1 numbers are US is NOT
+-- decided here (see docs/ARCHITECTURE.md section 6).
+-- BEGIN GENERATED phone-rules
+CREATE FUNCTION contact_phone_rejection(p_phone text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE
+    WHEN p_phone IS NULL OR p_phone !~ '^\+1[0-9]{10}$' THEN 'invalid_format'
+    WHEN substr(p_phone, 3, 1) IN ('0', '1') THEN 'invalid_area_code'
+    WHEN substr(p_phone, 6, 1) IN ('0', '1') THEN 'invalid_exchange'
+    WHEN substr(p_phone, 3, 3) ~ '^[2-9]11$' THEN 'service_area_code'
+    WHEN substr(p_phone, 3, 3) IN ('555') THEN 'fictional_area_code'
+    WHEN substr(p_phone, 3, 3) IN ('900', '976') THEN 'premium_rate'
+    WHEN substr(p_phone, 3, 3) IN ('800', '833', '844', '855', '866', '877', '888') THEN 'toll_free'
+    WHEN substr(p_phone, 3, 3) IN ('500', '521', '522', '523', '524', '525', '526', '527', '528', '529', '533', '544', '566', '577', '588', '700', '710') THEN 'non_geographic'
+    WHEN substr(p_phone, 6, 3) ~ '^[2-9]11$' THEN 'service_exchange'
+    WHEN substr(p_phone, 6, 3) IN ('976') THEN 'premium_rate'
+    ELSE NULL
+  END
+$$;
+-- END GENERATED phone-rules
+
 -- US states, the District of Columbia and the territories that use the +1 plan, as two letters.
 CREATE FUNCTION is_us_region(p_region text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -54,10 +79,10 @@ $$;
 CREATE TABLE contacts (
   id         uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
   agency_id  uuid        NOT NULL REFERENCES agencies (id),
-  -- E.164, North American numbering plan only. The application normalises (packages/core/src/phone); this
-  -- CHECK is the backstop for every other way a row could arrive.
+  -- E.164, +1 only, and not a structurally non-recipient number (contact_phone_rejection). The application
+  -- normalises (packages/core/src/phone); this CHECK is the backstop for every other way a row could arrive.
   phone_e164 text        NOT NULL CONSTRAINT contacts_phone_e164_check
-                         CHECK (phone_e164 ~ '^\+1[2-9][0-9]{2}[2-9][0-9]{6}$'),
+                         CHECK (contact_phone_rejection(phone_e164) IS NULL),
   first_name text        CONSTRAINT contacts_first_name_check
                          CHECK (first_name IS NOT DISTINCT FROM normalize_contact_text(first_name, 100)),
   last_name  text        CONSTRAINT contacts_last_name_check

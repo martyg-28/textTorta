@@ -797,8 +797,15 @@ describe('M2a: services reject what the database would', () => {
     for (const [phone, reason] of [
       ['212-555-0140 x9', 'extension'],
       ['+44 20 7946 0958', 'not_nanp'],
-      ['911-555-0123', 'invalid_area_code'],
-      ['212-911-0123', 'invalid_exchange'],
+      ['911-555-0123', 'service_area_code'],
+      ['212-911-0123', 'service_exchange'],
+      ['012-555-0123', 'invalid_area_code'],
+      ['212-155-0123', 'invalid_exchange'],
+      ['555-212-0123', 'fictional_area_code'],
+      ['900-212-0123', 'premium_rate'],
+      ['212-976-0123', 'premium_rate'],
+      ['800-212-0123', 'toll_free'],
+      ['521-212-0123', 'non_geographic'],
       ['12345', 'wrong_length'],
     ] as const) {
       const error = await createContact(db, owner(A), { phone }).catch((e: unknown) => e);

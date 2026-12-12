@@ -32,17 +32,25 @@ let big: Team;
 let small: Team;
 
 /**
- * Set-based seed as the migration owner (tt_app has no write path to bulk-load through). Phones come from a
- * bijection on n, so they are unique, valid NANP numbers and the same ones recur in both agencies. Names are
+ * Set-based seed as the migration owner (tt_app has no write path to bulk-load through). Phones come from an
+ * injection on n (the multiplier is a prime larger than any factor of the modulus), so they are unique and
+ * accepted by the phone rules, and the same ones recur in both agencies. Names are
  * built from syllables so a surname is shared by only a handful of rows, and an address is `u<n>@...`.
  */
 async function seed(agencyId: string, userId: string, count: number): Promise<void> {
   await withClient(t.ownerUrl, (c) =>
     c.query(
-      `insert into contacts (agency_id, phone_e164, first_name, last_name, email, company, region, source,
+      `with valid as (
+         select (select array_agg(a::text order by a) from generate_series(200, 999) a
+                  where contact_phone_rejection('+1' || a || '2123456') is null) as areas,
+                (select array_agg(e::text order by e) from generate_series(200, 999) e
+                  where contact_phone_rejection('+1212' || e || '1234') is null) as exchanges)
+       insert into contacts (agency_id, phone_e164, first_name, last_name, email, company, region, source,
                              created_by, created_at, updated_at)
        select $1,
-              '+1' || (200 + x / 8000000)::text || (200 + (x / 10000) % 800)::text || lpad((x % 10000)::text, 4, '0'),
+              '+1' || v.areas[1 + (x / (cardinality(v.exchanges) * 10000))::int]
+                   || v.exchanges[1 + ((x / 10000) % cardinality(v.exchanges))::int]
+                   || lpad((x % 10000)::text, 4, '0'),
               (array['ann','bob','cara','dev','eli','fay','gus','hana','ivan','jo','kai','lena','mo','nia',
                      'omar','pia','quinn','raj','sue','tom'])[1 + n % 20],
               (array['ka','lo','mi','ne','ox','pu','qua','ri','su','tu','vo','we','xi','yo','za','be','ci',
@@ -55,7 +63,9 @@ async function seed(agencyId: string, userId: string, count: number): Promise<vo
               'Company ' || (n % 5000)::text,
               (array['CA','NY','TX','FL','WA','IL','OH','GA','PA','NC'])[1 + n % 10],
               'import', $2, clock_timestamp() - make_interval(secs => n), clock_timestamp()
-         from (select n, (n::bigint * 2654435761) % 6400000000 as x from generate_series(1, $3::int) n) g`,
+         from valid v,
+              lateral (select n, (n::bigint * 2654435761) % (cardinality(v.areas)::bigint * cardinality(v.exchanges) * 10000) as x
+                         from generate_series(1, $3::int) n) g`,
       [agencyId, userId, count],
     ),
   );

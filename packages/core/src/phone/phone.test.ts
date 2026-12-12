@@ -30,6 +30,15 @@ const accepted: readonly [string, string][] = [
   // Exchange 555 and exchanges that merely contain a 1 are fine.
   ['415-212-1212', '+14152121212'],
   ['999-999-9999', '+19999999999'],
+  // 5XX codes that are not personal-communication codes, and other near misses of the rules.
+  ['530-212-3456', '+15302123456'],
+  ['520-212-3456', '+15202123456'],
+  ['415-555-0199', '+14155550199'],
+  ['415-212-0976', '+14152120976'],
+  // A Canadian (Toronto) and a Caribbean (Jamaica) number are +1 numbers: accepted as contacts. The country
+  // is determined by provider lookup in the verification milestone.
+  ['416-212-3456', '+14162123456'],
+  ['876-212-3456', '+18762123456'],
 ];
 
 const rejected: readonly [string, PhoneRejection][] = [
@@ -60,14 +69,35 @@ const rejected: readonly [string, PhoneRejection][] = [
   ['0415550123', 'invalid_area_code'],
   ['1155550123', 'invalid_area_code'],
   ['(055) 555-0123', 'invalid_area_code'],
-  ['911-555-0123', 'invalid_area_code'],
-  ['211-555-0123', 'invalid_area_code'],
-  ['+1 811 555 0123', 'invalid_area_code'],
+  ['911-555-0123', 'service_area_code'],
+  ['211-555-0123', 'service_area_code'],
+  ['+1 811 555 0123', 'service_area_code'],
   ['415-055-0123', 'invalid_exchange'],
   ['415-155-0123', 'invalid_exchange'],
-  ['415-911-0123', 'invalid_exchange'],
-  ['415-411-0123', 'invalid_exchange'],
+  ['415-911-0123', 'service_exchange'],
+  ['415-411-0123', 'service_exchange'],
   ['+1 415 011 0123', 'invalid_exchange'],
+  ['555-212-3456', 'fictional_area_code'],
+  ['(900) 212-3456', 'premium_rate'],
+  ['976-212-3456', 'premium_rate'],
+  ['415-976-1234', 'premium_rate'],
+  ['800-212-3456', 'toll_free'],
+  ['(833) 212-3456', 'toll_free'],
+  ['+1 844 212 3456', 'toll_free'],
+  ['855-212-3456', 'toll_free'],
+  ['866-212-3456', 'toll_free'],
+  ['877-212-3456', 'toll_free'],
+  ['888-212-3456', 'toll_free'],
+  ['500-212-3456', 'non_geographic'],
+  ['521-212-3456', 'non_geographic'],
+  ['529-212-3456', 'non_geographic'],
+  ['533-212-3456', 'non_geographic'],
+  ['544-212-3456', 'non_geographic'],
+  ['566-212-3456', 'non_geographic'],
+  ['577-212-3456', 'non_geographic'],
+  ['588-212-3456', 'non_geographic'],
+  ['700-212-3456', 'non_geographic'],
+  ['710-212-3456', 'non_geographic'],
 ];
 
 describe('normalizePhone', () => {
