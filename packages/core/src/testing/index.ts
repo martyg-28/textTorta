@@ -35,7 +35,19 @@ export async function createTestDatabase(env = process.env): Promise<TestDatabas
       const client = new pg.Client({ connectionString: DATABASE_URL_ADMIN });
       await client.connect();
       try {
-        await client.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+        // FORCE has to terminate any backend still attached. tt_owner may not terminate the runtime logins'
+        // backends, and a pool that has just ended can still have one on its way out for a few milliseconds:
+        // that is "permission denied to terminate process" (42501). Wait for it to go and try again.
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            await client.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+            break;
+          } catch (error) {
+            const code = (error as { code?: unknown }).code;
+            if (code !== '42501' || attempt >= 50) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        }
       } finally {
         await client.end();
       }
