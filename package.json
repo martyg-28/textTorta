@@ -21,7 +21,9 @@
     "build": "npm run build --workspaces --if-present",
     "db:create": "tsx --env-file-if-exists=.env packages/core/src/migrate/create-db-cli.ts",
     "db:migrate": "tsx --env-file-if-exists=.env packages/core/src/migrate/cli.ts",
-    "db:provision-logins": "tsx --env-file-if-exists=.env packages/core/src/migrate/provision-logins-cli.ts"
+    "db:provision-logins": "tsx --env-file-if-exists=.env packages/core/src/migrate/provision-logins-cli.ts",
+    "start": "npm run start --workspace @texttorta/web",
+    "e2e": "playwright test --trace off"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

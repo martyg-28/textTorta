@@ -4,14 +4,17 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
-    "start": "node .next/standalone/apps/web/server.js",
+    "build": "next build && tsx scripts/copy-standalone-assets.ts",
+    "start": "node --env-file-if-exists=../../.env .next/standalone/apps/web/server.js",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@texttorta/core": "*",
+    "@texttorta/providers": "*",
     "next": "^16.5.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/react": "^19.3.3",

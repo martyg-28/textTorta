@@ -1,0 +1,35 @@
+import { DomainError, registerAgency } from '@texttorta/core';
+import { agencyCookie } from '../../../lib/auth';
+import { authedRoute, json, readJson } from '../../../lib/http';
+import { createAgencySchema } from '../../../lib/schemas';
+import { generateSlug } from '../../../lib/slug';
+
+export const dynamic = 'force-dynamic';
+
+/** Create an agency; the caller becomes its first owner and it becomes their selected agency. */
+export const POST = authedRoute(
+  { route: '/api/agencies' },
+  async ({ app, user, request, bindAgency }) => {
+    const body = await readJson(request, createAgencySchema);
+    let agencyId: string | undefined;
+    for (let attempt = 0; agencyId === undefined; attempt++) {
+      try {
+        agencyId = await registerAgency(app.db, {
+          userId: user.userId,
+          name: body.name,
+          slug: body.slug ?? generateSlug(body.name),
+        });
+      } catch (error) {
+        // A generated slug can collide (rarely); a slug the caller chose cannot be silently changed.
+        const retry =
+          body.slug === undefined &&
+          attempt < 3 &&
+          error instanceof DomainError &&
+          error.code === 'slug_taken';
+        if (!retry) throw error;
+      }
+    }
+    bindAgency(agencyId);
+    return json({ agencyId }, { status: 201, cookies: [agencyCookie(app, agencyId)] });
+  },
+);
