@@ -64,9 +64,20 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
   },
   not_found: { status: 404, message: 'Not found.' },
   invite_not_found: { status: 404, message: 'This invitation does not exist.' },
-  quota_exceeded: {
+  invite_pending_quota: {
     status: 429,
-    message: 'A limit has been reached. Try again later, or revoke some pending invitations.',
+    message:
+      'This agency has reached its limit of pending invitations. Revoke an invitation that is no longer needed, or wait for one to be accepted or to expire, then try again.',
+  },
+  // The text is completed with the wait in describeError, from the seconds the database computed.
+  invite_rate_quota: {
+    status: 429,
+    message: 'You have created too many invitations in the last hour.',
+  },
+  agency_quota: {
+    status: 429,
+    message:
+      'You have reached the limit on the number of agencies you can create. Use one of your existing agencies instead.',
   },
   last_owner: { status: 409, message: 'An agency must keep at least one owner.' },
   slug_taken: { status: 409, message: 'That agency address is already taken.' },
@@ -86,6 +97,13 @@ const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set([
   'lock_timeout',
 ]);
 
+/** "about 12 minutes" / "less than a minute", rounded up so the person is never told too short a wait. */
+function waitText(seconds: number): string {
+  if (seconds <= 60) return 'less than a minute';
+  const minutes = Math.ceil(seconds / 60);
+  return `about ${minutes} minutes`;
+}
+
 /** What to tell the client about `error`. Unknown errors are a generic 500: nothing about them is exposed. */
 export function describeError(error: unknown): HttpErrorInfo {
   if (error instanceof HttpError) return error.info;
@@ -93,6 +111,11 @@ export function describeError(error: unknown): HttpErrorInfo {
     const known = DOMAIN[error.code];
     const info: HttpErrorInfo = { status: known.status, code: error.code, message: known.message };
     if (RETRYABLE.has(error.code)) info.retryAfter = 1;
+    if (error.code === 'invite_rate_quota') {
+      const seconds = error.retryAfterSeconds ?? 60;
+      info.retryAfter = seconds;
+      info.message = `${known.message} Try again in ${waitText(seconds)}.`;
+    }
     return info;
   }
   if (isDatabaseUnavailable(error)) {

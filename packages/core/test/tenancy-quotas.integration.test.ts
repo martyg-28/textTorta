@@ -68,11 +68,11 @@ describe('G1: the quotas are the agreed numbers, defined once', () => {
 });
 
 describe('G1: at most N pending invites per agency', () => {
-  it('the invite that would be number N+1 is refused with quota_exceeded, the Nth is fine', async () => {
+  it('the invite that would be number N+1 is refused with invite_pending_quota, the Nth is fine', async () => {
     const a = await makeAgency(db, 'quota-pending');
     await seedInvites(a.agencyId, a.owner.userId, PENDING - 1, 120);
     expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('ok');
-    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('invite_pending_quota');
   });
 
   it('replacing an invite for the same address at the limit needs no free slot', async () => {
@@ -109,14 +109,14 @@ describe('G1: at most N pending invites per agency', () => {
     const full = await makeAgency(db, 'quota-full');
     await seedInvites(full.agencyId, full.owner.userId, PENDING, 120);
     const other = await makeAgency(db, 'quota-other');
-    expect(await codeOf(invite(full.agencyId, full.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(full.agencyId, full.owner.userId))).toBe('invite_pending_quota');
     expect(await codeOf(invite(other.agencyId, other.owner.userId))).toBe('ok');
   });
 
   it('revoking one frees a slot', async () => {
     const a = await makeAgency(db, 'quota-free');
     await seedInvites(a.agencyId, a.owner.userId, PENDING, 120);
-    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('invite_pending_quota');
     await withClient(t.ownerUrl, (c) =>
       c.query(
         `update invites set revoked_at = now() where id = (select id from invites where agency_id = $1 and revoked_at is null limit 1)`,
@@ -132,13 +132,13 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
     const a = await makeAgency(db, 'quota-hour');
     await seedInvites(a.agencyId, a.owner.userId, HOURLY - 1, 30, 'revoked');
     expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('ok');
-    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('invite_rate_quota');
   });
 
   it('revoked invites still count, because creating them is what is limited', async () => {
     const a = await makeAgency(db, 'quota-hour-revoked');
     await seedInvites(a.agencyId, a.owner.userId, HOURLY, 5, 'revoked');
-    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('invite_rate_quota');
   });
 
   it('the window rolls: invites older than an hour do not count, 59 minutes old ones do', async () => {
@@ -147,7 +147,7 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
     expect(await codeOf(invite(a.agencyId, a.owner.userId))).toBe('ok');
     const b = await makeAgency(db, 'quota-roll-b');
     await seedInvites(b.agencyId, b.owner.userId, HOURLY, 59, 'revoked');
-    expect(await codeOf(invite(b.agencyId, b.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(b.agencyId, b.owner.userId))).toBe('invite_rate_quota');
   });
 
   it('counts the actor across all their agencies, and never anyone else', async () => {
@@ -156,7 +156,7 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
     await addMember(t.ownerUrl, b.agencyId, a.owner.userId, 'admin');
     await seedInvites(a.agencyId, a.owner.userId, HOURLY, 10, 'revoked');
     // The same person, in the other agency where they are an admin: refused.
-    expect(await codeOf(invite(b.agencyId, a.owner.userId))).toBe('quota_exceeded');
+    expect(await codeOf(invite(b.agencyId, a.owner.userId))).toBe('invite_rate_quota');
     // The owner of that agency has invited nobody: fine.
     expect(await codeOf(invite(b.agencyId, b.owner.userId))).toBe('ok');
   });
@@ -178,7 +178,7 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
       ),
     );
     expect(results.filter((r) => r === 'ok')).toHaveLength(HOURLY);
-    expect(results.filter((r) => r === 'quota_exceeded')).toHaveLength(10);
+    expect(results.filter((r) => r === 'invite_rate_quota')).toHaveLength(10);
   });
 
   it('a refused invite creates nothing and revokes nothing', async () => {
@@ -204,7 +204,7 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
           { email, role: 'agent' },
         ),
       ),
-    ).toBe('quota_exceeded');
+    ).toBe('invite_rate_quota');
     const after = await withClient(t.ownerUrl, (c) =>
       c.query(
         'select count(*)::int as n, count(revoked_at)::int as r from invites where agency_id = $1',
@@ -215,6 +215,41 @@ describe('G1: at most N invites created per actor per rolling hour', () => {
   });
 });
 
+describe('H4: the hourly quota carries the seconds until the oldest counted invite leaves the window', () => {
+  const retryOf = async (p: Promise<unknown>): Promise<number | undefined> => {
+    try {
+      await p;
+    } catch (e) {
+      return e instanceof DomainError ? e.retryAfterSeconds : undefined;
+    }
+    return undefined;
+  };
+
+  it('is about 10 minutes when the oldest was created 50 minutes ago', async () => {
+    const a = await makeAgency(db, 'quota-retry');
+    await seedInvites(a.agencyId, a.owner.userId, 1, 50, 'revoked');
+    await seedInvites(a.agencyId, a.owner.userId, HOURLY - 1, 5, 'revoked');
+    const seconds = await retryOf(invite(a.agencyId, a.owner.userId));
+    expect(seconds).toBeGreaterThan(590);
+    expect(seconds).toBeLessThanOrEqual(600);
+  });
+
+  it('the other two quotas carry none', async () => {
+    const p = await makeAgency(db, 'quota-retry-pending');
+    await seedInvites(p.agencyId, p.owner.userId, PENDING, 120);
+    expect(await retryOf(invite(p.agencyId, p.owner.userId))).toBeUndefined();
+    const u = await makeUser(db, 'quota-retry-agency');
+    for (let i = 0; i < AGENCIES; i++) {
+      await registerAgency(db, { userId: u.userId, name: 'A', slug: unique('rt').toLowerCase() });
+    }
+    expect(
+      await retryOf(
+        registerAgency(db, { userId: u.userId, name: 'A', slug: unique('rt').toLowerCase() }),
+      ),
+    ).toBeUndefined();
+  });
+});
+
 describe('G1: at most N agencies created per user', () => {
   const create = (userId: string) =>
     registerAgency(db, { userId, name: 'Another', slug: unique('cap').toLowerCase() });
@@ -222,7 +257,7 @@ describe('G1: at most N agencies created per user', () => {
   it('the N+1st agency is refused, the Nth is fine, and other users are unaffected', async () => {
     const u = await makeUser(db, 'agency-cap');
     for (let i = 0; i < AGENCIES; i++) expect(await codeOf(create(u.userId))).toBe('ok');
-    expect(await codeOf(create(u.userId))).toBe('quota_exceeded');
+    expect(await codeOf(create(u.userId))).toBe('agency_quota');
     const other = await makeUser(db, 'agency-cap-other');
     expect(await codeOf(create(other.userId))).toBe('ok');
   });
@@ -242,7 +277,7 @@ describe('G1: at most N agencies created per user', () => {
         ]),
       );
     }
-    expect(await codeOf(create(u.userId))).toBe('quota_exceeded');
+    expect(await codeOf(create(u.userId))).toBe('agency_quota');
   });
 
   it('concurrent creations cannot slip past the cap', async () => {
@@ -251,7 +286,7 @@ describe('G1: at most N agencies created per user', () => {
       Array.from({ length: AGENCIES + 4 }, () => codeOf(create(u.userId))),
     );
     expect(results.filter((r) => r === 'ok')).toHaveLength(AGENCIES);
-    expect(results.filter((r) => r === 'quota_exceeded')).toHaveLength(4);
+    expect(results.filter((r) => r === 'agency_quota')).toHaveLength(4);
   });
 
   it('a refused creation leaves no agency behind', async () => {
@@ -259,7 +294,7 @@ describe('G1: at most N agencies created per user', () => {
     for (let i = 0; i < AGENCIES; i++) await create(u.userId);
     const slug = unique('refused').toLowerCase();
     expect(await codeOf(registerAgency(db, { userId: u.userId, name: 'Refused', slug }))).toBe(
-      'quota_exceeded',
+      'agency_quota',
     );
     const found = await withClient(t.ownerUrl, (c) =>
       c.query('select 1 from agencies where slug = $1', [slug]),

@@ -17,7 +17,9 @@ export const DOMAIN_ERROR_CODES = [
   'email_not_ascii',
   'email_not_verified',
   'reserved_audit_action',
-  'quota_exceeded',
+  'invite_pending_quota',
+  'invite_rate_quota',
+  'agency_quota',
   'token_taken',
   'serialization_failure',
   'deadlock_detected',
@@ -28,11 +30,14 @@ export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 /** An expected, user-attributable failure. Messages never contain emails, tokens or phone numbers. */
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
+  /** For a rate quota: whole seconds until the operation may succeed again (computed by the database). */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(code: DomainErrorCode, options?: ErrorOptions) {
+  constructor(code: DomainErrorCode, options?: ErrorOptions & { retryAfterSeconds?: number }) {
     super(code, options);
     this.name = 'DomainError';
     this.code = code;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
   }
 }
 
@@ -99,6 +104,13 @@ const isDomainCode = (value: string): value is DomainErrorCode =>
 export function mapPgError(error: unknown): unknown {
   if (!(error instanceof pg.DatabaseError)) return error;
   if ((error.code === 'TT001' || error.code === 'TT002') && isDomainCode(error.message)) {
+    if (error.message === 'invite_rate_quota') {
+      // The database puts the seconds until the oldest counted invite leaves the window in DETAIL.
+      const seconds = Number(error.detail);
+      return new DomainError(error.message, {
+        retryAfterSeconds: Number.isInteger(seconds) && seconds > 0 ? seconds : 1,
+      });
+    }
     return new DomainError(error.message);
   }
   if (error.code === '23505' && error.constraint === 'agencies_slug_key') {

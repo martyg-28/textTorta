@@ -24,7 +24,9 @@ describe('error mapping', () => {
     serialization_failure: 503,
     deadlock_detected: 503,
     lock_timeout: 503,
-    quota_exceeded: 429,
+    invite_pending_quota: 429,
+    invite_rate_quota: 429,
+    agency_quota: 429,
   };
 
   it('maps every domain code to a status, a code and a fixed message', () => {
@@ -50,6 +52,23 @@ describe('error mapping', () => {
     expect(new Set(codes.map((c) => describeError(new DomainError(c)).message)).size).toBe(
       codes.length,
     );
+  });
+
+  it('H4: the three quotas have different messages, and only the hourly one sets Retry-After', () => {
+    const pending = describeError(new DomainError('invite_pending_quota'));
+    const rate = describeError(new DomainError('invite_rate_quota', { retryAfterSeconds: 125 }));
+    const agency = describeError(new DomainError('agency_quota'));
+    expect(new Set([pending.message, rate.message, agency.message]).size).toBe(3);
+    expect(pending.retryAfter).toBeUndefined();
+    expect(agency.retryAfter).toBeUndefined();
+    expect(rate.retryAfter).toBe(125);
+    expect(rate.message).toContain('about 3 minutes');
+    expect(errorResponse(rate).headers.get('Retry-After')).toBe('125');
+    expect(errorResponse(agency).headers.get('Retry-After')).toBeNull();
+    expect(agency.message).not.toMatch(/invit|revoke/i);
+    expect(
+      describeError(new DomainError('invite_rate_quota', { retryAfterSeconds: 30 })).message,
+    ).toContain('less than a minute');
   });
 
   it('marks transient failures 503 with Retry-After, and nothing else', () => {
