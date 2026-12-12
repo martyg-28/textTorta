@@ -18,3 +18,12 @@ export function isCleanText(value: string): boolean {
   }
   return true;
 }
+
+const BIDI_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069]/;
+
+/**
+ * True when `value` holds none of the Unicode bidirectional control characters (U+202A to U+202E and U+2066 to
+ * U+2069), which can reorder the text around them when it is displayed. Used on names; the database name
+ * normaliser strips the same set.
+ */
+export const hasNoBidiControls = (value: string): boolean => !BIDI_CONTROL_RE.test(value);

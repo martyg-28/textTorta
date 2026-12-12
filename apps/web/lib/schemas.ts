@@ -1,16 +1,19 @@
-import { ROLES, isCleanText } from '@texttorta/core';
+import { ROLES, hasNoBidiControls, isCleanText } from '@texttorta/core';
 import { z } from 'zod';
 
 /**
  * The one string schema every request field is built from: bounded, no NUL character and well-formed UTF-16
- * (no lone surrogate). PostgreSQL cannot store either, so without this they surfaced as HTTP 500.
+ * (no lone surrogate). PostgreSQL cannot store either, so without this they surfaced as HTTP 500. It also
+ * refuses Unicode bidirectional control characters (U+202A to U+202E, U+2066 to U+2069), which can reorder
+ * the text around them when a name is displayed; the database name normaliser strips them as a backstop.
  */
 export const text = (min: number, max: number) =>
   z
     .string()
     .min(min)
     .max(max)
-    .refine(isCleanText, { message: 'contains a NUL character or a lone surrogate' });
+    .refine(isCleanText, { message: 'contains a NUL character or a lone surrogate' })
+    .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' });
 
 export const roleSchema = z.enum(ROLES);
 

@@ -139,3 +139,40 @@ describe('invisible-only agency names (issue #6)', () => {
     expect(await agencyName(id)).toBe(`${name} 2`);
   });
 });
+
+describe('H6: bidirectional control characters in agency names', () => {
+  const BIDI = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩'];
+
+  it('normalize_name strips every one of them, then trims', async () => {
+    for (const ch of BIDI) {
+      const r = await withClient(t.ownerUrl, (c) =>
+        c.query<{ n: string }>('select normalize_name($1) as n', [` ${ch}Ac${ch}me${ch} `]),
+      );
+      expect(r.rows[0]?.n).toBe('Acme');
+    }
+  });
+
+  it('registerAgency and renameAgency store the name without them', async () => {
+    const owner = await makeUser(db, 'bidi');
+    const id = await registerAgency(db, {
+      userId: owner.userId,
+      name: `Ac‮me⁦ Corp`,
+      slug: unique('bidi').toLowerCase(),
+    });
+    expect(await agencyName(id)).toBe('Acme Corp');
+    await renameAgency(db, { userId: owner.userId, agencyId: id }, `New‭ Name⁩`);
+    expect(await agencyName(id)).toBe('New Name');
+  });
+
+  it('the table CHECK refuses to store one, even for the owner role', async () => {
+    const err = await pgError(
+      withClient(t.ownerUrl, (c) =>
+        c.query('insert into agencies (name, slug) values ($1, $2)', [
+          'Ac‮me',
+          unique('bidichk').toLowerCase(),
+        ]),
+      ),
+    );
+    expect(err).toMatchObject({ code: '23514' });
+  });
+});
