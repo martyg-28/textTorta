@@ -4,6 +4,7 @@ import {
   changeRole,
   inviteMember,
   removeMember,
+  renameAgency,
   hashInviteToken,
   invites,
   acceptInvite,
@@ -591,5 +592,28 @@ describe('D2: invite lifecycle', () => {
     expect(await inviteStatus(ownerInvite.token)).toBe('revoked');
     expect(await inviteStatus(again.token)).toBe('revoked');
     expect(await inviteStatus(byOwner.token)).toBe('pending');
+  });
+});
+
+describe('renameAgency', () => {
+  it('lets an admin rename (audited as the admin) and refuses an agent, in the service and the database', async () => {
+    const x = await makeTeam(db, t.ownerUrl);
+    expect(
+      await code(
+        renameAgency(db, { userId: x.agent.userId, agencyId: x.agencyId }, 'Agent rename'),
+      ),
+    ).toBe('forbidden');
+    await renameAgency(db, { userId: x.admin.userId, agencyId: x.agencyId }, '  New name  ');
+    const row = await withClient(t.ownerUrl, (c) =>
+      c.query<{ name: string; actor: string }>(
+        `select a.name, l.actor_user_id as actor from agencies a join audit_log l on l.agency_id = a.id
+          where a.id = $1 and l.action = 'agency.renamed'`,
+        [x.agencyId],
+      ),
+    );
+    expect(row.rows).toEqual([{ name: 'New name', actor: x.admin.userId }]);
+    expect(
+      await code(renameAgency(db, { userId: x.admin.userId, agencyId: x.agencyId }, '  ')),
+    ).toBe('invalid_input');
   });
 });
