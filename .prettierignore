@@ -1,0 +1,9 @@
+node_modules
+legacy
+.next
+dist
+coverage
+cdk.out
+package-lock.json
+apps/web/next-env.d.ts
+docs/ARCHITECTURE.md
