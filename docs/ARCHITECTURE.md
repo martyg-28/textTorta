@@ -16,15 +16,14 @@ filtering, or sending while a provider has not approved the registered use case.
 apps/web          Next.js (App Router): UI and HTTP API route handlers
 apps/worker       Long-running Node process: SQS consumers and scheduled jobs
 packages/core     Domain logic, data access, migrations runner (no framework imports)
-packages/providers  Ports and adapters for SMS, number lookup, registration
 db/migrations     Numbered SQL files: the only way schema changes
 infra             AWS CDK app (TypeScript)
 legacy            v0.5 Python pilot, reference only, removed once policy tests are ported
 docs              Architecture, roadmap, cost documents, runbooks
 ```
 
-`packages/core` must not import from `apps/*`. Adapters in `packages/providers` implement interfaces
-declared in `packages/core`.
+`packages/core` must not import from `apps/*`. Provider adapters (SMS, number lookup, registration) will live in
+`packages/providers` when milestone M4 adds them; none exists yet.
 
 ## 3. Runtime topology (AWS)
 
@@ -194,23 +193,53 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 - Sign-in is the OIDC authorization-code flow with PKCE, state and nonce, using `jose`. The issuer is configuration
   (`AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`, `AUTH_REDIRECT_URI`, `SESSION_SECRET`, `APP_BASE_URL`); the
   endpoints and signing keys come from discovery (`/.well-known/openid-configuration` and the advertised `jwks_uri`,
-  cached), so there is no `AUTH_JWKS_URL`. ID tokens must be RS256 or ES256 and pass iss, aud, exp and nonce checks.
-  With `TT_ENV=production` the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is
-  `https://cognito-idp.<region>.amazonaws.com/<pool-id>`.
+  cached), so there is no `AUTH_JWKS_URL`. ID tokens must be RS256 or ES256 and pass iss, aud, exp and nonce checks;
+  when `aud` has several values `azp` must equal the client id, and a present `azp` must always equal it.
+- Issuer rule: the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is
+  `https://cognito-idp.<region>.amazonaws.com/<pool-id>` when `TT_ENV=production` OR `NODE_ENV=production` (every
+  `next build` / `npm start`). The only exemption is a production build with `TT_ENV=test` AND
+  `TT_ALLOW_TEST_ISSUER=1`, which the e2e stack uses; it logs a loud warning at every boot. `TT_ENV=production`
+  never allows it.
 - The token only proves who the user is (`sub`, email, `email_verified`). The browser holds a sealed (AES-256-GCM)
-  httpOnly SameSite=Lax session cookie with the user id and an 8 hour expiry only. Agency membership and role are read
-  from `memberships` through `withTenant` on every request. Roles: `owner`, `admin`, `agent`. There is no
-  server-side session revocation; a stolen cookie is valid until expiry.
+  httpOnly SameSite=Lax session cookie with the user id and the issue and expiry times only (8 hours). Agency
+  membership and role are read from `memberships` through `withTenant` on every request. Roles: `owner`, `admin`,
+  `agent`. `SESSION_SECRET` must be at least 32 bytes after base64 or hex decoding, or at least 43 characters with at
+  least 16 distinct ones (`openssl rand -base64 48`). For rotation set the new value in `SESSION_SECRET` and the old
+  one in `SESSION_SECRET_PREVIOUS`: it verifies only, and can be removed after 8 hours.
+- Cookie names: when cookies are Secure (every origin except loopback http outside production) they are
+  `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`, all Path=/ with no Domain, so a sibling
+  subdomain cannot plant them. A request that carries any of our cookie names more than once is refused (401 on
+  session routes; the sign-in flow fails closed), because a duplicate means one copy is shadowing the other.
+- Sign-out and revocation: `users.sessions_valid_after` (default `-infinity`). Sign-out sets it to now() through
+  `system_revoke_sessions`, and `authenticate()` refuses a session issued at or before it, so a copied cookie stops
+  working on every device at once. The check compares the application's clock (session issue time) with the
+  database's (cut-off time); keep both on NTP. A failed revocation makes sign-out an error rather than a silent
+  success. After revoking, the browser is sent to `AUTH_LOGOUT_URL` (the Cognito hosted-UI `/logout`, with `client_id`
+  and `logout_uri` = `APP_BASE_URL`, which must be a registered sign-out URL) or else to the discovery document's
+  `end_session_endpoint` if it advertises one, or else stays local. Removing a member still takes effect on the next
+  request because membership is read on every request.
 - A user may belong to several agencies; the active agency is a hint cookie that is re-validated on every request.
 - CSRF: state-changing requests need an Origin or Referer matching `APP_BASE_URL`; this runs before authentication.
-- Invites: `invites` row (hashed token, role, expiry) plus an `IdentityProvider` port (Cognito `AdminCreateUser`
-  with `MessageAction: SUPPRESS`, `UsernameExistsException` counts as success; a `none` adapter when no pool is
-  configured). The raw token is returned once as a link and never stored or logged. Email delivery is not implemented.
-  An invite can be accepted only by a user whose email matches and is verified.
-- Sign-out clears the session and redirects to the issuer's `end_session_endpoint` when advertised. Cognito
-  discovery has none, so there it is local only.
+- Invites: an `invites` row (hashed token, role, expiry). Inviting makes NO call to the identity provider and
+  creates no account there (an `AdminCreateUser` account is unusable until the invitee resets a password, and it
+  would let any admin create accounts at will). The invitee signs up themselves through the pool, verifies their
+  email, signs in, and then opens the invite link: acceptance needs the signed-in user's verified email to equal the
+  invited one. The raw token is returned once as a link and never stored or logged. Email delivery is not
+  implemented. Quotas, enforced in `app_invite_member` / `system_create_agency` with the limits held in
+  `internal_quota()`: at most 50 pending invites per agency, 20 invites created per user per rolling hour, 5
+  agencies created per user. Beyond them the API answers 429 `quota_exceeded`.
+- Unverified emails: `system_upsert_user` never replaces a stored verified email with an unverified one. The members
+  API returns `emailVerified` and the team page marks unverified addresses.
+- Database waits are bounded: `DB_CONNECTION_TIMEOUT_MS` (default 5 s) on both pools, and every system-pool call runs
+  in a transaction with `lock_timeout`, `idle_in_transaction_session_timeout` and `statement_timeout` set locally.
+  Lock timeouts, serialization failures and deadlocks (55P03, 40001, 40P01) are the retryable error, shown as 503
+  with `Retry-After`.
+- Input: every string field rejects NUL bytes and lone surrogates with 400 `invalid_input` (a shared zod refinement,
+  with the SQL functions as a second line of defence).
 - Test issuer: `e2e/support/oidc-provider.ts` is used only by the e2e stack and its own tests. A guard test
-  (`e2e/guard.test.ts`) fails if `apps/` or the src of `packages/core` or `packages/providers` imports it.
+  (`e2e/guard.test.ts`, in `npm test`) fails if `apps/` or the src of `packages/core` imports it or an AWS SDK;
+  `e2e/build-guard.build.test.ts` (`npm run test:build`, after `npm run build`, in the CI e2e job) fails if there is
+  no build or the build contains the provider.
 - Next.js specifics: `proxy.ts` sets a per-request CSP nonce (no `unsafe-eval` in production). Next bundles pages and
   route handlers as separate layers, each with its own copy of `@texttorta/core`, so `instanceof` on error classes
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared

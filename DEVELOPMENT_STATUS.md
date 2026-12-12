@@ -134,7 +134,7 @@ Implemented and tested against a test OIDC issuer; nothing here has run against 
   (`apps/web/proxy.test.ts`, `e2e/tests/security.spec.ts`).
 - JSON API with role enforcement, last-owner protection and distinct invite-acceptance errors (B3, B4, B5):
   `apps/web/test/{authz,invites,basics}.integration.test.ts`, `e2e/tests/invite-errors.spec.ts`.
-- Cognito `AdminCreateUser` adapter and `none` adapter: `packages/providers/src/identity/identity.test.ts`.
+- (The Cognito `AdminCreateUser` adapter of the first M1b round was removed in review round 3; see G1 below.)
 - UI journey in a real browser against a production build (B7): `e2e/tests/journey.spec.ts`.
 - Test OIDC provider cannot ship (B8): `e2e/guard.test.ts`.
 - Issue #6, agency names made only of invisible characters are rejected:
@@ -144,11 +144,52 @@ Externally blocked: a real Cognito user pool and app client, and invite email de
 
 Known limits:
 
-- No server-side session revocation: a stolen cookie is valid until it expires (8 hours). Removing a member does
-  take effect on the next request because membership is read on every request.
-- Cognito discovery advertises no `end_session_endpoint`, so against Cognito sign-out is local only.
+- Sessions are revoked at sign-out (G2) but a stolen cookie is valid until then or until it expires (8 hours).
+  Removing a member takes effect on the next request because membership is read on every request.
 - CSRF is checked before authentication, so an unsafe request without a matching Origin gets 403 even when
   unauthenticated.
-- The Cognito adapter uses `MessageAction: SUPPRESS` and does not set `email_verified`; the user verifies through
-  the pool's own flow.
 - Invite email is not sent. The link is shown once to the inviter.
+
+## M1b review round 3 (G1-G11)
+
+Every item has a test that fails without its fix. Still tested only against a test OIDC issuer.
+
+- G1, inviting creates no identity-provider account. The port, the Cognito adapter and the AWS SDK dependency are
+  gone. `apps/web/test/invites.integration.test.ts` (no fetch, http or https call, no users row, no `@aws-sdk` in any
+  package.json), `e2e/guard.test.ts` (no `@aws-sdk` import). Quotas (migration `0008`; 50 pending invites per agency,
+  20 invites per actor per hour, 5 agencies per user; 429): `packages/core/test/tenancy-quotas.integration.test.ts`,
+  `apps/web/test/quotas.integration.test.ts`.
+- G2, sign-out. Revocation (migration `0010`): `apps/web/test/logout.integration.test.ts` (old cookie 401 on
+  `/api/me`, also from another device, new sign-in works, DB failure is an error), `packages/core/src/auth/session.test.ts`,
+  `e2e/tests/signout.spec.ts`. `AUTH_LOGOUT_URL`: `packages/core/src/auth/config.test.ts`,
+  `packages/core/src/auth/oidc.test.ts` (precedence), `apps/web/test/logout.integration.test.ts` (redirect).
+- G3, `__Host-` cookies and duplicate refusal: `apps/web/test/cookies.integration.test.ts`,
+  `packages/core/src/auth/session.test.ts`.
+- G4, production issuer rule: `packages/core/src/auth/config.test.ts` (matrix), `apps/web/lib/startup.test.ts`
+  (spawned processes, warning), `e2e/tests/security.spec.ts` (exact exit codes and messages).
+- G5, timeouts: `packages/core/src/db/system.test.ts`, `packages/core/test/tenancy-timeouts.integration.test.ts`,
+  `apps/web/test/timeouts.integration.test.ts` (503 with `Retry-After`).
+- G6, verified email kept (migration `0009`): `packages/core/test/tenancy-verified-email.integration.test.ts`,
+  `apps/web/test/verified-email.integration.test.ts`, `e2e/tests/unverified.spec.ts`.
+- G7, `aud` and `azp`: `packages/core/src/auth/oidc.test.ts` ("G7").
+- G8, region from the issuer only: the AWS region and pool variables no longer exist
+  (`packages/core/src/auth/config.test.ts`).
+- G9, NUL and lone surrogates give 400: `packages/core/src/text.test.ts`, `apps/web/test/input.integration.test.ts`,
+  `packages/core/test/tenancy-input.integration.test.ts`.
+- G10, hygiene: `e2e/build-guard.build.test.ts` (`npm run test:build`, fails without a build, runs in the CI e2e job),
+  exact exit codes in `e2e/tests/security.spec.ts`, favicon in `e2e/tests/hygiene.spec.ts`.
+- G11, `SESSION_SECRET` strength and rotation: `packages/core/src/auth/config.test.ts`,
+  `packages/core/src/auth/session.test.ts`, `apps/web/test/rotation.integration.test.ts`.
+
+Externally blocked: a real Cognito user pool and app client (including the hosted-UI logout URL and the self
+sign-up flow), and invite email delivery.
+
+Known limitations (deliberately not done in this round):
+
+- No rate limiting on sign-in, invite acceptance or invite-page lookups. To be done at the load balancer or WAF in
+  the infrastructure milestone.
+- Users are keyed by the subject alone; the issuer is not stored with it, so `(issuer, sub)` uniqueness is not
+  enforced. Matters only if the issuer ever changes.
+- The invite token is part of the URL path (`/invite/<token>`), so it can appear in load-balancer logs and browser
+  history. It is single-use, expires, and only the hash is stored, but it is not secret from those places.
+- Session revocation compares the application's clock with the database's; both must be kept in sync.
