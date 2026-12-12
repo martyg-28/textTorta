@@ -1,7 +1,8 @@
 import {
   decodeCursor,
   encodeCursor,
-  escapeLike,
+  prefixUpperBound,
+  MAX_NAME_MATCHES,
   type Contact,
   type ContactPage,
   type ContactQuery,
@@ -16,7 +17,8 @@ import type { TenantClient } from './pools';
  * agency and the actor from the tenant context and re-check the role.
  *
  * Every search is a keyset query on an index that matches its order, so a page costs the same at row
- * 200,000 as at row 1 (see tenancy-contacts-scale.integration.test.ts).
+ * 200,000 as at row 1 (see tenancy-contacts-scale.integration.test.ts). Prefix searches are bytewise ranges,
+ * not LIKE: only leakproof operators may drive an index under row-level security (migration 0013).
  */
 
 interface ContactDbRow {
@@ -117,29 +119,36 @@ export const contacts = {
         break;
       }
       case 'phone': {
-        const like = `${param(`${escapeLike(query.prefix)}%`)}`;
+        const range = `c.phone_e164 ~>=~ ${param(query.prefix)}::text and c.phone_e164 ~<~ ${param(prefixUpperBound(query.prefix))}::text`;
         const after =
           key?.kind === 'phone' ? ` and c.phone_e164 ~>~ ${param(key.phone)}::text` : '';
-        text = `select ${COLUMNS} from contacts c where ${base} and c.phone_e164 like ${like}${after}
+        text = `select ${COLUMNS} from contacts c where ${base} and ${range}${after}
                  order by c.phone_e164 using ~<~ limit ${param(limit + 1)}`;
         break;
       }
       case 'email': {
-        const like = `${param(`${escapeLike(query.prefix)}%`)}`;
+        const range = `c.email >= ${param(query.prefix)}::text and c.email < ${param(prefixUpperBound(query.prefix))}::text`;
         const after =
           key?.kind === 'email'
-            ? ` and (lower(c.email) collate "C", c.id) > (${param(key.email)}::text collate "C", ${param(key.id)}::uuid)`
+            ? ` and (c.email, c.id) > (${param(key.email)}::text, ${param(key.id)}::uuid)`
             : '';
-        text = `select ${COLUMNS} from contacts c
-                 where ${base} and c.email is not null and lower(c.email) collate "C" like ${like}${after}
-                 order by lower(c.email) collate "C", c.id limit ${param(limit + 1)}`;
+        text = `select ${COLUMNS} from contacts c where ${base} and ${range}${after}
+                 order by c.email, c.id limit ${param(limit + 1)}`;
         break;
       }
       case 'name': {
+        // Each term must start one of the three name parts. Bytewise range conditions on the lower-case
+        // columns: leakproof, so they may drive the indexes under row-level security.
         const terms = query.terms
-          .map((term) => ` and c.search_name like '%' || lower(${param(escapeLike(term))}) || '%'`)
+          .map((term) => {
+            const lo = param(term);
+            const hi = param(prefixUpperBound(term));
+            return ` and ((c.first_lc >= ${lo}::text and c.first_lc < ${hi}::text)
+                       or (c.last_lc >= ${lo}::text and c.last_lc < ${hi}::text)
+                       or (c.company_lc >= ${lo}::text and c.company_lc < ${hi}::text))`;
+          })
           .join('');
-        const sim = `round(similarity(c.search_name, lower(${param(query.text)}))::numeric, 4)`;
+        const sim = `round(similarity(c.search_name, ${param(query.text)}::text)::numeric, 4)`;
         const after =
           key?.kind === 'name'
             ? ` where (x.sim < ${param(key.similarity)}::numeric
@@ -147,6 +156,7 @@ export const contacts = {
             : '';
         text = `select * from (
                   select ${COLUMNS}, ${sim} as sim from contacts c where ${base}${terms}
+                   limit ${param(MAX_NAME_MATCHES)}
                 ) x${after} order by x.sim desc, x.id limit ${param(limit + 1)}`;
         break;
       }
@@ -164,7 +174,7 @@ export const contacts = {
           : query.kind === 'phone'
             ? { kind: 'phone', phone: last.phone_e164 }
             : query.kind === 'email'
-              ? { kind: 'email', email: (last.email ?? '').toLowerCase(), id: last.id }
+              ? { kind: 'email', email: last.email ?? '', id: last.id }
               : { kind: 'name', similarity: last.sim ?? '0', id: last.id },
       );
     }

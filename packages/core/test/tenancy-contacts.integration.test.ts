@@ -665,6 +665,9 @@ describe('M2a: audit and shape', () => {
       'updated_at',
       'deleted_at',
       'search_name',
+      'first_lc',
+      'last_lc',
+      'company_lc',
     ]);
     expect(
       cols.filter((n) => /consent|opt|messag|subscri|status|eligib|dnc|suppress/i.test(n)),
@@ -685,18 +688,19 @@ describe('M2a: audit and shape', () => {
     expect(Object.keys(defs).sort()).toEqual([
       'contacts_agency_created_idx',
       'contacts_agency_phone_key',
+      'contacts_company_lc_idx',
       'contacts_email_prefix_idx',
+      'contacts_first_lc_idx',
+      'contacts_last_lc_idx',
       'contacts_phone_prefix_idx',
       'contacts_pkey',
-      'contacts_search_name_trgm_idx',
     ]);
     expect(defs.contacts_agency_phone_key).toMatch(
       /UNIQUE INDEX .*\(agency_id, phone_e164\) WHERE \(deleted_at IS NULL\)/,
     );
     expect(defs.contacts_phone_prefix_idx).toMatch(/\(agency_id, phone_e164 text_pattern_ops\)/);
-    expect(defs.contacts_search_name_trgm_idx).toMatch(
-      /USING gin \(agency_id, search_name gin_trgm_ops\)/,
-    );
+    expect(defs.contacts_first_lc_idx).toMatch(/\(agency_id, first_lc\)/);
+    expect(defs.contacts_email_prefix_idx).toMatch(/\(agency_id, email, id\)/);
     expect(defs.contacts_agency_created_idx).toMatch(/\(agency_id, created_at DESC, id DESC\)/);
   });
 });

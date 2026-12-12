@@ -73,6 +73,12 @@ export const MAX_PAGE_SIZE = 100;
 export const MAX_QUERY_LENGTH = 100;
 /** Name search needs at least one word of this many characters: shorter ones cannot use the trigram index. */
 export const MIN_NAME_TERM_LENGTH = 3;
+/**
+ * The most matches a name search ranks. Ranking by similarity has to look at every match, so a term that
+ * starts half the agency's contacts would cost a pass over all of them; instead the first MAX_NAME_MATCHES
+ * matches (in index order) are ranked among themselves. A broader search than that should be narrowed.
+ */
+export const MAX_NAME_MATCHES = 1000;
 const MAX_NAME_TERMS = 5;
 
 /** How a search box value is understood. */
@@ -82,7 +88,9 @@ export type ContactQuery =
   | { kind: 'phone'; prefix: string }
   /** Prefix of an email address, lower-cased. */
   | { kind: 'email'; prefix: string }
-  /** Every term must occur in first name, last name or company; ranked by similarity to `text`. */
+  /**
+   * Every term must start the first name, last name or company (lower-case); ranked by similarity to `text`.
+   */
   | { kind: 'name'; terms: string[]; text: string };
 
 /**
@@ -101,15 +109,24 @@ export function classifyQuery(input: string | undefined): ContactQuery {
     return { kind: 'phone', prefix };
   }
   if (q.includes('@')) return { kind: 'email', prefix: q.toLowerCase() };
-  const terms = q.split(/\s+/).filter((t) => t !== '');
+  const terms = q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t !== '');
   if (terms.length > MAX_NAME_TERMS || !terms.some((t) => t.length >= MIN_NAME_TERM_LENGTH)) {
     throw new DomainError('invalid_input');
   }
   return { kind: 'name', terms, text: terms.join(' ') };
 }
 
-/** Escape `\`, `%` and `_` so a value is matched literally by LIKE (default escape character). */
-export const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (m) => `\\${m}`);
+/**
+ * The first string greater than every string that starts with `prefix`, under bytewise ordering (the "C"
+ * collation, or text_pattern_ops): the prefix followed by the highest code point. A prefix search is the
+ * range `value >= prefix and value < prefixUpperBound(prefix)`. It is a range, not LIKE, on purpose: the
+ * comparison operators are leakproof, so PostgreSQL may use them to drive an index on a table with row-level
+ * security; LIKE is not, and cannot (see migration 0013).
+ */
+export const prefixUpperBound = (prefix: string): string => `${prefix}\u{10FFFF}`;
 
 /** The position after the last row of a page; what the next page starts from. */
 export type ContactCursorKey =
