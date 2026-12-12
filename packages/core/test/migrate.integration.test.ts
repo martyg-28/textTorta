@@ -33,6 +33,7 @@ const REAL_MIGRATIONS = [
   '0003_tenancy_tables.sql',
   '0004_system_functions.sql',
   '0005_app_functions.sql',
+  '0006_agency_name_visible.sql',
 ];
 
 const FIXTURE = {
