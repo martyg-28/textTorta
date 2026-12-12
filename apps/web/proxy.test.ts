@@ -37,4 +37,16 @@ describe('proxy security headers', () => {
     expect(nonce).toBeDefined();
     expect(res.headers.get('content-security-policy')).toContain(`'nonce-${nonce}'`);
   });
+
+  it('H6: every /api response is no-store, pages are left alone', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    for (const path of ['/api/health', '/api/me', '/api/nothing-here', '/api']) {
+      expect(
+        proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).headers.get('cache-control'),
+      ).toBe('no-store');
+    }
+    expect(
+      proxy(new NextRequest('http://127.0.0.1:3000/team')).headers.get('cache-control'),
+    ).toBeNull();
+  });
 });
