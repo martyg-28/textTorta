@@ -246,8 +246,9 @@ export class OidcClient {
   }
 
   /**
-   * Verify an ID token: signature against the provider's keys (RS256 or ES256 only), `iss`, `aud`, `exp`
-   * (and `nbf`), the nonce, and that it is an ID token. Every failure is the same AuthError('invalid_token').
+   * Verify an ID token: signature against the provider's keys (RS256 or ES256 only), `iss`, `aud` (and `azp`:
+   * required when `aud` has several values, and always equal to the client id when present), `exp` (and
+   * `nbf`), the nonce, and that it is an ID token. Every failure is the same AuthError('invalid_token').
    */
   async verifyIdToken(idToken: string, expectedNonce: string): Promise<VerifiedIdentity> {
     const metadata = await this.discover();
@@ -263,6 +264,13 @@ export class OidcClient {
         currentDate: this.now(),
         requiredClaims: ['exp', 'iat', 'sub'],
       });
+      // OIDC Core 3.1.3.7: with several audiences the token must name the party it was issued to, and when
+      // it names one it must be this client (a token issued to another client of the same issuer is not ours).
+      const { aud, azp } = payload;
+      if (azp !== undefined && azp !== this.config.clientId) throw new AuthError('invalid_token');
+      if (Array.isArray(aud) && aud.length > 1 && azp !== this.config.clientId) {
+        throw new AuthError('invalid_token');
+      }
       if (typeof payload.nonce !== 'string' || !safeEqual(payload.nonce, expectedNonce)) {
         throw new AuthError('invalid_token');
       }

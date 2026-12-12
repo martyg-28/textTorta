@@ -57,7 +57,7 @@ async function sign(
     alg?: string;
     kid?: string;
     issuer?: string | null;
-    audience?: string | null;
+    audience?: string | string[] | null;
     expiresIn?: number;
     issuedAt?: number;
   } = {},
@@ -170,6 +170,39 @@ describe('ID token verification', () => {
       client.verifyIdToken(await sign(claims(), { audience: 'other-client' }), 'the-nonce'),
     );
     await reject(client.verifyIdToken(await sign(claims(), { audience: null }), 'the-nonce'));
+  });
+
+  describe('G7: aud and azp', () => {
+    const accepts = async (payload: JWTPayload, audience?: string | string[]) => {
+      const { client } = makeClient();
+      const token = await sign(payload, audience === undefined ? {} : { audience });
+      await expect(client.verifyIdToken(token, 'the-nonce')).resolves.toMatchObject({
+        subject: 'user-sub-1',
+      });
+    };
+    const rejects = async (payload: JWTPayload, audience?: string | string[]) => {
+      const { client } = makeClient();
+      const token = await sign(payload, audience === undefined ? {} : { audience });
+      await reject(client.verifyIdToken(token, 'the-nonce'));
+    };
+
+    it('a single audience without azp is accepted', () => accepts(claims()));
+    it('a single audience with azp equal to the client id is accepted', () =>
+      accepts(claims({ azp: CLIENT_ID })));
+    it('a single audience with a different azp is rejected', () =>
+      rejects(claims({ azp: 'someone-else' })));
+    it('a one-element audience array without azp is accepted', () =>
+      accepts(claims(), [CLIENT_ID]));
+    it('several audiences without azp are rejected', () =>
+      rejects(claims(), [CLIENT_ID, 'other-api']));
+    it('several audiences with azp equal to the client id are accepted', () =>
+      accepts(claims({ azp: CLIENT_ID }), [CLIENT_ID, 'other-api']));
+    it('several audiences with a different azp are rejected', () =>
+      rejects(claims({ azp: 'other-api' }), [CLIENT_ID, 'other-api']));
+    it('several audiences with an azp that is not a string are rejected', () =>
+      rejects(claims({ azp: 7 }), [CLIENT_ID, 'other-api']));
+    it('an azp that is not a string is rejected even with one audience', () =>
+      rejects(claims({ azp: [CLIENT_ID] })));
   });
 
   it('rejects the wrong nonce and a missing nonce', async () => {
