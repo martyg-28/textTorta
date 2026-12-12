@@ -148,15 +148,21 @@ CREATE INDEX contacts_agency_created_idx ON contacts (agency_id, created_at DESC
 ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE contacts FORCE ROW LEVEL SECURITY;
 
--- The same pair of policies as every other tenant table (0003): a row is visible to an ACTIVE member of the
--- current agency, or to the explicit read-only system actor; only a member passes INSERT, UPDATE, DELETE.
+-- The same pair of policies as every other tenant table (0003), plus `deleted_at IS NULL` in what tt_app may
+-- READ: a soft-deleted contact is not visible to the application role at all, whatever query it writes (the
+-- repository's explicit filter is the second layer, not the only one). A row is visible to an ACTIVE member
+-- of the current agency, or to the explicit read-only system actor; only a member passes INSERT, UPDATE,
+-- DELETE. PII of deleted contacts stays in the table until a purge feature exists (an open item in
+-- DEVELOPMENT_STATUS.md); only the definer functions and the owner can see those rows.
 CREATE POLICY tenant_isolation ON contacts FOR ALL TO tt_app
   USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND deleted_at IS NULL
          AND (SELECT public.internal_actor_access()) = 'member')
   WITH CHECK (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
               AND (SELECT public.internal_actor_access()) = 'member');
 CREATE POLICY tenant_system_read ON contacts FOR SELECT TO tt_app
   USING (agency_id = nullif(current_setting('app.agency_id', true), '')::uuid
+         AND deleted_at IS NULL
          AND (SELECT public.internal_actor_access()) = 'system');
 -- Definer functions run as the owner, which FORCE ROW LEVEL SECURITY also binds (see 0003).
 CREATE POLICY owner_access ON contacts FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
