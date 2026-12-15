@@ -6,6 +6,9 @@ import styles from './landing.module.css';
 
 export const dynamic = 'force-dynamic';
 
+const SAMPLE_MESSAGE =
+  "Hi Maria, it's Dana at Sunrise Health Insurance. Open enrollment ends soon. Want a free quote? Reply YES, or STOP to opt out.";
+
 const ERRORS: Readonly<Record<string, string>> = {
   signin_failed: 'Sign-in did not complete. Please try again.',
   signin_expired:
@@ -24,23 +27,26 @@ export default async function HomePage({
     redirect(viewer.memberships.length === 0 && !viewer.lostAccess ? '/onboarding' : '/team');
   }
   const { error } = await searchParams;
-  const message = typeof error === 'string' ? ERRORS[error] : undefined;
+  const message =
+    typeof error === 'string' && Object.hasOwn(ERRORS, error) ? ERRORS[error] : undefined;
   return (
     <div className={`${archivo.variable} ${silkscreen.variable} ${styles.landing}`}>
-      <div className={styles.strip}>
-        <div className={styles.stripInner}>
-          Sending is switched off until your number and use case are approved
+      <header>
+        <div className={styles.strip}>
+          <div className={styles.stripInner}>
+            Sending is switched off until your number and use case are approved
+          </div>
         </div>
-      </div>
-      <header className={styles.top}>
-        <Logo className={styles.brand} />
-        <nav className={styles.links} aria-label="Main">
-          <a href="#how">How it works</a>
-          <a href="#costs">What it costs</a>
-          <a className={styles.button} href="/api/auth/login">
-            Sign in
-          </a>
-        </nav>
+        <div className={styles.top}>
+          <Logo className={styles.brand} />
+          <nav className={styles.links} aria-label="Main">
+            <a href="#how">How it works</a>
+            <a href="#costs">What it costs</a>
+            <a className={styles.button} href="/api/auth/login">
+              Sign in
+            </a>
+          </nav>
+        </div>
       </header>
       <main className={styles.main}>
         <div className={styles.hero}>
@@ -73,17 +79,14 @@ export default async function HomePage({
             <div className={styles.phone}>
               <div className={styles.ear} aria-hidden="true" />
               <div className={styles.lcd}>
-                <p className={styles.lcdHead}>
+                <p className={styles.lcdHead} aria-hidden="true">
                   <span>To: 4,812 people</span>
                   <span>10:00</span>
                 </p>
-                <p className={styles.lcdBody}>
-                  Hi Maria, it&apos;s Dana at Sunrise Health Insurance. Open enrollment ends soon.
-                  Want a free quote? Reply YES, or STOP to opt out.
-                </p>
+                <p className={styles.lcdBody}>{SAMPLE_MESSAGE}</p>
                 <p className={styles.lcdFoot} aria-hidden="true">
                   <span>Options</span>
-                  <span>134/1</span>
+                  <span>{SAMPLE_MESSAGE.length}/1</span>
                   <span>Send</span>
                 </p>
               </div>
@@ -101,7 +104,7 @@ export default async function HomePage({
           <h2 id="how-label" className={styles.label}>
             How it will work — in development
           </h2>
-          <ol className={styles.steps}>
+          <ol className={styles.steps} role="list">
             <li>
               <span className={styles.num} aria-hidden="true">
                 01
@@ -139,9 +142,7 @@ export default async function HomePage({
           </h2>
           <p className={styles.label}>Planned — in development</p>
           <p className={styles.costsText}>
-            Texts will be billed per message, at the rates the messaging provider charges, and every
-            message will show up in a usage ledger you can read. There is no price on this page
-            because nothing is for sale yet.
+            Pricing is not set. Every message will be recorded in a usage ledger you can read.
           </p>
         </section>
       </main>
