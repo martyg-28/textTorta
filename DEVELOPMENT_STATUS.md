@@ -38,12 +38,16 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 
 The signed-out landing page (`apps/web/app/page.tsx`) has a new look: flat yellow, a drawn phone, self-hosted Archivo
 and Silkscreen fonts (`apps/web/app/fonts/`, SIL Open Font License texts alongside). Styles are scoped to that page
-(`apps/web/app/landing.module.css`); no other page changed. It is a visual change only. **The features the page
-describes (contact upload, screening, scheduled sending, the shared inbox, per-message billing and the usage ledger)
-are in development and are not built; live messaging is disabled.** The page says so: a strip, a
-"How it will work - in development" label and a "Planned" label on the costs section, and no price is stated. Checked
-by `e2e/tests/landing.spec.ts` (headline, strip, one Sign in link, no sideways scroll at 390, 768 and 1440 px,
-same-origin fonts only, no CSP violation, the `?error=` alert).
+(`apps/web/app/landing.module.css`); no other page changed. It is a visual change only. **The features the page describes (contact upload, screening, scheduled sending, the
+shared inbox and the usage ledger) are in development and are not built; live messaging is disabled.** The page says
+so in three places: the status line under the headline ("Sending, screening and the shared inbox are still in
+development. Live messaging is off."), the "How it will work - in development" label and the "Planned - in
+development" label on the costs section. The costs section states no price ("Pricing is not set."). Checked by
+`e2e/tests/landing.spec.ts`: headline, strip, the in-development wording, no `$` or cent amounts, one Sign in link, no
+sideways scroll or spill at 320, 390, 768, 1200 and 1440 px (and with the error alert), headline within its column
+and on at most three lines at 1200 and 1440 px, button clear of the phone up to 200% text, fonts same-origin and
+actually used, no CSP violation or page error, and the `?error=` alert (unknown, prototype-chain and repeated codes
+are ignored).
 
 ## Foundations (what M0 delivers)
 
