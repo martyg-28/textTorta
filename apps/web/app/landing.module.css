@@ -1,0 +1,394 @@
+/* The signed-out landing page only. Every rule is scoped by a class of this module; nothing here reaches other pages. */
+.landing {
+  --k: #111;
+  --y: #ffd400;
+  --lcd: #b9c9a3;
+  --lcdk: #1d2a17;
+  --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  min-height: 100vh;
+  background: var(--y);
+  color: var(--k);
+  font-family: var(--font-archivo), system-ui, sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.45;
+  color-scheme: light;
+  overflow-x: clip;
+}
+
+.landing a {
+  color: inherit;
+}
+
+.landing a:focus-visible {
+  outline: 3px solid var(--k);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px #fff;
+}
+
+.strip {
+  background: var(--k);
+  color: var(--y);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.45rem 0;
+}
+
+.stripInner {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.top,
+.main {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
+}
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  padding-top: 1.25rem;
+  padding-bottom: 0.5rem;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 900;
+  font-stretch: 112%;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+}
+
+.brand svg {
+  flex: none;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.links a:not(.button) {
+  text-decoration: none;
+  padding: 0.25rem 0;
+}
+
+.links a:not(.button):hover {
+  text-decoration: underline;
+}
+
+.button {
+  display: inline-block;
+  background: var(--k);
+  color: #fff !important;
+  border: 2px solid var(--k);
+  padding: 0.65rem 1.25rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.button:hover {
+  background: #2b2b2b;
+}
+
+.large {
+  font-size: 1.2rem;
+  padding: 1rem 1.75rem;
+}
+
+.main {
+  margin-top: 0;
+  padding-bottom: 3rem;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  padding-top: 1.5rem;
+  padding-bottom: 1.75rem;
+}
+
+.heroText {
+  min-width: 0;
+}
+
+.headline {
+  margin: 0 0 1.5rem;
+  font-weight: 900;
+  font-stretch: 118%;
+  font-size: clamp(2.6rem, 0.4rem + 9vw, 6rem);
+  line-height: 0.92;
+  letter-spacing: -0.04em;
+}
+
+.lede {
+  max-width: 35rem;
+  margin: 0 0 1.75rem;
+  font-size: clamp(1.1rem, 1rem + 0.5vw, 1.375rem);
+  font-weight: 500;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.25rem 1.75rem;
+}
+
+.textLink {
+  font-weight: 700;
+  font-size: 1.125rem;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.status {
+  max-width: 35rem;
+  margin: 1.25rem 0 0;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.error {
+  margin: 0 0 1.25rem;
+  padding: 0.75rem 1rem;
+  background: #fff;
+  color: #8a1c12;
+  border: 2px solid var(--k);
+  font-weight: 700;
+}
+
+.figure {
+  margin: 0 auto;
+  width: min(100%, 23.75rem);
+  align-self: end;
+}
+
+.phone {
+  background: var(--k);
+  border-radius: 2.75rem 2.75rem 0 0;
+  padding: 2.1rem 1.9rem 0;
+}
+
+.ear {
+  width: 4.4rem;
+  height: 0.45rem;
+  border-radius: 1rem;
+  background: #444;
+  margin: 0 auto 1.4rem;
+}
+
+.lcd {
+  display: flex;
+  flex-direction: column;
+  min-height: 20rem;
+  padding: 0.9rem 1rem 0.65rem;
+  background: var(--lcd);
+  color: var(--lcdk);
+  border: 3px solid #2b2b2b;
+  font-family: var(--font-silkscreen), var(--mono);
+  font-size: 1.05rem;
+  line-height: 1.5;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.lcd p {
+  margin: 0;
+}
+
+.lcdHead,
+.lcdFoot {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.lcdHead {
+  border-bottom: 2px solid var(--lcdk);
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+
+.lcdFoot {
+  margin-top: auto;
+  padding-top: 0.65rem;
+}
+
+.keys {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.6rem;
+  padding: 1.4rem 0.4rem 1.6rem;
+}
+
+.keys span {
+  background: #2a2a2a;
+  color: #bbb;
+  border-radius: 0.9rem;
+  text-align: center;
+  padding: 0.5rem 0;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.caption {
+  margin-top: 0.6rem;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.how {
+  margin-top: 0;
+  border-top: 3px solid var(--k);
+  padding-top: 1rem;
+}
+
+.label {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.steps li {
+  padding: 1rem 0 0.5rem;
+}
+
+.num {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.steps h3 {
+  margin: 0 0 0.4rem;
+  font-size: 1.3rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.steps p {
+  margin: 0;
+  font-size: 0.97rem;
+}
+
+.costs {
+  margin-top: 2.5rem;
+  border-top: 3px solid var(--k);
+  padding-top: 1rem;
+  max-width: 40rem;
+}
+
+.costsHead {
+  margin: 0.25rem 0 0.25rem;
+  font-weight: 900;
+  font-stretch: 112%;
+  font-size: 1.75rem;
+  line-height: 1.1;
+}
+
+.costsText {
+  margin: 0.75rem 0 0;
+}
+
+.how,
+.costs {
+  scroll-margin-top: 1rem;
+}
+
+@media (min-width: 600px) {
+  .top,
+  .main,
+  .stripInner {
+    padding-left: 2.5rem;
+    padding-right: 2.5rem;
+  }
+
+  .steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .steps li:nth-child(even) {
+    border-left: 1px solid var(--k);
+    padding-left: 1.4rem;
+  }
+}
+
+@media (min-width: 1000px) {
+  .steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .steps li {
+    padding-right: 1.2rem;
+  }
+
+  .steps li:nth-child(even) {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .steps li:nth-child(n + 2) {
+    border-left: 1px solid var(--k);
+    padding-left: 1.4rem;
+  }
+}
+
+@media (min-width: 1200px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr) 23.75rem;
+    gap: 1.25rem;
+    padding-top: 2.5rem;
+  }
+
+  .figure {
+    margin: 0 0 0 auto;
+  }
+}
+
+@media (forced-colors: active) {
+  .button {
+    border-color: ButtonText;
+  }
+
+  .landing a:focus-visible {
+    outline-color: Highlight;
+    box-shadow: none;
+  }
+
+  .lcd {
+    border-color: CanvasText;
+  }
+}
