@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- New look for the signed-out landing page: flat yellow, a logo component, a drawn phone with a sample message and
+  four steps. Fonts (Archivo, Silkscreen) are self-hosted through `next/font/local`; no third-party requests. The
+  page states plainly that the features it describes are in development and that live messaging is off. No other
+  page is restyled.
+
 ### Fixed
 
 - Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,

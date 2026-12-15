@@ -34,6 +34,17 @@ other 12 requirements are Incomplete and not started.
 "Externally blocked" lists what cannot be verified without an outside party: a real Cognito user pool (all of requirement 2 is verified only against `e2e/support/oidc-provider.ts`) and invite email delivery (not implemented; the API returns the invite link once and the UI says so). Verification
 against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md`).
 
+## Landing page theme
+
+The signed-out landing page (`apps/web/app/page.tsx`) has a new look: flat yellow, a drawn phone, self-hosted Archivo
+and Silkscreen fonts (`apps/web/app/fonts/`, SIL Open Font License texts alongside). Styles are scoped to that page
+(`apps/web/app/landing.module.css`); no other page changed. It is a visual change only. **The features the page
+describes (contact upload, screening, scheduled sending, the shared inbox, per-message billing and the usage ledger)
+are in development and are not built; live messaging is disabled.** The page says so: a strip, a
+"How it will work - in development" label and a "Planned" label on the costs section, and no price is stated. Checked
+by `e2e/tests/landing.spec.ts` (headline, strip, one Sign in link, no sideways scroll at 390, 768 and 1440 px,
+same-origin fonts only, no CSP violation, the `?error=` alert).
+
 ## Foundations (what M0 delivers)
 
 | Foundation                                                                 | Status      | Proof                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
