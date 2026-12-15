@@ -6,6 +6,7 @@
   --lcdk: #1d2a17;
   --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--y);
   color: var(--k);
   font-family: var(--font-archivo), system-ui, sans-serif;
@@ -13,6 +14,7 @@
   line-height: 1.45;
   color-scheme: light;
   overflow-x: clip;
+  container-type: inline-size;
 }
 
 .landing a {
@@ -41,8 +43,7 @@
   padding: 0 1.25rem;
 }
 
-.top,
-.main {
+.top {
   max-width: 80rem;
   margin: 0 auto;
   padding-left: 1.25rem;
@@ -91,10 +92,10 @@
   text-decoration: underline;
 }
 
-.button {
+.landing .button {
   display: inline-block;
   background: var(--k);
-  color: #fff !important;
+  color: #fff;
   border: 2px solid var(--k);
   padding: 0.65rem 1.25rem;
   font-weight: 700;
@@ -102,7 +103,7 @@
   white-space: nowrap;
 }
 
-.button:hover {
+.landing .button:hover {
   background: #2b2b2b;
 }
 
@@ -112,8 +113,9 @@
 }
 
 .main {
-  margin-top: 0;
-  padding-bottom: 3rem;
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0 1.25rem 3rem;
 }
 
 .hero {
@@ -222,6 +224,7 @@
 }
 
 .lcdHead {
+  white-space: nowrap;
   border-bottom: 2px solid var(--lcdk);
   padding-bottom: 0.4rem;
   margin-bottom: 0.65rem;
@@ -328,10 +331,14 @@
   scroll-margin-top: 1rem;
 }
 
-@media (min-width: 600px) {
+@container (min-width: 35em) {
   .top,
-  .main,
   .stripInner {
+    padding-left: 2.5rem;
+    padding-right: 2.5rem;
+  }
+
+  .main {
     padding-left: 2.5rem;
     padding-right: 2.5rem;
   }
@@ -346,7 +353,7 @@
   }
 }
 
-@media (min-width: 1000px) {
+@container (min-width: 59em) {
   .steps {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -366,7 +373,7 @@
   }
 }
 
-@media (min-width: 1200px) {
+@container (min-width: 70em) {
   .hero {
     grid-template-columns: minmax(0, 1fr) 23.75rem;
     gap: 1.25rem;
@@ -376,10 +383,14 @@
   .figure {
     margin: 0 0 0 auto;
   }
+
+  .headline {
+    font-size: clamp(3.5rem, 7vw, 6rem);
+  }
 }
 
 @media (forced-colors: active) {
-  .button {
+  .landing .button {
     border-color: ButtonText;
   }
 
