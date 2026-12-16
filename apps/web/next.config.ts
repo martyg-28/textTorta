@@ -6,6 +6,9 @@ const config: NextConfig = {
   // Monorepo: trace dependencies from the repository root so the standalone build is self-contained.
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
   poweredByHeader: false,
+  // The application serves no optimised images. Leaving the optimizer on exposes /_next/image to anonymous
+  // callers, which fetches internal paths on their behalf and writes their input into the server log (SEC-01).
+  images: { unoptimized: true },
   // The workspace packages are TypeScript sources.
   transpilePackages: ['@texttorta/core'],
   serverExternalPackages: ['pg', 'pino'],
