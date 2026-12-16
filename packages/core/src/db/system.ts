@@ -51,13 +51,19 @@ export interface SystemApi {
   } | null>;
   /**
    * Revoke every session of the user issued before now (sign-out everywhere). False when no such user. The
-   * cut-off is the database clock (never in its future), the clock every session is issued on, so no session
-   * can be issued "after" its own sign-out and a sign-in straight after it works. `sessionIssuedAtMs` is
-   * accepted for compatibility and ignored.
+   * cut-off is the later of the old cut-off, the database clock and the presented session issue time capped at
+   * the database clock plus 10 minutes (so a validly sealed cookie issued slightly ahead of the database clock
+   * is revoked too, and no hostile value can push the cut-off further). A NULL, NaN, infinite or absurd
+   * `sessionIssuedAtMs` is ignored.
    */
   revokeSessions(userId: string, sessionIssuedAtMs?: number): Promise<boolean>;
   /** The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share. */
   databaseTimeMs(): Promise<number>;
+  /**
+   * The issue time (Unix ms) for a new session of this user: the database clock, or one millisecond past the
+   * user's sign-out cut-off when that is later, so a sign-in right after a sign-out is never behind the cut-off.
+   */
+  sessionIssueTimeMs(userId: string): Promise<number>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
   /**
    * Create an agency with the user as owner. With `dedupeSeconds` above zero, an agency this user created with
@@ -192,6 +198,18 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
         timeouts,
         'select (extract(epoch from clock_timestamp()) * 1000)::float8 as ms',
         [],
+      );
+      const ms = Number(rows[0]?.ms);
+      if (!Number.isFinite(ms)) throw new Error('the database returned no time');
+      return ms;
+    },
+
+    async sessionIssueTimeMs(userId) {
+      const rows = await call<{ ms: number | string }>(
+        pool,
+        timeouts,
+        'select system_session_issue_time_ms($1) as ms',
+        [userId],
       );
       const ms = Number(rows[0]?.ms);
       if (!Number.isFinite(ms)) throw new Error('the database returned no time');

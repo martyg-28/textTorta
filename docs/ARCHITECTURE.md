@@ -176,12 +176,21 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     `system_accept_invite` and `system_revoke_sessions`. The system pool serves `GET /api/me`,
     `POST /api/agencies`, `POST /api/invites/accept` and `POST /api/auth/logout`; agency-scoped routes use
     `withTenant`.
-  - Sign-out cut-off: `system_revoke_sessions(user, session_issued_at)` sets `users.sessions_valid_after` to the
-    greater of its current value and the database clock (`clock_timestamp()`); the second argument is accepted and
-    ignored. Sessions are stamped with the database clock at sign-in, so the issue time and the cut-off are on one
-    clock and the cut-off is never in that clock's future: a sign-in right after a sign-out is never revoked
-    (migrations `0013`, replaced by `0015`; `0013` had also taken the later of the presented issue time, which a
-    clock-skewed cookie could push into the future).
+  - Sign-out cut-off (migration `0016`): `system_revoke_sessions(user, session_issued_at_ms)` sets
+    `users.sessions_valid_after` to `greatest(old cut-off, clock_timestamp(), least(presented issue time,
+    clock_timestamp() + 10 minutes))`. A presented value that is NULL, NaN, infinite, not positive or beyond the
+    year 2096 is treated as absent. So a validly sealed cookie issued up to 10 minutes ahead of the database clock
+    (a web clock ahead, a database clock stepped back or failed over, a legacy cookie) dies at its own sign-out,
+    and no hostile value can push the cut-off more than 10 minutes ahead. New sessions are issued at
+    `system_session_issue_time_ms(user)`: the database clock, or one millisecond past the user's cut-off when that
+    is later, so a sign-in right after a sign-out is never behind the cut-off (no sign-in loop). Remaining caveat:
+    the web app accepts a session issue time up to 10 minutes ahead of its own clock
+    (`SESSION_ISSUE_SKEW_SECONDS`), so a cut-off that was pushed ahead (by a presented time ahead of the database)
+    plus web-versus-database skew must stay under 10 minutes for the session issued right after to be accepted; if
+    it does not, that person's sign-ins are rejected for at most the time until the cut-off passes (never more than
+    10 minutes). `/api/ready` flags skew from 9 minutes (see Readiness). A cookie issued more than 10 minutes ahead
+    of the database clock that the web app accepts (web clock more than 10 minutes ahead) survives sign-out until its
+    own expiry; the skew gate exists to keep that case from arising.
   - `system_create_agency` takes a dedupe window (migration `0014`): after locking the user's row it returns the
     agency the same user created with the same name within the window instead of creating another, so a double
     submit does not make two agencies. The route passes 10 seconds when the client chose no slug.

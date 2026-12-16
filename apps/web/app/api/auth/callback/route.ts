@@ -35,8 +35,9 @@ export const GET = publicRoute(
         identity.email,
         identity.emailVerified,
       );
-      // The issue time is the database clock, the same clock as the sign-out cut-off (users.sessions_valid_after).
-      const issuedAt = new Date(await app.db.system.databaseTimeMs());
+      // The issue time is the database clock, or just past the sign-out cut-off when that is ahead of it
+      // (users.sessions_valid_after), so a sign-in straight after a sign-out is never revoked.
+      const issuedAt = new Date(await app.db.system.sessionIssueTimeMs(user.userId));
       return redirectTo(flow.returnTo, {
         status: 302,
         cookies: [

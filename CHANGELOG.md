@@ -9,6 +9,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Sign-out kills a validly sealed cookie whose issue time is ahead of the database clock, without a sign-in loop
+  (migration `0016`, forward-only): the cut-off is the later of the old cut-off, the database clock and the
+  presented issue time capped at the database clock plus 10 minutes (NULL, NaN, infinite, negative or huge values
+  are ignored), and new sessions are issued at the database clock or one millisecond past the cut-off
+  (`system_session_issue_time_ms`). Caveat in `docs/ARCHITECTURE.md`.
 - Release audit hardening (audit IDs in brackets). `GET /api/ready` checks both database pools and the role
   posture and answers 503 with `Retry-After` when the database is not usable (QA-04, P1-17). `DB_POOL_MAX` and
   `DB_POOL_MAX_SYSTEM` size the two pools (ARC-02). Every API route answers other methods with a JSON 405 and an

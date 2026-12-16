@@ -159,7 +159,7 @@ describe('sessions and sign-out are skew-safe: the database clock and this serve
     },
   );
 
-  it('the cut-off is never in the future of the database clock, whatever the presented session says', async () => {
+  it('the cut-off is never more than 10 minutes ahead of the database clock, whatever the presented session says', async () => {
     const u = await h.signIn({
       sub: 'skew-cutoff',
       email: 'skew.cutoff@example.com',
@@ -172,11 +172,11 @@ describe('sessions and sign-out are skew-safe: the database clock and this serve
     const session = readSession(value, [h.sessionSecret], new Date(), 600);
     expect(session).not.toBeNull();
     const userId = (session as { userId: string }).userId;
-    // A hostile or confused caller passing an issue time a day ahead must not move the cut-off past "now".
+    // A hostile or confused caller passing an issue time a day ahead must not move the cut-off past now + 10 min.
     await h.db.system.revokeSessions(userId, Date.now() + 86_400_000);
     const after = await h.db.system.databaseTimeMs();
     const cutoff = (await h.db.system.getUser(userId))?.sessionsValidAfterMs as number;
-    expect(cutoff).toBeLessThanOrEqual(after);
+    expect(cutoff).toBeLessThanOrEqual(after + 10 * 60_000);
     const next = await h.signIn({
       sub: 'skew-cutoff',
       email: 'skew.cutoff@example.com',
