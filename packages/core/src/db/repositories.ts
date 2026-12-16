@@ -78,16 +78,6 @@ export const memberships = {
     return rows[0] ? toMembership(rows[0]) : null;
   },
 
-  /** The user's role in the agency if (and only if) the membership is active. */
-  async activeRole(client: TenantClient, agencyId: string, userId: string): Promise<Role | null> {
-    const { rows } = await client.query<{ role: Role }>(
-      `select role from memberships
-        where agency_id = $1 and user_id = $2 and status = 'active'`,
-      [agencyId, userId],
-    );
-    return rows[0]?.role ?? null;
-  },
-
   /**
    * Active members with their email. users is readable by tt_app only for active members of the current
    * agency, so the join cannot show anyone else.
@@ -113,15 +103,6 @@ export const memberships = {
       role: r.role,
       joinedAt: r.created_at,
     }));
-  },
-
-  async list(client: TenantClient, agencyId: string): Promise<MembershipRow[]> {
-    const { rows } = await client.query<MembershipDbRow>(
-      `select agency_id, user_id, role, status from memberships
-        where agency_id = $1 order by created_at, user_id`,
-      [agencyId],
-    );
-    return rows.map(toMembership);
   },
 
   /**
