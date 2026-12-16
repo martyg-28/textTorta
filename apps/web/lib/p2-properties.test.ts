@@ -259,6 +259,16 @@ describe('request schemas', () => {
   });
 });
 
+const failure = async (p: Promise<unknown>): Promise<{ status?: number; code: string }> => {
+  try {
+    await p;
+  } catch (e) {
+    const info = (e as { info?: { status: number; code: string } }).info;
+    return info ?? { code: (e as DomainError).code };
+  }
+  throw new Error('expected a rejection');
+};
+
 describe('readJson', () => {
   const schema = z.object({ a: z.number() }).strict();
   const post = (body: string | undefined, headers: Record<string, string> = {}): Request =>
@@ -267,16 +277,6 @@ describe('readJson', () => {
       headers: { 'content-type': 'application/json', ...headers },
       ...(body === undefined ? {} : { body }),
     });
-  const failure = async (p: Promise<unknown>): Promise<{ status?: number; code: string }> => {
-    try {
-      await p;
-    } catch (e) {
-      const info = (e as { info?: { status: number; code: string } }).info;
-      return info ?? { code: (e as DomainError).code };
-    }
-    throw new Error('expected a rejection');
-  };
-
   it('parses a valid body', async () => {
     expect(await readJson(post('{"a":1}'), schema)).toEqual({ a: 1 });
   });
@@ -362,10 +362,9 @@ describe('readJson', () => {
     expect(({} as Record<string, unknown>).admin).toBeUndefined();
   });
 
-  // FINDING P2-001 (LOW, CWE-770): readJson caps the body at 16 KiB only after request.text() has buffered all
-  // of a chunked body that carries no Content-Length. The request is refused (413), but the memory is spent.
-  // it.fails: the assertion states the correct behaviour (stop reading near the limit) and currently does not hold.
-  it.fails('P2-001: stops reading a chunked body near the 16 KiB limit', async () => {
+  // P2-001 / SEC-02 (fixed): readJson used to cap the body at 16 KiB only after request.text() had buffered all
+  // of a chunked body that carries no Content-Length. It now reads the stream and stops at the limit.
+  it('P2-001: stops reading a chunked body near the 16 KiB limit', async () => {
     let produced = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -382,6 +381,75 @@ describe('readJson', () => {
     } as RequestInit);
     expect(await failure(readJson(req, schema))).toMatchObject({ status: 413 });
     expect(produced).toBeLessThan(5);
+  });
+});
+
+describe('SEC-02: the 16 KiB cap is enforced while streaming', () => {
+  const schema = z.object({ a: z.number() }).strict();
+  const chunked = (chunks: Uint8Array[], onPull?: () => void): Request =>
+    new Request('http://x.test/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = chunks.shift();
+          if (next === undefined) return controller.close();
+          onPull?.();
+          controller.enqueue(next);
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit);
+  const enc = new TextEncoder();
+  const json = (size: number): string => `{"a":1,"b":"${'x'.repeat(size - 14)}"}`;
+
+  it('accepts a chunked body (no Content-Length) of exactly 16 384 bytes, split in small chunks', async () => {
+    const bytes = enc.encode(json(16 * 1024));
+    expect(bytes.byteLength).toBe(16 * 1024);
+    const parts: Uint8Array[] = [];
+    for (let i = 0; i < bytes.length; i += 1000) parts.push(bytes.slice(i, i + 1000));
+    const schemaB = z.object({ a: z.number(), b: z.string() }).strict();
+    expect(await readJson(chunked(parts), schemaB)).toMatchObject({ a: 1 });
+  });
+
+  it('refuses a chunked body one byte over, and stops pulling once it is over', async () => {
+    let pulled = 0;
+    const bytes = enc.encode(json(16 * 1024 + 1));
+    const parts: Uint8Array[] = [];
+    for (let i = 0; i < bytes.length; i += 1024) parts.push(bytes.slice(i, i + 1024));
+    for (let i = 0; i < 500; i++) parts.push(new Uint8Array(1024).fill(120));
+    expect(
+      await failure(
+        readJson(
+          chunked(parts, () => pulled++),
+          schema,
+        ),
+      ),
+    ).toMatchObject({
+      status: 413,
+      code: 'payload_too_large',
+    });
+    expect(pulled).toBeLessThan(40);
+  });
+
+  it('refuses a body of many tiny chunks that adds up to more than the limit', async () => {
+    const parts = Array.from({ length: 20_000 }, () => new Uint8Array(1).fill(32));
+    expect(await failure(readJson(chunked(parts), schema))).toMatchObject({ status: 413 });
+  });
+
+  it('decodes multi-byte characters split across chunk boundaries', async () => {
+    const bytes = enc.encode('{"a":1,"b":"héllo wörld ✓"}');
+    const schemaB = z.object({ a: z.number(), b: z.string() }).strict();
+    const parts = Array.from(bytes, (byte) => Uint8Array.of(byte));
+    expect(await readJson(chunked(parts), schemaB)).toEqual({ a: 1, b: 'héllo wörld ✓' });
+  });
+
+  it('a request with no body is invalid_input, not a crash', async () => {
+    const req = new Request('http://x.test/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(await failure(readJson(req, schema))).toMatchObject({ code: 'invalid_input' });
   });
 });
 

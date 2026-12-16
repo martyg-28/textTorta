@@ -15,6 +15,9 @@ const config: NextConfig = {
   experimental: {
     // Enables forbidden() so a removed member gets a real 403 page.
     authInterrupts: true,
+    // Next.js buffers up to 10 MB of every request body for the proxy. The largest body the API accepts is 16 KiB
+    // (readJson), so cut the framework's own limit to twice that.
+    proxyClientMaxBodySize: 32 * 1024,
   },
   async headers() {
     // Everything dynamic gets its headers, including a per-request CSP nonce, from proxy.ts. Static assets

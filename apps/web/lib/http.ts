@@ -52,6 +52,29 @@ export function agencyIdParam(value: string): string {
   return value.toLowerCase();
 }
 
+/**
+ * The body as text, read as a stream and abandoned as soon as it holds more than `limit` bytes: a chunked
+ * body without a Content-Length, or one that lies about its length, is cut off after at most one chunk past
+ * the limit instead of being buffered whole first (SEC-02).
+ */
+async function readCapped(request: Request, limit: number, tooLarge: () => Error): Promise<string> {
+  if (request.body === null) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+}
+
 /** The JSON body, validated: an object matching `schema` (use `.strict()` to refuse unknown keys). */
 export async function readJson<S extends z.ZodType>(
   request: Request,
@@ -65,22 +88,15 @@ export async function readJson<S extends z.ZodType>(
       message: 'The request body must be application/json.',
     });
   }
+  const tooLarge = (): HttpError =>
+    new HttpError({
+      status: 413,
+      code: 'payload_too_large',
+      message: 'The request is too large.',
+    });
   const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) {
-    throw new HttpError({
-      status: 413,
-      code: 'payload_too_large',
-      message: 'The request is too large.',
-    });
-  }
-  const text = await request.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
-    throw new HttpError({
-      status: 413,
-      code: 'payload_too_large',
-      message: 'The request is too large.',
-    });
-  }
+  if (declared > MAX_BODY_BYTES) throw tooLarge();
+  const text = await readCapped(request, MAX_BODY_BYTES, tooLarge);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
