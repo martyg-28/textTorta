@@ -5,7 +5,7 @@ import {
   readFlowCookie,
   sessionCookie,
 } from '../../../../lib/auth';
-import { publicRoute, redirectTo } from '../../../../lib/http';
+import { publicRoute, redirectTo, unsupportedMethods } from '../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,3 +58,8 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
     throw error;
   }
 });
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods('/api/auth/callback', [
+  'GET',
+]);

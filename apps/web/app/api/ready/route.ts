@@ -1,4 +1,5 @@
 import { getApp } from '../../../lib/app';
+import { unsupportedMethods } from '../../../lib/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,3 +35,6 @@ export async function GET(): Promise<Response> {
     );
   }
 }
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods('/api/ready', ['GET']);

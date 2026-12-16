@@ -1,5 +1,11 @@
 import { inviteMember, listPendingInvites, normalizeEmail } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../lib/http';
 import { inviteSchema } from '../../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
@@ -62,4 +68,10 @@ export const POST = authedRoute<Params>(
       { status: 201 },
     );
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/invites',
+  ['GET', 'POST'],
 );

@@ -111,6 +111,8 @@ export async function readJson<S extends z.ZodType>(
 interface Spec {
   /** The route template, used in logs instead of the real path (which may hold an invite token). */
   route: string;
+  /** Skip the same-origin check (only for answers that do nothing, such as a 405). */
+  skipOriginCheck?: boolean;
 }
 
 async function run<P>(
@@ -130,6 +132,7 @@ async function run<P>(
     app = await getApp();
     const origin = app.auth.appBaseUrl;
     if (
+      spec.skipOriginCheck !== true &&
       !isAllowedOrigin(
         {
           method: request.method,
@@ -221,4 +224,49 @@ export function authedRoute<P = Record<string, never>>(
   handler: (ctx: AuthedHandlerContext<P>) => Promise<Response>,
 ): (request: Request, context?: RouteContext<P>) => Promise<Response> {
   return (request, context) => run({ ...spec, authenticated: true }, request, context, handler);
+}
+
+/** The HTTP methods a route file may export a handler for. */
+export const ROUTE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type RouteMethod = (typeof ROUTE_METHODS)[number];
+
+type RouteFn = (request: Request, context?: RouteContext<never>) => Promise<Response>;
+
+/**
+ * Handlers for every method the route does NOT support, so a wrong method gets the same kind of answer as every
+ * other API error: JSON `{ error: { code: 'method_not_allowed', ... } }` with 405, an `Allow` header naming the
+ * real methods, an `X-Request-Id` and a log line, instead of the framework's bare 405 (P1-11). `OPTIONS` answers
+ * 204 with the same `Allow`; `HEAD` is answered for a GET route by Next.js and is only refused here when the
+ * route has no GET. Use it like `export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods(...)`
+ * with the names of the methods the file does not define itself.
+ */
+export function unsupportedMethods(
+  route: string,
+  supported: readonly RouteMethod[],
+): Record<RouteMethod | 'HEAD' | 'OPTIONS', RouteFn> {
+  const allowed = new Set<string>(supported);
+  if (allowed.has('GET')) allowed.add('HEAD');
+  allowed.add('OPTIONS');
+  const allow = [...allowed].sort().join(', ');
+  const refuse = publicRoute({ route, skipOriginCheck: true }, async () => {
+    throw new HttpError({
+      status: 405,
+      code: 'method_not_allowed',
+      message: 'This method is not supported here.',
+      allow,
+    });
+  }) as RouteFn;
+  const options: RouteFn = () =>
+    Promise.resolve(
+      new Response(null, { status: 204, headers: { Allow: allow, 'Cache-Control': 'no-store' } }),
+    );
+  return {
+    GET: refuse,
+    POST: refuse,
+    PUT: refuse,
+    PATCH: refuse,
+    DELETE: refuse,
+    HEAD: refuse,
+    OPTIONS: options,
+  };
 }

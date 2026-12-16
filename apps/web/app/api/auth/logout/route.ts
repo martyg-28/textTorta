@@ -1,6 +1,6 @@
 import { isAuthError, parseCookies, readSession, verificationSecrets } from '@texttorta/core';
 import { clearSessionCookies, sessionCookieName } from '../../../../lib/auth';
-import { json, publicRoute, redirectTo } from '../../../../lib/http';
+import { json, publicRoute, redirectTo, unsupportedMethods } from '../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,3 +36,8 @@ export const POST = publicRoute({ route: '/api/auth/logout' }, async ({ app, req
   }
   return redirectTo(destination, { status: 303, cookies });
 });
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { GET, PUT, PATCH, DELETE, HEAD, OPTIONS } = unsupportedMethods('/api/auth/logout', [
+  'POST',
+]);

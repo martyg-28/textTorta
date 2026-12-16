@@ -20,3 +20,34 @@ test.describe('G10: no avoidable 404s', () => {
     expect(failed).toEqual([]);
   });
 });
+
+test.describe('P1-11 and QA-04: API method errors and the probes, against the production build', () => {
+  test('a wrong method is a JSON 405 with Allow and a request id; the framework default is gone', async ({
+    request,
+  }) => {
+    for (const [method, url, allow] of [
+      ['POST', '/api/me', 'GET, HEAD, OPTIONS'],
+      ['DELETE', '/api/agencies', 'OPTIONS, POST'],
+      ['PUT', '/api/health', 'GET, HEAD, OPTIONS'],
+    ] as const) {
+      const res = await request.fetch(url, { method, headers: { Origin: 'https://evil.example' } });
+      expect(res.status(), `${method} ${url}`).toBe(405);
+      expect(res.headers()['allow']).toBe(allow);
+      expect(res.headers()['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      expect(res.headers()['content-type']).toMatch(/application\/json/);
+      expect(await res.json()).toEqual({
+        error: { code: 'method_not_allowed', message: 'This method is not supported here.' },
+      });
+    }
+  });
+
+  test('/api/health is liveness and /api/ready is readiness with a working database', async ({
+    request,
+  }) => {
+    const health = await request.get('/api/health');
+    expect([health.status(), await health.json()]).toEqual([200, { status: 'ok' }]);
+    const ready = await request.get('/api/ready');
+    expect([ready.status(), await ready.json()]).toEqual([200, { status: 'ready' }]);
+    expect(ready.headers()['cache-control']).toBe('no-store');
+  });
+});

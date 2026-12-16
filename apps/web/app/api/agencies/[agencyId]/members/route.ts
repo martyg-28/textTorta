@@ -1,5 +1,5 @@
 import { listMembers } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json } from '../../../../../lib/http';
+import { agencyIdParam, authedRoute, json, unsupportedMethods } from '../../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,4 +19,10 @@ export const GET = authedRoute<{ agencyId: string }>(
       })),
     });
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/members',
+  ['GET'],
 );

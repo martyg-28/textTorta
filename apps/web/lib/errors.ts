@@ -16,6 +16,7 @@ export const ERROR_CODES = [
   'internal_error',
   'service_unavailable',
   'database_timeout',
+  'method_not_allowed',
   'auth_failed',
 ] as const;
 export type HttpErrorCode = DomainErrorCode | (typeof ERROR_CODES)[number];
@@ -26,6 +27,8 @@ export interface HttpErrorInfo {
   message: string;
   /** Seconds for a Retry-After header. */
   retryAfter?: number;
+  /** The value of an Allow header (a 405 names the methods the route does support). */
+  allow?: string;
 }
 
 /** A failure the API raises itself (not a domain rule). */
@@ -158,6 +161,7 @@ export function errorBody(info: HttpErrorInfo): { error: { code: string; message
 export function errorResponse(info: HttpErrorInfo, extra?: HeadersInit): Response {
   const headers = new Headers(extra);
   if (info.retryAfter !== undefined) headers.set('Retry-After', String(info.retryAfter));
+  if (info.allow !== undefined) headers.set('Allow', info.allow);
   headers.set('Cache-Control', 'no-store');
   return Response.json(errorBody(info), { status: info.status, headers });
 }

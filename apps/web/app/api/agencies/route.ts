@@ -1,6 +1,6 @@
 import { isDomainError, registerAgency } from '@texttorta/core';
 import { agencyCookie } from '../../../lib/auth';
-import { authedRoute, json, readJson } from '../../../lib/http';
+import { authedRoute, json, readJson, unsupportedMethods } from '../../../lib/http';
 import { createAgencySchema } from '../../../lib/schemas';
 import { generateSlug } from '../../../lib/slug';
 
@@ -33,3 +33,8 @@ export const POST = authedRoute(
     return json({ agencyId }, { status: 201, cookies: [agencyCookie(app, agencyId)] });
   },
 );
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { GET, PUT, PATCH, DELETE, HEAD, OPTIONS } = unsupportedMethods('/api/agencies', [
+  'POST',
+]);
