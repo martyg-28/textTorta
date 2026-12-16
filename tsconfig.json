@@ -4,6 +4,7 @@
     "vitest.config.ts",
     "vitest.global-setup.ts",
     "playwright.config.ts",
+    "stryker.vitest.config.ts",
     "e2e/**/*.ts",
     "scripts/**/*.ts"
   ]

@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { api } from '../_components/api';
+import { api, handle } from '../_components/api';
 
 interface Props {
   agencyId: string;
@@ -74,7 +74,7 @@ export function MemberControls({
               type="button"
               className="secondary"
               disabled={busy || selected === role}
-              onClick={save}
+              onClick={handle(save)}
               aria-label={`Change role for ${email}`}
             >
               Change role
@@ -84,7 +84,7 @@ export function MemberControls({
         {canRemove ? (
           confirming ? (
             <>
-              <button type="button" className="danger" disabled={busy} onClick={remove}>
+              <button type="button" className="danger" disabled={busy} onClick={handle(remove)}>
                 Confirm remove {email}
               </button>
               <button type="button" className="secondary" onClick={() => setConfirming(false)}>
