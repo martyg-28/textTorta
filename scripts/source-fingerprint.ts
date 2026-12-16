@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,11 +10,19 @@ import path from 'node:path';
  * apps/web/scripts/copy-standalone-assets.ts); the end-to-end runner recomputes it and refuses to test a build
  * that was made from different sources (a stale build gives a false red or a false green).
  *
- * Test files are left out: they are not part of the build. Works on a dirty working tree and without git.
+ * Test files are left out: they are not part of the build. In a git checkout the files are the ones git tracks
+ * (`git ls-files`), so untracked scratch files, editor leftovers and ignored output cannot change the hash (a
+ * new source file counts once it is added); without git every file under the roots is walked. Works on a dirty
+ * working tree.
  */
 
 const ROOTS = ['apps/web', 'packages/core/src', 'db/migrations'];
-const FILES = ['package.json', 'package-lock.json', 'tsconfig.base.json'];
+const FILES = [
+  'package.json',
+  'package-lock.json',
+  'tsconfig.base.json',
+  'packages/core/package.json',
+];
 const SKIP_DIRS = new Set(['node_modules', '.next', 'test', 'test-results', 'coverage']);
 const SKIP_FILE_RE = /(\.test\.tsx?|\.tsbuildinfo|next-env\.d\.ts)$/;
 
@@ -32,12 +42,44 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
+const isSkipped = (rel: string): boolean => {
+  const parts = rel.split('/');
+  const name = parts[parts.length - 1] as string;
+  return parts.slice(0, -1).some((p) => SKIP_DIRS.has(p)) || SKIP_FILE_RE.test(name);
+};
+
+/** The files git tracks under the roots and the named files, or null when `repoRoot` is not a git checkout. */
+async function trackedInputs(repoRoot: string): Promise<string[] | null> {
+  if (!existsSync(path.join(repoRoot, '.git'))) return null;
+  const listed = await new Promise<string | null>((resolve) => {
+    execFile(
+      'git',
+      ['ls-files', '-z', '--', ...ROOTS, ...FILES],
+      { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout) => resolve(error === null ? stdout : null),
+    );
+  });
+  if (listed === null) return null;
+  const files = listed.split('\0').filter((f) => f !== '');
+  // A file that is tracked but deleted from the working tree is simply not an input any more.
+  return files
+    .filter((f) => FILES.includes(f) || !isSkipped(f))
+    .filter((f) => existsSync(path.join(repoRoot, f)))
+    .sort();
+}
+
 /** sha256 over the relative path and the bytes of every input file, in a fixed order. */
 export async function sourceFingerprint(repoRoot: string): Promise<string> {
   const hash = createHash('sha256');
-  const inputs: string[] = FILES.map((f) => path.join(repoRoot, f));
-  for (const root of ROOTS) {
-    for await (const file of walk(path.join(repoRoot, root))) inputs.push(file);
+  let inputs: string[];
+  const tracked = await trackedInputs(repoRoot);
+  if (tracked !== null) {
+    inputs = tracked.map((f) => path.join(repoRoot, f));
+  } else {
+    inputs = FILES.map((f) => path.join(repoRoot, f));
+    for (const root of ROOTS) {
+      for await (const file of walk(path.join(repoRoot, root))) inputs.push(file);
+    }
   }
   for (const file of inputs) {
     hash.update(path.relative(repoRoot, file).split(path.sep).join('/'));

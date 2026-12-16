@@ -4,7 +4,7 @@ import { PHONE_REJECTIONS, e164Rejection, isE164, normalizePhone } from './index
 import { PHONE_RULES, RULE_REASONS, phoneRulesSql } from './rules';
 
 const migration = readFileSync(
-  new URL('../../../../db/migrations/0015_contacts.sql', import.meta.url),
+  new URL('../../../../db/migrations/0016_contacts.sql', import.meta.url),
   'utf8',
 );
 

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeAgency } from '../../../packages/core/test/helpers';
 import { call, errorOf, startHarness, type ApiHarness } from './harness';
 import * as agencies from '../app/api/agencies/route';
@@ -141,11 +141,18 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
 
     for (const method of METHODS.filter((m) => !r.supported.includes(m))) {
       it(`${method} ${r.route} is 405 method_not_allowed with Allow, a request id and a log line`, async () => {
-        const before = h.logs.length;
-        const res = await call(r.module[method], r.path, {
-          method,
-          params: { agencyId: ID, userId: ID, inviteId: ID },
-        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        let res: Awaited<ReturnType<typeof call>>;
+        let lines: Record<string, unknown>[];
+        try {
+          res = await call(r.module[method], r.path, {
+            method,
+            params: { agencyId: ID, userId: ID, inviteId: ID },
+          });
+          lines = warn.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>);
+        } finally {
+          warn.mockRestore();
+        }
         expect(res.status).toBe(405);
         expect(errorOf(res).code).toBe('method_not_allowed');
         expect(res.headers.get('content-type')).toMatch(/application\/json/);
@@ -161,7 +168,7 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
         );
         expect(res.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
         expect(res.headers.get('cache-control')).toBe('no-store');
-        const line = h.logs.slice(before).find((l) => l.status === 405);
+        const line = lines.find((l) => l.status === 405);
         expect(line).toMatchObject({
           route: r.route,
           method,

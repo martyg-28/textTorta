@@ -51,8 +51,9 @@ export interface SystemApi {
   } | null>;
   /**
    * Revoke every session of the user issued before now (sign-out everywhere). False when no such user. The
-   * cut-off is the database clock, or `sessionIssuedAtMs` when that is later (the issue time sealed in the
-   * session being ended), so a session can never be issued "after" its own sign-out.
+   * cut-off is the database clock (never in its future), the clock every session is issued on, so no session
+   * can be issued "after" its own sign-out and a sign-in straight after it works. `sessionIssuedAtMs` is
+   * accepted for compatibility and ignored.
    */
   revokeSessions(userId: string, sessionIssuedAtMs?: number): Promise<boolean>;
   /** The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share. */

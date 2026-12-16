@@ -24,6 +24,8 @@ export const LOG_FIELD_KEYS = [
   'status',
   'duration_ms',
   'timeout_ms',
+  'clock_skew_seconds',
+  'max_skew_seconds',
   'attempt',
   'queue',
   'count',
@@ -161,6 +163,9 @@ interface LogFieldTypes {
   status: number;
   duration_ms: number;
   timeout_ms: number;
+  /** Database clock minus this server's clock, in seconds (readiness). */
+  clock_skew_seconds: number;
+  max_skew_seconds: number;
   attempt: number;
   queue: string;
   count: number;

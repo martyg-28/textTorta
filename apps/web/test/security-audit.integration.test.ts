@@ -1,5 +1,5 @@
 import type { QueryResultRow } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashInviteToken, redactPhones } from '@texttorta/core';
 import { seal } from '../../../packages/core/src/auth/sealed';
 import { makeTeam, makeUser, withClient, type Team } from '../../../packages/core/test/helpers';
@@ -1120,18 +1120,23 @@ describe('3.3 sign-out', () => {
     expect((await me(two.cookie)).status).toBe(200);
   });
 
-  // SEC-03 (fixed): the cut-off written at sign-out was the DATABASE clock, the session's issue time the WEB
-  // server's clock. When the web clock ran ahead (here by 5 s; a session up to 60 s "in the future" is
-  // accepted), a session issued shortly before the sign-out carried an issue time later than the cut-off and
-  // survived it on every device. Now the sign-in reads its issue time from the database and the sign-out
-  // cut-off is never earlier than the issue time of the session being ended.
-  it('SEC-03: sign-out revokes the session even when the web clock is ahead of the database clock', async () => {
+  // SEC-03 (fixed, then simplified): sessions are issued on the DATABASE clock and the sign-out cut-off is the
+  // database clock, so the two can never disagree, whatever this server's clock says. Here the web clock runs
+  // 5 s ahead; the session carries the database's time.
+  it('SEC-03: sign-out revokes a session issued on the database clock even when the web clock is ahead', async () => {
     const user = await makeUser(h.db, 'sec-skew');
-    const skewed = h.cookieFor(user.userId, new Date(Date.now() + 5_000));
-    expect((await me(skewed)).status).toBe(200);
-    const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
-    expect(out.status).toBe(303);
-    // The copy of the cookie held by another device (or an attacker) must be dead now.
-    expect((await me(skewed)).status).toBe(401);
+    const issuedOn = new Date(await h.db.system.databaseTimeMs());
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 5_000);
+    try {
+      const skewed = h.cookieFor(user.userId, issuedOn);
+      expect((await me(skewed)).status).toBe(200);
+      const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
+      expect(out.status).toBe(303);
+      // The copy of the cookie held by another device (or an attacker) must be dead now.
+      expect((await me(skewed)).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

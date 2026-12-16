@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DomainError,
+  agencyNameLength,
+  normalizeAgencyName,
   hashInviteToken,
   invites,
   registerAgency,
@@ -197,5 +199,41 @@ describe('F7b: a duplicate invite token hash is a domain error, not a raw 23505'
       ),
     );
     expect(err.code).toBe('23505');
+  });
+});
+
+describe('the application normalises and counts agency names exactly as normalize_name and the CHECK do', () => {
+  it('the set of trimmed white space is the database set, for every code point', async () => {
+    const dbSpaces = await withClient(t.ownerUrl, (c) =>
+      c.query<{ cp: number }>(
+        `select cp from generate_series(1, 1114111) cp
+          where cp not between 55296 and 57343 and chr(cp) ~ '^[[:space:]]$' order by cp`,
+      ),
+    );
+    const mine: number[] = [];
+    for (let cp = 1; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      // Only the code points that are neither bidi controls nor white space survive normalisation untouched.
+      if (normalizeAgencyName(`x${String.fromCodePoint(cp)}`) === 'x') mine.push(cp);
+    }
+    const bidi = (cp: number): boolean =>
+      (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
+    expect(mine.filter((cp) => !bidi(cp))).toEqual(dbSpaces.rows.map((r) => r.cp));
+  });
+
+  it.each([
+    ['200 emoji', '😀'.repeat(200)],
+    ['201 emoji', '😀'.repeat(201)],
+    ['padded 200', `\t \u3000${'a'.repeat(200)}\u2003\n`],
+    ['padded 201', ` ${'a'.repeat(201)} `],
+    ['combining marks', `e\u0301`.repeat(100)],
+    ['only space', ' \t '],
+  ])('%s: the application length verdict is the database verdict', async (_label, name) => {
+    const ok = agencyNameLength(name) >= 1 && agencyNameLength(name) <= 200;
+    const owner = await makeUser(db, 'len-agree');
+    const verdict = await code(
+      registerAgency(db, { userId: owner.userId, name, slug: unique('ln').toLowerCase() }),
+    );
+    expect(verdict === 'invalid_input').toBe(!ok);
   });
 });

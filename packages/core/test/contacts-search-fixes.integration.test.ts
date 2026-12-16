@@ -271,13 +271,13 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'tt-mig15-'));
     dirs.push(dir);
     await mkdir(dir, { recursive: true });
-    for (const f of (await readdir(src)).filter((n) => n < '0019')) {
+    for (const f of (await readdir(src)).filter((n) => n < '0020')) {
       await copyFile(path.join(src, f), path.join(dir, f));
     }
     const mig = await createTestDatabase();
     dbs.push(mig);
     const first = await migrate({ databaseUrl: mig.url, dir });
-    expect(first.applied.at(-1)).toBe('0018_contact_search_bounded.sql');
+    expect(first.applied.at(-1)).toBe('0019_contact_search_bounded.sql');
     const ids = await withClient(mig.url, async (c) => {
       const u = await c.query<{ id: string }>(
         `insert into users (auth_subject, email) values ('sub-f6', 'f6@example.test') returning id`,
@@ -314,9 +314,9 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     expect(before).toBe(2);
     const second = await migrate({ databaseUrl: mig.url, dir: src });
     expect(second.applied).toEqual([
-      '0019_contact_search_keys.sql',
-      '0020_contact_search_indexes.sql',
-      '0021_contact_search_tiered.sql',
+      '0020_contact_search_keys.sql',
+      '0021_contact_search_indexes.sql',
+      '0022_contact_search_tiered.sql',
     ]);
     const after = await withClient(mig.url, async (c) => {
       await c.query('begin');

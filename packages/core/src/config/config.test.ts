@@ -7,6 +7,7 @@ import {
   loadProvisionConfig,
   loadRuntimeConfig,
   runtimeUrlProblems,
+  tlsProblem,
 } from './index';
 
 const valid = {
@@ -18,11 +19,11 @@ const valid = {
 const validProduction = {
   TT_ENV: 'production',
   DATABASE_URL: 'postgres://tt_app_login:p@db.internal:5432/db?sslmode=verify-full',
-  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@db.internal:5432/db?sslmode=verify-ca',
+  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@db.internal:5432/db?sslmode=verify-full',
 };
 
 describe('P1-06 / SEC-08: production requires a verified TLS database connection', () => {
-  it('accepts verify-full and verify-ca on both URLs', () => {
+  it('accepts verify-full on both URLs', () => {
     expect(() => loadRuntimeConfig(validProduction)).not.toThrow();
   });
 
@@ -39,6 +40,7 @@ describe('P1-06 / SEC-08: production requires a verified TLS database connection
     ['a strong value first, a weak one after', '?sslmode=verify-full&sslmode=disable'],
     ['the same strong value twice', '?sslmode=verify-full&sslmode=verify-full'],
     ['only sslrootcert', '?sslrootcert=%2Fetc%2Fca.pem'],
+    ['verify-ca (not enough: the host name is not checked)', '?sslmode=verify-ca'],
   ])('refuses production when %s', (_label, query) => {
     for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
       const url = `postgres://tt_app_login:s3cret@db.internal:5432/db${query}`;
@@ -51,9 +53,85 @@ describe('P1-06 / SEC-08: production requires a verified TLS database connection
       expect(message, key).toMatch(
         new RegExp(`${key}: invalid \\(must carry exactly one sslmode=`),
       );
-      expect(message).toContain('sslmode=verify-full or sslmode=verify-ca');
+      expect(message).toContain('sslmode=verify-full');
       expect(message).not.toContain('s3cret');
     }
+  });
+
+  // The URL and the client library (pg-connection-string, the parser pg connects with) must agree: these
+  // all LOOK as if they carried sslmode=verify-full, but the client reads them differently or not at all.
+  it.each([
+    [
+      'a TAB inside the parameter name, a space elsewhere',
+      '?ssl\tmode=verify-full&application_name=a b',
+    ],
+    ['a TAB inside the parameter name', '?ssl\tmode=verify-full'],
+    ['a newline inside the value', '?sslmode=verify-\nfull'],
+    ['a carriage return', '?sslmode=verify-full\r'],
+    ['a space inside the name', '?ssl mode=verify-full'],
+    ['a trailing space', '?sslmode=verify-full '],
+    ['a space in another parameter', '?sslmode=verify-full&application_name=a b'],
+    ['a NUL', '?sslmode=verify-full&application_name=a\u0000b'],
+    ['a DEL', '?sslmode=verify-full&application_name=a\u007fb'],
+    ['a no-break space', '?sslmode=verify-full&application_name=a\u00a0b'],
+    ['no-verify', '?sslmode=no-verify'],
+    ['sslmode in a fragment', '#sslmode=verify-full'],
+    ['a second, weaker sslmode via an encoded name', '?sslmode=verify-full&%73slmode=disable'],
+  ])('refuses production when the URL has %s', (_label, query) => {
+    for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+      expect(
+        () =>
+          loadRuntimeConfig({
+            ...validProduction,
+            [key]: `postgres://tt_app_login:s3cret@db.internal:5432/db${query}`,
+          }),
+        key,
+      ).toThrow(new RegExp(`${key}: invalid`));
+    }
+  });
+
+  it('agrees with the client library: every URL tlsProblem accepts turns TLS on with verification', async () => {
+    const { parse } = await import('pg-connection-string');
+    const accepted = [
+      'postgres://u:p@db.internal:5432/db?sslmode=verify-full',
+      'postgres://u:p@db.internal:5432/db?sslmode=verify-full&application_name=tt-web&connect_timeout=5',
+      'postgresql://u:p%20w@db.internal/db?sslmode=verify-full&application_name=a%20b',
+    ];
+    for (const url of accepted) {
+      expect(tlsProblem(url), url).toBeNull();
+      const ssl = parse(url).ssl as { rejectUnauthorized?: boolean } | undefined;
+      expect(typeof ssl, url).toBe('object');
+      expect(ssl?.rejectUnauthorized).not.toBe(false);
+    }
+  });
+
+  it('applies to the owner, admin and provisioning URLs when TT_ENV=production, and only then', () => {
+    const plain = 'postgres://owner:p@db.internal:5432/db';
+    const good = `${plain}?sslmode=verify-full`;
+    expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: plain })).not.toThrow();
+    expect(() => loadOwnerConfig({ TT_ENV: 'test', DATABASE_URL_OWNER: plain })).not.toThrow();
+    expect(() => loadOwnerConfig({ TT_ENV: 'production', DATABASE_URL_OWNER: plain })).toThrow(
+      /DATABASE_URL_OWNER: invalid \(must carry exactly one sslmode=verify-full/,
+    );
+    expect(() => loadOwnerConfig({ TT_ENV: 'production', DATABASE_URL_OWNER: good })).not.toThrow();
+    expect(() => loadAdminConfig({ TT_ENV: 'production', DATABASE_URL_ADMIN: plain })).toThrow(
+      /DATABASE_URL_ADMIN: invalid/,
+    );
+    expect(() => loadAdminConfig({ TT_ENV: 'production', DATABASE_URL_ADMIN: good })).not.toThrow();
+    expect(() =>
+      loadProvisionConfig({
+        TT_ENV: 'production',
+        DATABASE_URL_ADMIN: good,
+        DATABASE_URL: good,
+        DATABASE_URL_SYSTEM: `${plain}?sslmode=verify-ca`,
+      }),
+    ).toThrow(/DATABASE_URL_SYSTEM: invalid/);
+    expect(() =>
+      loadOwnerConfig({
+        TT_ENV: 'production',
+        DATABASE_URL_OWNER: `${plain}?ssl\tmode=verify-full&application_name=a b`,
+      }),
+    ).toThrow(/DATABASE_URL_OWNER: invalid/);
   });
 
   it('reports both URLs in one pass', () => {

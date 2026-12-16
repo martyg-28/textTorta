@@ -34,11 +34,21 @@ export function createSession(secret: string, userId: string, now: Date = new Da
   );
 }
 
-/** The session, or null when the value is missing, forged, altered, sealed with another secret or expired. */
+/** How far ahead of the reading clock an issue time may be by default (clock skew between servers). */
+export const DEFAULT_ISSUE_SKEW_SECONDS = 60;
+
+/**
+ * The session, or null when the value is missing, forged, altered, sealed with another secret or expired.
+ * `maxIssueSkewSeconds` is how far in the future of `now` the sealed issue time may lie. The web app issues
+ * sessions on the DATABASE clock and reads them on its own, so it passes a limit well above any realistic
+ * clock difference (a fixed 60 seconds here would lock everybody out of a deployment whose database clock runs
+ * a minute ahead); the sign-out cut-off itself is compared on the database clock alone.
+ */
 export function readSession(
   value: string | undefined,
   secret: string | readonly string[],
   now: Date = new Date(),
+  maxIssueSkewSeconds: number = DEFAULT_ISSUE_SKEW_SECONDS,
 ): Session | null {
   if (value === undefined || value === '') return null;
   const payload = open(value, secret, SESSION_PURPOSE);
@@ -46,7 +56,11 @@ export function readSession(
   const { uid, iat, exp, iatMs } = payload;
   if (!isUuid(uid) || typeof iat !== 'number' || typeof exp !== 'number') return null;
   if (!Number.isInteger(iat) || !Number.isInteger(exp)) return null;
-  if (exp - iat > SESSION_TTL_SECONDS || exp <= nowSeconds(now) || iat > nowSeconds(now) + 60) {
+  if (
+    exp - iat > SESSION_TTL_SECONDS ||
+    exp <= nowSeconds(now) ||
+    iat > nowSeconds(now) + maxIssueSkewSeconds
+  ) {
     return null;
   }
   // iatMs is finer than iat (so a sign-in right after a sign-out is not mistaken for the old session) and

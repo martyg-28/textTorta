@@ -1,5 +1,4 @@
 import {
-  AGENCY_NAME_MAX_LENGTH,
   AGENCY_SLUG_MAX_LENGTH,
   AGENCY_SLUG_RE,
   DomainError,
@@ -7,6 +6,7 @@ import {
   ROLES,
   hasNoBidiControls,
   hasNoHiddenCharacters,
+  isAgencyNameLengthOk,
   isCleanText,
 } from '@texttorta/core';
 import { z } from 'zod';
@@ -32,17 +32,29 @@ export const text = (min: number, max: number) =>
       message: 'contains a control, zero-width or noncharacter code point',
     });
 
+/**
+ * An agency name. Checked the way the database CHECK sees it: after the same normalisation (bidi controls
+ * removed, white space trimmed), counted in characters (code points), 1..200. A UTF-16 length check would refuse
+ * 101..200 emoji the database accepts and accept padding the database trims away. The raw length is bounded by
+ * the 16 KiB body limit.
+ */
+export const agencyNameSchema = z
+  .string()
+  .refine(isCleanText, { message: 'contains a NUL character or a lone surrogate' })
+  .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' })
+  .refine(isAgencyNameLengthOk, { message: 'must be 1 to 200 characters' });
+
 export const roleSchema = z.enum(ROLES);
 
 /** Every body schema is strict: an unknown key (`agencyId`, `userId`, `role` where none is expected) is refused. */
 export const createAgencySchema = z
   .object({
-    name: text(1, AGENCY_NAME_MAX_LENGTH),
+    name: agencyNameSchema,
     slug: text(1, AGENCY_SLUG_MAX_LENGTH).regex(AGENCY_SLUG_RE).optional(),
   })
   .strict();
 
-export const renameAgencySchema = z.object({ name: text(1, AGENCY_NAME_MAX_LENGTH) }).strict();
+export const renameAgencySchema = z.object({ name: agencyNameSchema }).strict();
 export const selectAgencySchema = z.object({ agencyId: text(36, 36).pipe(z.uuid()) }).strict();
 export const changeRoleSchema = z.object({ role: roleSchema }).strict();
 export const inviteSchema = z

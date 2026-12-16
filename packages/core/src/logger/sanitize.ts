@@ -77,6 +77,8 @@ const SPECS: Readonly<Record<LogFieldKey, Check>> = {
   // A phone number is at least 10 digits, so a count, duration or version stays under 10^9.
   duration_ms: isNumber(999_999_999),
   timeout_ms: isNumber(999_999_999),
+  clock_skew_seconds: isNumber(999_999_999),
+  max_skew_seconds: isNumber(999_999_999),
   attempt: isNumber(999_999_999),
   queue: isId,
   count: isNumber(999_999_999),

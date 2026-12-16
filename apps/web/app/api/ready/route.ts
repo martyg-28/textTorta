@@ -1,33 +1,40 @@
 import { logFailure } from '@texttorta/core/logging';
-import { getApp } from '../../../lib/app';
+import { getApp, isDraining } from '../../../lib/app';
 import { unsupportedMethods } from '../../../lib/http';
+import { checkReady } from '../../../lib/readiness';
 
 export const dynamic = 'force-dynamic';
 
-/** How long the probe waits for both databases before answering 503. */
-const READY_TIMEOUT_MS = 2_000;
-
 const HEADERS = { 'Cache-Control': 'no-store' } as const;
+
+const unavailable = (): Response =>
+  Response.json(
+    { status: 'unavailable' },
+    { status: 503, headers: { ...HEADERS, 'Retry-After': '1' } },
+  );
 
 /**
  * Readiness: can this process serve a real request? Checks the configuration, both database pools
- * (`select 1`) and the role posture of both logins. 200 `{status:"ready"}` or 503 `{status:"unavailable"}`;
- * never a reason, a host name or an error text. `/api/health` stays the liveness probe (no dependencies).
- * No session, no body, no per-request work beyond two trivial queries; the posture check is cached.
+ * (`select 1`), the role posture of both logins and that the database clock and this server's clock agree
+ * (see lib/readiness.ts). 200 `{status:"ready"}` or 503 `{status:"unavailable"}`; never a reason, a host name or
+ * an error text. 503 as soon as a shutdown signal has been handled, so the load balancer stops sending traffic
+ * while requests that are already running finish. `/api/health` stays the liveness probe (no dependencies).
+ * No session and no body. The probe is single-flight and its answer is cached for a second, so any number of
+ * requests cost the database about one probe a second.
+ *
+ * This endpoint is for the load balancer's health check. It is unauthenticated and does real work, so it should
+ * not be routed on the public listener: expose it only to the load balancer or the private network.
  */
 export async function GET(): Promise<Response> {
+  if (isDraining()) return unavailable();
+  let ready = false;
   try {
-    const app = await getApp();
-    await app.db.ping(READY_TIMEOUT_MS);
-    return Response.json({ status: 'ready' }, { headers: HEADERS });
+    ready = await checkReady(await getApp());
   } catch (error) {
     // The kind of failure only: never its message (it can hold a host name or a role).
     logFailure('readiness check failed', error);
-    return Response.json(
-      { status: 'unavailable' },
-      { status: 503, headers: { ...HEADERS, 'Retry-After': '1' } },
-    );
   }
+  return ready ? Response.json({ status: 'ready' }, { headers: HEADERS }) : unavailable();
 }
 
 // Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).

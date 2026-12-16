@@ -3,6 +3,9 @@ import {
   AGENCY_NAME_MAX_LENGTH,
   AGENCY_SLUG_MAX_LENGTH,
   AGENCY_SLUG_RE,
+  agencyNameLength,
+  isAgencyNameLengthOk,
+  normalizeAgencyName,
   normalizeEmail,
 } from './domain';
 import { RETRYABLE_CODES } from './db/errors';
@@ -43,5 +46,28 @@ describe('ARC-03: shared domain rules', () => {
       'deadlock_detected',
       'lock_timeout',
     ]);
+  });
+});
+
+describe('agency name normalisation and length', () => {
+  it('counts code points, not UTF-16 units', () => {
+    expect(agencyNameLength('😀')).toBe(1);
+    expect(agencyNameLength('😀'.repeat(200))).toBe(200);
+    expect(isAgencyNameLengthOk('😀'.repeat(200))).toBe(true);
+    expect(isAgencyNameLengthOk('😀'.repeat(201))).toBe(false);
+  });
+
+  it('trims what the database trims and keeps what it keeps', () => {
+    expect(normalizeAgencyName(' \t\n\u3000Acme\u2003 ')).toBe('Acme');
+    expect(normalizeAgencyName('\u00a0Acme\u00a0')).toBe('\u00a0Acme\u00a0'); // no-break space is not trimmed
+    expect(normalizeAgencyName('A  c')).toBe('A  c');
+    expect(normalizeAgencyName('\u202eAcme\u202c')).toBe('Acme');
+  });
+
+  it('refuses empty and white-space-only, accepts padded 200', () => {
+    expect(isAgencyNameLengthOk('')).toBe(false);
+    expect(isAgencyNameLengthOk(' \t ')).toBe(false);
+    expect(isAgencyNameLengthOk(` ${'a'.repeat(200)} `)).toBe(true);
+    expect(isAgencyNameLengthOk(` ${'a'.repeat(201)} `)).toBe(false);
   });
 });

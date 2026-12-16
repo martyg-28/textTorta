@@ -1,3 +1,4 @@
+import { parse as parseConnectionString } from 'pg-connection-string';
 import { z } from 'zod';
 
 export const TT_ENVS = ['development', 'test', 'production'] as const;
@@ -71,15 +72,29 @@ export function runtimeUrlProblems(url: string): string[] {
   return problems;
 }
 
-/** The `sslmode` values that verify the server certificate. Anything weaker lets a network attacker read or alter the traffic. */
-export const VERIFYING_SSL_MODES = ['verify-full', 'verify-ca'] as const;
+/** The only `sslmode` production accepts: encrypted, certificate chain AND host name verified. */
+export const VERIFYING_SSL_MODES = ['verify-full'] as const;
+
+const TLS_MESSAGE =
+  'must carry exactly one sslmode=verify-full parameter when TT_ENV=production (the database connection must be encrypted and the server certificate and host name verified)';
+
+// White space and control characters: the client library re-encodes a URL that holds a space, and in doing so
+// reads a parameter name such as `ssl<TAB>mode` differently from the WHATWG URL parser (which drops the tab).
+// A URL with either is refused outright instead of being interpreted twice.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_URL_CHARACTERS = /[\s\u0000-\u001f\u007f-\u009f]/;
 
 /**
- * Why a connection string is unacceptable for production (TT_ENV=production), or null: it must carry
- * exactly one `sslmode` parameter, written in lower case (the client library reads that exact name), with a
- * value that verifies the server certificate. Never echoes any part of the URL.
+ * Why a connection string is unacceptable for production (TT_ENV=production), or null. It must hold no white
+ * space or control character, carry exactly one `sslmode` parameter written in lower case with the value
+ * `verify-full`, and the connection settings the client library (`pg`, through `pg-connection-string`, the very
+ * parser it uses) derives from it must really turn TLS on with certificate verification (an `ssl` object whose
+ * `rejectUnauthorized` is not `false`). Never echoes any part of the URL.
  */
 export function tlsProblem(url: string): string | null {
+  if (UNSAFE_URL_CHARACTERS.test(url)) {
+    return 'must not contain white space or control characters (percent-encode them)';
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -87,11 +102,43 @@ export function tlsProblem(url: string): string | null {
     return null; // reported by the URL rules
   }
   const modes = parsed.searchParams.getAll('sslmode');
-  const ok =
-    modes.length === 1 && (VERIFYING_SSL_MODES as readonly string[]).includes(modes[0] as string);
-  return ok
-    ? null
-    : `must carry exactly one sslmode=${VERIFYING_SSL_MODES.join(' or sslmode=')} parameter when TT_ENV=production (the database connection must be encrypted and the server certificate verified)`;
+  if (
+    modes.length !== 1 ||
+    !(VERIFYING_SSL_MODES as readonly string[]).includes(modes[0] as string)
+  ) {
+    return TLS_MESSAGE;
+  }
+  // The client's own reading. Certificate and key files are not read here (they say nothing about whether TLS is
+  // on), so their parameters are left out of the copy that is parsed.
+  const copy = new URL(parsed);
+  for (const name of ['sslcert', 'sslkey', 'sslrootcert']) copy.searchParams.delete(name);
+  try {
+    const config = parseConnectionString(copy.toString());
+    const ssl: unknown = config.ssl;
+    const verifying =
+      typeof ssl === 'object' &&
+      ssl !== null &&
+      (ssl as { rejectUnauthorized?: unknown }).rejectUnauthorized !== false;
+    return verifying && config.sslmode === 'verify-full' ? null : TLS_MESSAGE;
+  } catch {
+    return TLS_MESSAGE;
+  }
+}
+
+/**
+ * With TT_ENV=production every database URL a process uses (owner, admin, provisioning) must meet the same TLS
+ * rule as the runtime URLs: a migration or provisioning run sends the owner credentials and the schema.
+ */
+function requireTlsInProduction(
+  env: { TT_ENV?: string | undefined } & Record<string, string | undefined>,
+  ctx: z.RefinementCtx,
+  names: readonly string[],
+): void {
+  if (env.TT_ENV !== 'production') return;
+  for (const name of names) {
+    const problem = tlsProblem(env[name] as string);
+    if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+  }
 }
 
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
@@ -132,29 +179,40 @@ export const runtimeConfigSchema = z
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI: the owner connection to the application database. */
-export const ownerConfigSchema = z.object({
-  DATABASE_URL_OWNER: postgresUrl,
-});
+export const ownerConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_OWNER: postgresUrl,
+  })
+  .superRefine((env, ctx) => requireTlsInProduction(env, ctx, ['DATABASE_URL_OWNER']));
 export type OwnerConfig = z.infer<typeof ownerConfigSchema>;
 
 /**
  * Variables for creating and dropping databases: the test helper and `npm run db:create`.
  * Points at a maintenance database such as /postgres on a role with CREATEDB.
  */
-export const adminConfigSchema = z.object({
-  DATABASE_URL_ADMIN: postgresUrl,
-});
+export const adminConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_ADMIN: postgresUrl,
+  })
+  .superRefine((env, ctx) => requireTlsInProduction(env, ctx, ['DATABASE_URL_ADMIN']));
 export type AdminConfig = z.infer<typeof adminConfigSchema>;
 
 /**
  * Variables for `npm run db:provision-logins`: an admin or owner connection (needs CREATEROLE) plus the
  * two runtime URLs, whose user names and passwords define the login roles to create or update.
  */
-export const provisionConfigSchema = z.object({
-  DATABASE_URL_ADMIN: postgresUrl,
-  DATABASE_URL: postgresUrl,
-  DATABASE_URL_SYSTEM: postgresUrl,
-});
+export const provisionConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_ADMIN: postgresUrl,
+    DATABASE_URL: postgresUrl,
+    DATABASE_URL_SYSTEM: postgresUrl,
+  })
+  .superRefine((env, ctx) =>
+    requireTlsInProduction(env, ctx, ['DATABASE_URL_ADMIN', 'DATABASE_URL', 'DATABASE_URL_SYSTEM']),
+  );
 export type ProvisionConfig = z.infer<typeof provisionConfigSchema>;
 
 export class ConfigError extends Error {

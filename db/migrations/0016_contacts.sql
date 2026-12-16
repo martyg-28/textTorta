@@ -5,9 +5,9 @@
 --
 -- Tenancy follows 0003: agency_id, forced row-level security with the actor-verified policies, no table
 -- privilege for tt_app beyond column-level SELECT, no access at all for tt_system. Every write goes through
--- the app_contact_* functions in 0016.
+-- the app_contact_* functions in 0017.
 --
--- Search design. tt_app never reads this table to search it: app_contact_search (0016) is a STABLE SECURITY
+-- Search design. tt_app never reads this table to search it: app_contact_search (0017) is a STABLE SECURITY
 -- DEFINER function that derives the agency from the settings, requires internal_actor_access() to allow
 -- reads, filters agency_id and deleted_at explicitly and returns only what tt_app may already read. Because
 -- it runs as the table owner, its conditions are not bound by the leakproof rule that stops a row-level
@@ -37,7 +37,7 @@ $$;
 -- Free-text contact fields (names, company): bidirectional control characters removed, whitespace trimmed,
 -- empty means absent (NULL), a control, zero-width or noncharacter code point (contact_text_has_hidden) or
 -- more than p_max characters is invalid_input. IMMUTABLE so the table CHECK
--- can use it; the functions in 0016 call it to store exactly what the CHECK accepts.
+-- can use it; the functions in 0017 call it to store exactly what the CHECK accepts.
 CREATE FUNCTION normalize_contact_text(p_value text, p_max integer) RETURNS text
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE

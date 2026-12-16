@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, loadRuntimeConfig } from '@texttorta/core';
 import { installApp, type App } from '../lib/app';
 import { GET as healthGet } from '../app/api/health/route';
 import { GET as readyGet } from '../app/api/ready/route';
+import { resetReadiness } from '../lib/readiness';
 import { startHarness, type ApiHarness } from './harness';
 
 let h: ApiHarness;
@@ -14,6 +15,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await h.close();
 });
+
+// The answer is cached for a second: every test starts from a fresh probe.
+beforeEach(() => resetReadiness());
 
 const readJson = async (res: Response): Promise<unknown> => JSON.parse(await res.text());
 
@@ -83,6 +87,9 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
       quiet.mockRestore();
       for (const c of held) c.release();
     }
+    // The failure is cached for a second (a recovering database is not probed on every request).
+    expect((await readyGet()).status).toBe(503);
+    resetReadiness();
     expect((await readyGet()).status).toBe(200);
   });
 
@@ -94,6 +101,113 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
       for (const c of held) c.release();
     }
     await expect(h.db.ping()).resolves.toBeUndefined();
+  });
+
+  it('200 concurrent requests cost at most two probes (single flight, 1 s cache)', async () => {
+    const original = h.app;
+    let pings = 0;
+    let clockReads = 0;
+    const counted: App = {
+      ...original,
+      db: {
+        ...original.db,
+        ping: async (t?: number) => {
+          pings += 1;
+          await original.db.ping(t);
+        },
+        system: {
+          ...original.db.system,
+          databaseTimeMs: () => {
+            clockReads += 1;
+            return original.db.system.databaseTimeMs();
+          },
+        },
+      },
+    };
+    installApp(counted);
+    try {
+      const results = await Promise.all(Array.from({ length: 200 }, () => readyGet()));
+      expect(results.every((r) => r.status === 200)).toBe(true);
+      // A second wave inside the cache window is served from the cache.
+      const again = await Promise.all(Array.from({ length: 200 }, () => readyGet()));
+      expect(again.every((r) => r.status === 200)).toBe(true);
+      expect(pings).toBeLessThanOrEqual(2);
+      expect(pings).toBeGreaterThanOrEqual(1);
+      expect(clockReads).toBe(pings);
+    } finally {
+      installApp(original);
+    }
+  });
+
+  it('Database.ping is single flight: 50 concurrent calls run one pair of select 1 queries', async () => {
+    const statements: string[] = [];
+    const spy = (pool: typeof h.db.app) => {
+      const original = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+      pool.query = ((...a: unknown[]) => {
+        statements.push(String(a[0]));
+        return original(...a);
+      }) as typeof pool.query;
+      return () => {
+        pool.query = original as typeof pool.query;
+      };
+    };
+    const restore = [spy(h.db.app), spy(h.db.systemPool)];
+    try {
+      await Promise.all(Array.from({ length: 50 }, () => h.db.ping()));
+      expect(statements.filter((q) => q === 'select 1')).toHaveLength(2);
+      await h.db.ping();
+      expect(statements.filter((q) => q === 'select 1')).toHaveLength(4);
+    } finally {
+      for (const r of restore) r();
+    }
+  });
+
+  it('a stalled probe is shared, not repeated: no queries pile up behind an exhausted pool', async () => {
+    const held = await Promise.all([h.db.app.connect(), h.db.app.connect()]);
+    const waitingBefore = h.db.app.waitingCount;
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        await expect(h.db.ping(30)).rejects.toThrow();
+      }
+      // One probe is queued for a connection, not five.
+      expect(h.db.app.waitingCount - waitingBefore).toBeLessThanOrEqual(1);
+    } finally {
+      quiet.mockRestore();
+      for (const c of held) c.release();
+    }
+    await expect(h.db.ping()).resolves.toBeUndefined();
+  });
+
+  it('is 503 with a warning that names the skew when the database clock is 5 minutes off', async () => {
+    const original = h.app;
+    for (const offsetMs of [300_000, -300_000]) {
+      resetReadiness();
+      installApp({
+        ...original,
+        db: {
+          ...original.db,
+          system: {
+            ...original.db.system,
+            databaseTimeMs: async () => Date.now() + offsetMs,
+          },
+        },
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const res = await readyGet();
+        expect([res.status, await readJson(res)]).toEqual([503, { status: 'unavailable' }]);
+        const line = JSON.parse(String(warn.mock.calls[0]?.[0])) as Record<string, unknown>;
+        expect(line.msg).toContain('clock');
+        expect(Math.abs(Number(line.clock_skew_seconds))).toBeGreaterThan(290);
+        expect(Math.abs(Number(line.clock_skew_seconds))).toBeLessThan(310);
+      } finally {
+        warn.mockRestore();
+        installApp(original);
+      }
+    }
+    resetReadiness();
+    expect((await readyGet()).status).toBe(200);
   });
 
   it('needs no session and sets no cookie', async () => {

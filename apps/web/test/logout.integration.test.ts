@@ -1,5 +1,5 @@
 import { readSession } from '@texttorta/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as logoutPost } from '../app/api/auth/logout/route';
 import { createFakeIdp } from './fake-idp';
@@ -100,6 +100,89 @@ describe('G2: sign-out revokes the session on every device', () => {
       h.app.db.system.revokeSessions = original;
     }
     expect((await me(live.cookie)).status).toBe(200);
+  });
+});
+
+describe('sessions and sign-out are skew-safe: the database clock and this server clock may differ', () => {
+  let h: ApiHarness;
+  beforeAll(async () => {
+    h = await startHarness({ idp: true });
+  });
+  afterAll(async () => {
+    await h.close();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const me = (cookie: string) => call(meGet, '/api/me', { cookie });
+
+  // offset is what is added to this server's clock: +5 min means the web clock is ahead of the database
+  // (the database is 5 minutes behind), -5 min that the database is 5 minutes ahead of the web server.
+  it.each([
+    ['the web clock is 5 minutes ahead of the database', 300_000],
+    ['the web clock is 5 minutes behind the database', -300_000],
+  ])(
+    '%s: sign-in works, sign-out kills the copied cookie, the next sign-in works at once',
+    async (_name, offset) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + offset);
+      const user = {
+        sub: `skew-${offset}`,
+        email: `skew${offset > 0 ? 'a' : 'b'}@example.com`,
+        emailVerified: true,
+      };
+
+      const first = await h.signIn(user);
+      expect(first.cookie).not.toBe('');
+      expect((await me(first.cookie)).status).toBe(200);
+      const copy = first.cookie; // a copy of the cookie on another device
+
+      const out = await call(logoutPost, '/api/auth/logout', {
+        method: 'POST',
+        cookie: first.cookie,
+      });
+      expect(out.status).toBe(303);
+      expect((await me(copy)).status).toBe(401);
+
+      // Straight away, no waiting: the new session is not "before" the cut-off.
+      const again = await h.signIn(user);
+      expect(again.cookie).not.toBe('');
+      expect((await me(again.cookie)).status).toBe(200);
+      expect((await me(copy)).status).toBe(401);
+
+      // And signing out of the new one works the same way, repeatedly.
+      await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: again.cookie });
+      expect((await me(again.cookie)).status).toBe(401);
+      const third = await h.signIn(user);
+      expect((await me(third.cookie)).status).toBe(200);
+    },
+  );
+
+  it('the cut-off is never in the future of the database clock, whatever the presented session says', async () => {
+    const u = await h.signIn({
+      sub: 'skew-cutoff',
+      email: 'skew.cutoff@example.com',
+      emailVerified: true,
+    });
+    const value = u.cookie
+      .split('; ')
+      .find((c) => c.startsWith(h.names.session))
+      ?.split('=')[1];
+    const session = readSession(value, [h.sessionSecret], new Date(), 600);
+    expect(session).not.toBeNull();
+    const userId = (session as { userId: string }).userId;
+    // A hostile or confused caller passing an issue time a day ahead must not move the cut-off past "now".
+    await h.db.system.revokeSessions(userId, Date.now() + 86_400_000);
+    const after = await h.db.system.databaseTimeMs();
+    const cutoff = (await h.db.system.getUser(userId))?.sessionsValidAfterMs as number;
+    expect(cutoff).toBeLessThanOrEqual(after);
+    const next = await h.signIn({
+      sub: 'skew-cutoff',
+      email: 'skew.cutoff@example.com',
+      emailVerified: true,
+    });
+    expect((await me(next.cookie)).status).toBe(200);
   });
 });
 
