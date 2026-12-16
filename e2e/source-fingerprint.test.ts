@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'tt-fingerprint-'));
   await put('package.json', '{}');
   await put('package-lock.json', '{}');
+  await put('packages/core/package.json', '{}');
   await put('tsconfig.base.json', '{}');
   await put('apps/web/app/page.tsx', 'export default 1;');
   await put('packages/core/src/index.ts', 'export {};');
@@ -37,6 +39,7 @@ describe('P2-005: the build stamp detects a stale build', () => {
       ['packages/core/src/index.ts', 'export const x = 1;'],
       ['db/migrations/0001_a.sql', 'select 2;'],
       ['package-lock.json', '{"a":1}'],
+      ['packages/core/package.json', '{"a":1}'],
     ] as const) {
       const before = await sourceFingerprint(root);
       await put(rel, content);
@@ -64,5 +67,70 @@ describe('P2-005: the build stamp detects a stale build', () => {
     expect(staleBuildProblem(null, 'abc')).toMatch(/no build stamp.*npm run build/);
     expect(staleBuildProblem('{not json', 'abc')).toMatch(/unreadable.*npm run build/);
     expect(staleBuildProblem('{}', 'abc')).toMatch(/STALE/);
+  });
+});
+
+describe('the build stamp in a git checkout hashes the tracked files only', () => {
+  let repo: string;
+  const write = async (rel: string, content: string): Promise<void> => {
+    await mkdir(path.dirname(path.join(repo, rel)), { recursive: true });
+    await writeFile(path.join(repo, rel), content);
+  };
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+  };
+
+  beforeAll(async () => {
+    repo = await mkdtemp(path.join(tmpdir(), 'tt-fingerprint-git-'));
+    for (const [rel, content] of [
+      ['package.json', '{}'],
+      ['package-lock.json', '{}'],
+      ['tsconfig.base.json', '{}'],
+      ['packages/core/package.json', '{}'],
+      ['apps/web/app/page.tsx', 'export default 1;'],
+      ['packages/core/src/index.ts', 'export {};'],
+      ['db/migrations/0001_a.sql', 'select 1;'],
+    ] as const) {
+      await write(rel, content);
+    }
+    git('init', '-q');
+    git('add', '-A');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('ignores untracked files under the roots (notes, editor leftovers, scratch output)', async () => {
+    const before = await sourceFingerprint(repo);
+    await write('apps/web/lib/scratch-notes.ts', 'junk');
+    await write('packages/core/src/.swp', 'junk');
+    await write('db/migrations/0002_wip.sql', 'select 2;');
+    expect(await sourceFingerprint(repo)).toBe(before);
+  });
+
+  it('changes when a tracked file, packages/core/package.json or the lockfile changes, or a file is added to git', async () => {
+    for (const [rel, content] of [
+      ['apps/web/app/page.tsx', 'export default 2;'],
+      ['packages/core/package.json', '{"a":1}'],
+      ['package-lock.json', '{"b":1}'],
+    ] as const) {
+      const before = await sourceFingerprint(repo);
+      await write(rel, content);
+      expect(await sourceFingerprint(repo), rel).not.toBe(before);
+    }
+    const before = await sourceFingerprint(repo);
+    git('add', 'db/migrations/0002_wip.sql');
+    expect(await sourceFingerprint(repo)).not.toBe(before);
+  });
+
+  it('still skips tests and build output that are tracked', async () => {
+    await write('apps/web/lib/z.test.ts', 'test');
+    await write('apps/web/.next/trace', 'built');
+    git('add', '-f', 'apps/web/lib/z.test.ts', 'apps/web/.next/trace');
+    const before = await sourceFingerprint(repo);
+    await write('apps/web/lib/z.test.ts', 'test 2');
+    await write('apps/web/.next/trace', 'built 2');
+    expect(await sourceFingerprint(repo)).toBe(before);
   });
 });
