@@ -303,7 +303,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     );
   });
 
-  test('P1-06: TT_ENV=production refuses a database URL without sslmode=verify-full or verify-ca', async () => {
+  test('P1-06: TT_ENV=production refuses a database URL without sslmode=verify-full', async () => {
     const r = await start({
       AUTH_ISSUER: COGNITO,
       DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=require',
