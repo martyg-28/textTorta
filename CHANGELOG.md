@@ -146,6 +146,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Audit fix round (D1 to D9). With a database that accepts connections and never answers, `/api/ready` answers 503
+  within its 2 s budget even on the first request (the application is built inside the budget), and an API route
+  answers 503 `service_unavailable` with `Retry-After` instead of a 500; a failed start is not kept. The
+  `readiness check failed` and `sign-in failed` log lines carry `request_id`. `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM`
+  and `DB_CONNECTION_TIMEOUT_MS` accept plain decimal integers only (an empty, blank, padded, exponent or hex value
+  is refused when the variable is set), and a whitespace-only required variable is reported as missing. Action pin
+  comments in `.github/workflows/ci.yml` name the exact version (`# v4.4.0`). `system_revoke_sessions` is tested with
+  NaN, infinite, huge and NULL arguments (migration `0015` already ignores the argument). A body over 16 KiB (a
+  declared `Content-Length`, or a chunked body past Next.js's 32 KiB buffer) is a 413 `payload_too_large`, not a
+  400; the slow-trickle limit is documented as a load balancer duty. Phone redaction also reads Arabic-Indic and
+  Devanagari (any Unicode decimal) digits, U+2010 to U+2015, U+2212 and `/` as separators, and ignores zero-width
+  characters.
 - Landing page `?error=` handling: only the four known sign-in error codes produce a message. `__proto__`,
   `constructor`, `toString`, `hasOwnProperty` and repeated `?error=a&error=b` no longer return a 500 or an empty alert
   (own-property lookup instead of the prototype chain).

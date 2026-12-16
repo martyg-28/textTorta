@@ -36,8 +36,8 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 
 ## Test counts
 
-At the commit that adds this section: `npm test` runs 79 Vitest files with 1,560 tests (1,559 pass, 1 is an
-expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 9 spec files and 79 tests (one is the expected-failure TRACE case). Counts drift with every change: re-run
+At the commit that adds this section: `npm test` runs 81 Vitest files with 1,598 tests (1,597 pass, 1 is an
+expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 9 spec files and 80 tests (one is the expected-failure TRACE case). Counts drift with every change: re-run
 the commands instead of trusting this paragraph.
 
 ## Engineering standards E1 to E13

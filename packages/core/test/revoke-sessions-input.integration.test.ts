@@ -50,13 +50,15 @@ describe('system_revoke_sessions with hostile second arguments', () => {
     await withClient(t.systemUrl, async (c) => {
       await c.query('select system_revoke_sessions($1)', [user.userId]);
       const read = (): Promise<number> =>
-        withClient(t.ownerUrl, async (o) =>
-          (
-            await o.query<{ v: Date }>(
-              'select sessions_valid_after as v from users where id = $1',
-              [user.userId],
-            )
-          ).rows[0]!.v.getTime(),
+        withClient(
+          t.ownerUrl,
+          async (o) =>
+            (
+              await o.query<{ v: Date }>(
+                'select sessions_valid_after as v from users where id = $1',
+                [user.userId],
+              )
+            ).rows[0]?.v.getTime() ?? Number.NaN,
         );
       const first = await read();
       await c.query(`select system_revoke_sessions($1, '-Infinity'::double precision)`, [
