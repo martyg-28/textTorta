@@ -113,6 +113,10 @@ export const runtimeConfigSchema = z
     DATABASE_URL_SYSTEM: runtimePostgresUrl,
     /** How long a request waits for a pooled database connection before failing with a retryable 503. */
     DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+    /** Largest number of connections in the `tt_app` pool (tenant work). Per process. */
+    DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(10),
+    /** Largest number of connections in the `tt_system` pool (sign-in, sessions, invites). Per process. */
+    DB_POOL_MAX_SYSTEM: z.coerce.number().int().min(1).max(200).default(10),
   })
   .superRefine((env, ctx) => {
     // Plain-text database connections are for development and tests only: in production the credentials and

@@ -38,6 +38,8 @@ async function create(): Promise<App> {
   const logger = createLogger({ level: runtime.LOG_LEVEL });
   const db = await createDatabase(runtime, {
     connectionTimeoutMs: runtime.DB_CONNECTION_TIMEOUT_MS,
+    max: runtime.DB_POOL_MAX,
+    maxSystem: runtime.DB_POOL_MAX_SYSTEM,
   });
   return {
     runtime,

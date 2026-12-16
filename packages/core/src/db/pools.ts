@@ -94,6 +94,8 @@ export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 export interface PoolOptions extends TenantTimeouts {
   /** Maximum connections per pool (default 10). */
   max?: number;
+  /** Maximum connections of the system pool when it should differ from `max`. */
+  maxSystem?: number;
   /**
    * How long a caller waits for a pooled connection (a free one, or a new one to be made) before failing with
    * DatabaseUnavailableError instead of hanging (default 5 000 ms). Applies to both pools.
@@ -174,12 +176,15 @@ export interface Database {
 export const POSTURE_RECHECK_MS = 30_000;
 export const DEFAULT_PING_TIMEOUT_MS = 2_000;
 
-function makePool(connectionString: string, options: PoolOptions): pg.Pool {
+function makePool(connectionString: string, options: PoolOptions, max = options.max): pg.Pool {
   const connectionTimeoutMillis = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
   if (!Number.isInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1) {
     throw new RangeError('connectionTimeoutMs must be a positive integer');
   }
-  const pool = new pg.Pool({ connectionString, max: options.max ?? 10, connectionTimeoutMillis });
+  const size = max ?? 10;
+  if (!Number.isInteger(size) || size < 1)
+    throw new RangeError('the pool size must be a positive integer');
+  const pool = new pg.Pool({ connectionString, max: size, connectionTimeoutMillis });
   // An error on an idle pooled client must not crash the process; the pool discards that client.
   pool.on('error', () => undefined);
   return pool;
@@ -384,8 +389,18 @@ export async function createDatabase(
   if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const defaults = resolveTenantTimeouts(options);
   const groups = options.groupRoles ?? DEFAULT_GROUP_ROLES;
+  // Validated before the first pool exists, so a bad size cannot leave a pool open.
+  for (const size of [options.max, options.maxSystem]) {
+    if (size !== undefined && (!Number.isInteger(size) || size < 1)) {
+      throw new RangeError('the pool size must be a positive integer');
+    }
+  }
   const app = makePool(config.DATABASE_URL, options);
-  const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
+  const systemPool = makePool(
+    config.DATABASE_URL_SYSTEM,
+    options,
+    options.maxSystem ?? options.max,
+  );
   try {
     const [appPosture, systemPosture] = await Promise.all([
       readPosture(app),

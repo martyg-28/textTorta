@@ -79,6 +79,8 @@ describe('config', () => {
       ...valid,
       LOG_LEVEL: 'info',
       DB_CONNECTION_TIMEOUT_MS: 5000,
+      DB_POOL_MAX: 10,
+      DB_POOL_MAX_SYSTEM: 10,
     });
   });
 
@@ -142,6 +144,22 @@ describe('config', () => {
     expect(loadOwnerConfig({ DATABASE_URL_OWNER: 'postgres://o:p@h/db' })).toEqual({
       DATABASE_URL_OWNER: 'postgres://o:p@h/db',
     });
+  });
+});
+
+describe('ARC-02: pool sizes come from validated variables', () => {
+  it('default to 10 each, are configurable and bounded to 1..200', () => {
+    expect(loadRuntimeConfig(valid)).toMatchObject({ DB_POOL_MAX: 10, DB_POOL_MAX_SYSTEM: 10 });
+    expect(
+      loadRuntimeConfig({ ...valid, DB_POOL_MAX: '25', DB_POOL_MAX_SYSTEM: '3' }),
+    ).toMatchObject({ DB_POOL_MAX: 25, DB_POOL_MAX_SYSTEM: 3 });
+    for (const name of ['DB_POOL_MAX', 'DB_POOL_MAX_SYSTEM']) {
+      for (const bad of ['0', '-1', '201', '1.5', 'many', '1e2x']) {
+        expect(() => loadRuntimeConfig({ ...valid, [name]: bad }), `${name}=${bad}`).toThrow(
+          new RegExp(`${name}: invalid`),
+        );
+      }
+    }
   });
 });
 
