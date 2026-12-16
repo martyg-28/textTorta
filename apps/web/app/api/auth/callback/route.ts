@@ -33,10 +33,12 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
       identity.email,
       identity.emailVerified,
     );
+    // The issue time is the database clock, the same clock as the sign-out cut-off (users.sessions_valid_after).
+    const issuedAt = new Date(await app.db.system.databaseTimeMs());
     return redirectTo(flow.returnTo, {
       status: 302,
       cookies: [
-        sessionCookie(app, createSession(app.auth.sessionSecret, user.userId)),
+        sessionCookie(app, createSession(app.auth.sessionSecret, user.userId, issuedAt)),
         clearFlowCookie(app),
         // A selection left by a previous user of this browser must not carry over.
         clearAgencyCookie(app),

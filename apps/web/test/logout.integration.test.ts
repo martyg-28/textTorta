@@ -1,3 +1,4 @@
+import { readSession } from '@texttorta/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as logoutPost } from '../app/api/auth/logout/route';
@@ -41,6 +42,18 @@ describe('G2: sign-out revokes the session on every device', () => {
     expect(fresh.cookie).not.toBe('');
     expect((await me(fresh.cookie)).status).toBe(200);
     expect((await me(old.cookie)).status).toBe(401);
+  });
+
+  it('SEC-03: the issue time of a new session is read from the database clock (the clock of the sign-out cut-off)', async () => {
+    const signedIn = await h.signIn(USER);
+    const value = signedIn.cookie
+      .split('; ')
+      .find((c) => c.startsWith(h.names.session))
+      ?.split('=')[1];
+    const session = readSession(value, [h.sessionSecret], new Date(Date.now() + 60_000));
+    expect(session).not.toBeNull();
+    const dbNow = await h.db.system.databaseTimeMs();
+    expect(Math.abs(dbNow - (session as { issuedAtMs: number }).issuedAtMs)).toBeLessThan(10_000);
   });
 
   it('signing out is per user: another user keeps their session', async () => {

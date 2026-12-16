@@ -49,8 +49,14 @@ export interface SystemApi {
     emailVerified: boolean;
     sessionsValidAfterMs: number;
   } | null>;
-  /** Revoke every session of the user issued before now (sign-out everywhere). False when no such user. */
-  revokeSessions(userId: string): Promise<boolean>;
+  /**
+   * Revoke every session of the user issued before now (sign-out everywhere). False when no such user. The
+   * cut-off is the database clock, or `sessionIssuedAtMs` when that is later (the issue time sealed in the
+   * session being ended), so a session can never be issued "after" its own sign-out.
+   */
+  revokeSessions(userId: string, sessionIssuedAtMs?: number): Promise<boolean>;
+  /** The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share. */
+  databaseTimeMs(): Promise<number>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
   createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
@@ -156,14 +162,30 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       };
     },
 
-    async revokeSessions(userId) {
+    async revokeSessions(userId, sessionIssuedAtMs) {
+      const notBefore =
+        sessionIssuedAtMs !== undefined && Number.isFinite(sessionIssuedAtMs)
+          ? sessionIssuedAtMs
+          : null;
       const rows = await call<{ revoked: boolean }>(
         pool,
         timeouts,
-        'select system_revoke_sessions($1) as revoked',
-        [userId],
+        'select system_revoke_sessions($1, $2::float8) as revoked',
+        [userId, notBefore],
       );
       return rows[0]?.revoked === true;
+    },
+
+    async databaseTimeMs() {
+      const rows = await call<{ ms: number | string }>(
+        pool,
+        timeouts,
+        'select (extract(epoch from clock_timestamp()) * 1000)::float8 as ms',
+        [],
+      );
+      const ms = Number(rows[0]?.ms);
+      if (!Number.isFinite(ms)) throw new Error('the database returned no time');
+      return ms;
     },
 
     async listMemberships(userId) {
