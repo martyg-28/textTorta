@@ -4,8 +4,16 @@ import type { App } from './app';
 export const READY_TIMEOUT_MS = 2_000;
 /** How long a finished probe's answer is reused (one probe per second per process, however many callers). */
 export const READY_CACHE_MS = 1_000;
-/** The largest difference between the database clock and this server's clock that still counts as ready. */
-export const MAX_CLOCK_SKEW_MS = 30_000;
+/** A difference between the database clock and this server's clock above this is logged (once a minute). */
+export const WARN_CLOCK_SKEW_MS = 30_000;
+/**
+ * The largest difference that still counts as ready. Sessions tolerate an issue time 10 minutes ahead of this
+ * server's clock (SESSION_ISSUE_SKEW_SECONDS); past 9 minutes sign-ins would start to be refused, so only then is
+ * the process taken out of rotation. Below it a skew is a warning, not an outage.
+ */
+export const MAX_CLOCK_SKEW_MS = 9 * 60_000;
+/** The skew warning is written at most this often per process. */
+export const SKEW_WARN_INTERVAL_MS = 60_000;
 
 interface Probe {
   app: App;
@@ -18,10 +26,12 @@ interface Probe {
 }
 
 let probe: Probe | undefined;
+let lastSkewWarning: number | undefined;
 
-/** Forget the cached answer (tests only). */
+/** Forget the cached answer and the skew-warning rate limit (tests only). */
 export function resetReadiness(): void {
   probe = undefined;
+  lastSkewWarning = undefined;
 }
 
 export const logLine = (
@@ -46,15 +56,20 @@ async function runProbe(
     const before = now();
     const databaseMs = await app.db.system.databaseTimeMs(timeoutMs);
     const skewMs = databaseMs - (before + now()) / 2;
-    if (Math.abs(skewMs) > MAX_CLOCK_SKEW_MS) {
-      // Sessions are issued on the database clock and checked against this one: a large gap is an operator
-      // problem to fix (NTP), and it must be visible, not a silent sign-in problem.
-      logLine('warn', 'readiness: the database clock and this server clock disagree', {
-        ...ids,
-        clock_skew_seconds: Math.round(skewMs / 100) / 10,
-        max_skew_seconds: MAX_CLOCK_SKEW_MS / 1000,
-      });
-      return false;
+    if (Math.abs(skewMs) > WARN_CLOCK_SKEW_MS) {
+      // Sessions are issued on the database clock and checked against this one: a gap is an operator problem to
+      // fix (NTP) and must be visible, not a silent sign-in problem. Logged at most once a minute.
+      const at = now();
+      if (lastSkewWarning === undefined || at - lastSkewWarning >= SKEW_WARN_INTERVAL_MS) {
+        lastSkewWarning = at;
+        logLine('warn', 'readiness: the database clock and this server clock disagree', {
+          ...ids,
+          clock_skew_seconds: Math.round(skewMs / 100) / 10,
+          warn_skew_seconds: WARN_CLOCK_SKEW_MS / 1000,
+          max_skew_seconds: MAX_CLOCK_SKEW_MS / 1000,
+        });
+      }
+      if (Math.abs(skewMs) > MAX_CLOCK_SKEW_MS) return false;
     }
     return true;
   } catch (error) {

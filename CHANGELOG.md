@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Clock-skew gate: `/api/ready` logs a warning (at most once a minute) from 30 s of difference between the database
+  and web clocks and answers 503 only past 9 minutes, close to the 10-minute session allowance.
 - Server-rendered pages are counted as in flight for their data access (`getViewer`, the team page reads, the
   invite lookup), so a SIGTERM during a render does not close the database pools between its queries.
 - Readiness probes have a bound of their own: the probe's queries carry a client-side `query_timeout` equal to the
