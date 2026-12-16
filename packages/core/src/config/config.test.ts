@@ -241,6 +241,54 @@ describe('ARC-02: pool sizes come from validated variables', () => {
   });
 });
 
+describe('D5: numeric variables are plain decimal integers, and set means set', () => {
+  const numerics = ['DB_POOL_MAX', 'DB_POOL_MAX_SYSTEM', 'DB_CONNECTION_TIMEOUT_MS'];
+
+  it.each(numerics)(
+    '%s refuses empty, whitespace-only, padded, exponent, hex and signed values',
+    (name) => {
+      for (const bad of [
+        '',
+        ' ',
+        '\t',
+        ' 7 ',
+        '7 ',
+        ' 7',
+        '1e1',
+        '0x10',
+        '+7',
+        '-7',
+        '7.0',
+        '1_0',
+      ]) {
+        expect(
+          () => loadRuntimeConfig({ ...valid, [name]: bad }),
+          `${name}=${JSON.stringify(bad)}`,
+        ).toThrow(new RegExp(`${name}: invalid`));
+      }
+    },
+  );
+
+  it.each(numerics)('%s unset takes the default and a plain integer is accepted', (name) => {
+    expect(() => loadRuntimeConfig(valid)).not.toThrow();
+    expect(loadRuntimeConfig({ ...valid, [name]: '150' })).toMatchObject({ [name]: 150 });
+    expect(loadRuntimeConfig({ ...valid, [name]: '0150' })).toMatchObject({ [name]: 150 });
+  });
+
+  it('an unset variable is the default even when the key is present with undefined', () => {
+    expect(loadRuntimeConfig({ ...valid, DB_POOL_MAX: undefined })).toMatchObject({
+      DB_POOL_MAX: 10,
+    });
+  });
+
+  it('a whitespace-only required variable is reported as missing', () => {
+    expect(() => loadRuntimeConfig({ ...valid, DATABASE_URL: '   ' })).toThrow(
+      /DATABASE_URL: missing/,
+    );
+    expect(() => loadRuntimeConfig({ ...valid, TT_ENV: '\t' })).toThrow(/TT_ENV: missing/);
+  });
+});
+
 describe('config database URL shape', () => {
   const base = { TT_ENV: 'test' };
 

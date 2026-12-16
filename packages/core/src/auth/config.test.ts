@@ -414,6 +414,17 @@ describe('authentication config validation', () => {
     expect(issuesOf(without).join()).toContain('SESSION_SECRET: missing');
   });
 
+  it('D5: a whitespace-only required variable is reported as missing', () => {
+    for (const blank of [' ', '   ', '\t', ' \n ']) {
+      expect(issuesOf({ ...dev, AUTH_CLIENT_ID: blank }).join()).toContain(
+        'AUTH_CLIENT_ID: missing',
+      );
+      expect(issuesOf({ ...dev, SESSION_SECRET: blank }).join()).toContain(
+        'SESSION_SECRET: missing',
+      );
+    }
+  });
+
   it('treats AUTH_CLIENT_SECRET as optional', () => {
     expect(loadAuthConfig(dev).clientSecret).toBeUndefined();
     expect(loadAuthConfig({ ...dev, AUTH_CLIENT_SECRET: 's3cret' }).clientSecret).toBe('s3cret');

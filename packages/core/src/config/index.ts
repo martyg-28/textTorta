@@ -141,6 +141,26 @@ function requireTlsInProduction(
   }
 }
 
+/**
+ * The numeric environment variables. They accept plain decimal digits only (no sign, spaces, exponent, hex or
+ * fraction: `Number(' 7 ')`, `Number('1e1')` and `Number('0x10')` would all be quietly accepted by a coercion),
+ * and when one is set to an empty or whitespace-only value that is an error, not a request for the default.
+ */
+export const NUMERIC_ENV_VARS = [
+  'DB_CONNECTION_TIMEOUT_MS',
+  'DB_POOL_MAX',
+  'DB_POOL_MAX_SYSTEM',
+] as const;
+
+function decimalInt(min: number, max: number, fallback: number) {
+  return z
+    .string()
+    .regex(/^[0-9]+$/, 'must be a plain decimal integer (digits only)')
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max))
+    .default(fallback);
+}
+
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
   for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
 });
@@ -159,11 +179,11 @@ export const runtimeConfigSchema = z
     DATABASE_URL: runtimePostgresUrl,
     DATABASE_URL_SYSTEM: runtimePostgresUrl,
     /** How long a request waits for a pooled database connection before failing with a retryable 503. */
-    DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+    DB_CONNECTION_TIMEOUT_MS: decimalInt(100, 120_000, 5_000),
     /** Largest number of connections in the `tt_app` pool (tenant work). Per process. */
-    DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(10),
+    DB_POOL_MAX: decimalInt(1, 200, 10),
     /** Largest number of connections in the `tt_system` pool (sign-in, sessions, invites). Per process. */
-    DB_POOL_MAX_SYSTEM: z.coerce.number().int().min(1).max(200).default(10),
+    DB_POOL_MAX_SYSTEM: decimalInt(1, 200, 10),
   })
   .superRefine((env, ctx) => {
     // Plain-text database connections are for development and tests only: in production the credentials and
@@ -230,10 +250,14 @@ export type Env = Readonly<Record<string, string | undefined>>;
  * by name. Offending values are never echoed, because they may be secrets.
  */
 export function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.output<S> {
-  // Empty strings count as unset so that `FOO=` in a .env file is reported as missing.
+  // Empty and whitespace-only strings count as unset so that `FOO=` in a .env file is reported as missing...
+  // except for the numeric variables (NUMERIC_ENV_VARS): setting one to nothing is a mistake to refuse, not a
+  // request for the default.
+  const numeric: readonly string[] = NUMERIC_ENV_VARS;
   const cleaned: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && value !== '') cleaned[key] = value;
+    if (value === undefined) continue;
+    if (value.trim() !== '' || numeric.includes(key)) cleaned[key] = value;
   }
   const result = schema.safeParse(cleaned);
   if (result.success) return result.data;
