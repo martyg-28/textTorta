@@ -2,6 +2,7 @@ import {
   RETRYABLE_CODES,
   isAuthError,
   isDatabaseUnavailable,
+  isStatementTimeout,
   isDomainError,
   type DomainErrorCode,
 } from '@texttorta/core';
@@ -14,6 +15,7 @@ export const ERROR_CODES = [
   'payload_too_large',
   'internal_error',
   'service_unavailable',
+  'database_timeout',
   'auth_failed',
 ] as const;
 export type HttpErrorCode = DomainErrorCode | (typeof ERROR_CODES)[number];
@@ -121,6 +123,14 @@ export function describeError(error: unknown): HttpErrorInfo {
       code: 'service_unavailable',
       message: 'The service is busy. Try again.',
       retryAfter: 1,
+    };
+  }
+  if (isStatementTimeout(error)) {
+    // No Retry-After: the same request would very likely run into the same limit.
+    return {
+      status: 503,
+      code: 'database_timeout',
+      message: 'The request took too long. Try again later.',
     };
   }
   if (error instanceof ZodError) {
