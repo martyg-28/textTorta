@@ -195,18 +195,18 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     expect(await found(team, 'ohara')).toEqual([]);
   });
 
-  it('F6: migrating 0015 to 0016 refolds rows that were already stored, so they are found', async () => {
+  it('F6: migrating 0017 to 0018 refolds rows that were already stored, so they are found', async () => {
     const src = path.resolve(__dirname, '../../../db/migrations');
     const dir = await mkdtemp(path.join(tmpdir(), 'tt-mig15-'));
     dirs.push(dir);
     await mkdir(dir, { recursive: true });
-    for (const f of (await readdir(src)).filter((n) => n < '0016')) {
+    for (const f of (await readdir(src)).filter((n) => n < '0018')) {
       await copyFile(path.join(src, f), path.join(dir, f));
     }
     const mig = await createTestDatabase();
     dbs.push(mig);
     const first = await migrate({ databaseUrl: mig.url, dir });
-    expect(first.applied.at(-1)).toBe('0015_contact_search.sql');
+    expect(first.applied.at(-1)).toBe('0017_contact_search.sql');
     const ids = await withClient(mig.url, async (c) => {
       const u = await c.query<{ id: string }>(
         `insert into users (auth_subject, email) values ('sub-f6', 'f6@example.test') returning id`,
@@ -241,7 +241,7 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     }).catch(() => -1);
     expect(before).toBe(1);
     const second = await migrate({ databaseUrl: mig.url, dir: src });
-    expect(second.applied).toEqual(['0016_contact_search_bounded.sql']);
+    expect(second.applied).toEqual(['0018_contact_search_bounded.sql']);
     const after = await withClient(mig.url, async (c) => {
       await c.query('begin');
       await c.query(

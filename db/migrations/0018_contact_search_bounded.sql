@@ -5,7 +5,7 @@
 -- 1. internal_actor_access() (0003) and therefore every function and policy that asks it who is acting:
 --    a malformed app.user_id or app.agency_id (for example 'zzz') used to raise 22P02 from the cast; it now
 --    answers NULL, which every caller already treats as "not allowed" (forbidden), failing closed.
--- 2. contact_fold() (0013) gains NFKC (fullwidth and ligature forms fold to plain letters: "ＳＭＩＴＨ" is
+-- 2. contact_fold() (0015) gains NFKC (fullwidth and ligature forms fold to plain letters: "ＳＭＩＴＨ" is
 --    "smith") and maps the typographic apostrophes U+2018, U+2019, U+02BC and U+FF07 to the ASCII one. It stays
 --    IMMUTABLE. The search document is a generated column, so its stored values come from the OLD function
 --    until the column is rebuilt: this migration drops and re-adds it (a table rewrite, once), which also

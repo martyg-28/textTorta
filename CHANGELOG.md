@@ -9,12 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Contacts (issue #8, M2a). Migrations `0013` and `0014`: the `contacts` table with forced row-level security and
+- Contacts (issue #8, M2a). Migrations `0015` and `0016`: the `contacts` table with forced row-level security and
   the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
   The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
   `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
   `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
-  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migration `0015`) is the
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migration `0017`) is the
   `SECURITY DEFINER` function `app_contact_search` over a generated search document with a trigram GIN index: substring and
   mid-word matching, case folding in SQL, exact matches first, a total order with a keyset cursor, `query_too_short` under
   2 characters, `truncated` past 10,000 text matches; phone and email prefixes use btree indexes. It is `POST
@@ -53,7 +53,7 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
 
 ### Fixed
 
-- Fix round (F1-F8). Migration `0016`: the text search no longer ranks every match before the cap (the CI timing failure,
+- Fix round (F1-F8). Migration `0018`: the text search no longer ranks every match before the cap (the CI timing failure,
   214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
   recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
   `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed

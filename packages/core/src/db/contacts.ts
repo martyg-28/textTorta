@@ -16,7 +16,7 @@ import type { TenantClient } from './pools';
  * agency and the actor from the tenant context and re-check the role.
  *
  * The listing is a keyset query on an index that matches its order. A search is app_contact_search, a
- * SECURITY DEFINER function (migration 0015): the application role cannot use the trigram index itself
+ * SECURITY DEFINER function (migration 0017): the application role cannot use the trigram index itself
  * (LIKE is not leakproof under row-level security), so the function does it, for the caller's agency only.
  * See tenancy-contacts-scale.integration.test.ts for what a page costs at 200,000 rows.
  */

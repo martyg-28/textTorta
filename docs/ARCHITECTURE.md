@@ -254,7 +254,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 
 ## 6. Contacts, import, research
 
-- `contacts` (M2a, migrations `0013` to `0015`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
+- `contacts` (M2a, migrations `0015` to `0017`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
   `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
   again). Name, email, company, region (a US state or territory code) and `source` (`manual`, `import`,
   `research_promotion` or `inbound`, passed by the calling service to `app_contact_create` and restricted to that list; the
@@ -291,7 +291,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   applies; what was typed never appears in a URL, so not in access logs, history or referrers). `GET .../contacts` is the
   plain listing, newest first, with `cursor` and `limit` only; it refuses `q` and any unknown or repeated parameter with a
   message that says what is wrong. The page size is at most 100 and there is no total count (it would not scale).
-  What a query means (decided in SQL by `app_contact_search`, migration `0015`):
+  What a query means (decided in SQL by `app_contact_search`, migration `0017`):
   - a query of digits and phone punctuation with at least 3 digits (after one leading country code 1) is a **phone
     prefix**: a btree range scan on `(agency_id, phone_e164 text_pattern_ops)`, the same index as the uniqueness check;
     with fewer than 7 digits the digits also match the text fields (a company "2024 Roofing"), after the phone matches;
@@ -322,11 +322,11 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   read-only system actor; anyone else gets `forbidden`). Every statement filters `agency_id` and `deleted_at IS NULL`
   itself, it returns only values from columns `tt_app` can already read (never the search document), it contains no write,
   and it builds no SQL from its input. The search document is one generated column, `search_doc`; `search_key` (migration
-  `0016`) is the same text with field marks as spaces and every other non-alphanumeric removed, because `pg_trgm` treats all
+  `0018`) is the same text with field marks as spaces and every other non-alphanumeric removed, because `pg_trgm` treats all
   punctuation as a word boundary, which made "starts a word" no more selective than a substring. The GIN index is
   `(agency_id, search_key gin_trgm_ops)` (`btree_gin` for the agency column) and `search_doc` is what every match is finally
   checked against. A malformed `app.user_id` or `app.agency_id` is `forbidden` (`internal_actor_access` answers NULL).
-- **Bounded text search (migration `0016`).** The first design tiered and sorted every match before the 10,000 cap, on every
+- **Bounded text search (migration `0018`).** The first design tiered and sorted every match before the 10,000 cap, on every
   page: 214 ms in CI for a term in every row. Now each tier is fetched on its own, in tier order, and fetching stops when
   the cap is filled. A sample of the newest 1,000 contacts decides how: a tier that holds one row in ten or whose trigram
   condition passes one in ten is walked newest first on `contacts_agency_created_id_idx` and stopped at the first rows
