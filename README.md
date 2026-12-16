@@ -86,8 +86,10 @@ control characters (add `sslrootcert` when the server certificate is not signed 
 accepted), the issuer must be an Amazon Cognito user pool and the process refuses to start otherwise, listing every
 problem it found.
 
-`/api/ready` is for the load balancer and the deployment gate: it is unauthenticated and queries the database, so do
-not route it on the public listener.
+`/api/health` is liveness: the container or orchestrator uses it to decide whether to restart the process; it has no
+dependencies. `/api/ready` is readiness: the load balancer polls it to decide whether to send traffic (it answers 503
+while the database is unusable and as soon as a shutdown drain begins), and the deployment gate uses it too. It is
+unauthenticated and queries the database, so do not route it on the public listener.
 
 **Deploy order.** Run `npm run db:migrate` BEFORE deploying new code. New code calls `system_revoke_sessions($1,$2)`
 and `system_create_agency($1..$4)`, which only exist after migrations `0013` and `0014`; the previous release keeps

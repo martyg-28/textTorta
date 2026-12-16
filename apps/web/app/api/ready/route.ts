@@ -18,11 +18,11 @@ const unavailable = (requestId: string): Response =>
  * (`select 1`), the role posture of both logins and that the database clock and this server's clock agree
  * (see lib/readiness.ts). 200 `{status:"ready"}` or 503 `{status:"unavailable"}`; never a reason, a host name or
  * an error text. 503 as soon as a shutdown signal has been handled, so the load balancer stops sending traffic
- * while requests that are already running finish. `/api/health` stays the liveness probe (no dependencies).
+ * while requests that are already running finish. `/api/health` stays the liveness probe (the orchestrator's restart decision; no dependencies).
  * No session and no body. The probe is single-flight and its answer is cached for a second, so any number of
  * requests cost the database about one probe a second.
  *
- * This endpoint is for the load balancer's health check. It is unauthenticated and does real work, so it should
+ * This endpoint is for the load balancer's health check (traffic routing) and the deployment gate. It is unauthenticated and does real work, so it should
  * not be routed on the public listener: expose it only to the load balancer or the private network.
  */
 export async function GET(): Promise<Response> {
