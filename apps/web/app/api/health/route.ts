@@ -1,4 +1,4 @@
-import { unsupportedMethods } from '../../../lib/http';
+import { unsupportedMethods } from '../../../lib/methods';
 export const dynamic = 'force-dynamic';
 
 export function GET(): Response {
