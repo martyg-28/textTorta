@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { installShutdownHooks } from './shutdown';
 
 describe('installShutdownHooks (QA-06)', () => {
-  it('closes the pools once on SIGTERM and does not exit the process itself', () => {
+  it('begins the shutdown once on SIGTERM and does not exit the process itself', () => {
     const proc = new EventEmitter() as unknown as NodeJS.Process;
     const close = vi.fn(() => Promise.resolve());
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -15,7 +15,7 @@ describe('installShutdownHooks (QA-06)', () => {
     exit.mockRestore();
   });
 
-  it('also closes on SIGINT, and a failing close is logged, not thrown', async () => {
+  it('also begins it on SIGINT, and a failing close is logged, not thrown', async () => {
     const proc = new EventEmitter() as unknown as NodeJS.Process;
     const close = vi.fn(() => Promise.reject(new Error('boom')));
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);

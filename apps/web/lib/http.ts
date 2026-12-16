@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError, isAllowedOrigin, isDomainError, isUuid, type Logger } from '@texttorta/core';
 import { z } from 'zod';
-import { getApp, type App } from './app';
+import { getApp, trackRequest, type App } from './app';
 import { authenticate, type SessionUser } from './auth';
 import { HttpError, describeError, errorResponse, unauthenticated } from './errors';
 
@@ -128,6 +128,8 @@ async function run<P>(
   let app: App | undefined;
   let response: Response;
   let failure: unknown;
+  // Counted from the first line, so a shutdown drain waits for this request before it closes the pools.
+  const finished = trackRequest();
   try {
     app = await getApp();
     const origin = app.auth.appBaseUrl;
@@ -169,6 +171,8 @@ async function run<P>(
   } catch (error) {
     failure = error;
     response = errorResponse(describeError(error));
+  } finally {
+    finished();
   }
   const status = response.status;
   const headers = new Headers(response.headers);

@@ -166,7 +166,8 @@ export interface Database {
   /**
    * Readiness probe: `select 1` on both pools, and the role posture of both logins re-checked (at most once
    * per `POSTURE_RECHECK_MS`, so a burst of probes does no extra work). Rejects (a PostureError, or the
-   * connection error, or a timeout) when the database cannot be used. `timeoutMs` bounds the whole call.
+   * connection error, or a timeout) when the database cannot be used. `timeoutMs` bounds the whole call. Concurrent
+   * calls share one probe, and no new probe starts while an earlier one is still unsettled.
    */
   ping(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
@@ -419,6 +420,7 @@ export async function createDatabase(
     throw error;
   }
   let lastPosture = Date.now();
+  let pingFlight: Promise<void> | undefined;
   return {
     app,
     systemPool,
@@ -444,11 +446,10 @@ export async function createDatabase(
     withTenantNoActor: (agencyId, fn, opts) =>
       withTenantOn(app, agencyId, null, fn, resolveTenantTimeouts(defaults, opts)),
     async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS) {
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new DatabaseUnavailableError()), timeoutMs);
-      });
-      const work = (async () => {
+      // Single flight: callers that arrive while a probe is running share it (its two `select 1` queries and the
+      // posture re-check run once), and a probe that outlives its callers' timeouts is NOT followed by another
+      // one until it has settled, so a stalled database cannot pile queued probes up behind the pool.
+      pingFlight ??= (async () => {
         await Promise.all([app.query('select 1'), systemPool.query('select 1')]);
         if (Date.now() - lastPosture >= POSTURE_RECHECK_MS) {
           const [a, s] = await Promise.all([readPosture(app), readPosture(systemPool)]);
@@ -462,8 +463,15 @@ export async function createDatabase(
           lastPosture = Date.now();
         }
       })();
-      // The losing promise must not become an unhandled rejection.
-      work.catch(() => undefined);
+      const work = pingFlight;
+      const clear = (): void => {
+        if (pingFlight === work) pingFlight = undefined;
+      };
+      work.then(clear, clear);
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DatabaseUnavailableError()), timeoutMs);
+      });
       try {
         await Promise.race([work, timeout]);
       } finally {
