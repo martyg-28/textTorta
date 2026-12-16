@@ -83,11 +83,26 @@ describe('POST /api/agencies', () => {
     });
   });
 
-  it('gives agencies with the same name different addresses', async () => {
+  it('gives agencies with the same name different addresses (two people, or one person on purpose later)', async () => {
     const u = await makeUser(h.db, 'twins');
+    const v = await makeUser(h.db, 'twins-other');
     const one = await create(u.userId, { name: 'Same Name' });
-    const two = await create(u.userId, { name: 'Same Name' });
+    const two = await create(v.userId, { name: 'Same Name' });
     expect([one.status, two.status]).toEqual([201, 201]);
+    expect((one.json as { agencyId: string }).agencyId).not.toBe(
+      (two.json as { agencyId: string }).agencyId,
+    );
+    // Same person, same name, a few seconds apart: one agency (a double click), see P2-007. A chosen address
+    // is never de-duplicated by name.
+    const again = await create(u.userId, { name: 'Same Name' });
+    expect((again.json as { agencyId: string }).agencyId).toBe(
+      (one.json as { agencyId: string }).agencyId,
+    );
+    const chosen = await create(u.userId, { name: 'Same Name', slug: `twins-${Date.now()}` });
+    expect(chosen.status).toBe(201);
+    expect((chosen.json as { agencyId: string }).agencyId).not.toBe(
+      (one.json as { agencyId: string }).agencyId,
+    );
   });
 
   it('ARC-03: a 200-character name is created, a 201-character name is a 400 invalid_input (create and rename)', async () => {

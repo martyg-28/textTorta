@@ -50,6 +50,12 @@ export interface RegisterAgencyInput {
   userId: string;
   name: string;
   slug: string;
+  /**
+   * When above zero, a registration by the same user with the same normalised name within this many seconds
+   * returns that agency instead of creating another (a double submit). Leave unset when the caller chose the
+   * address: it is already unique.
+   */
+  dedupeSeconds?: number;
 }
 
 /** Create an agency with `userId` as its first owner, atomically, with an audit row. */
@@ -62,7 +68,11 @@ export async function registerAgency(db: Database, input: RegisterAgencyInput): 
     throw new DomainError('invalid_input');
   // The database trims all whitespace and enforces the length (invalid_input).
   const name = input.name;
-  return db.system.createAgency({ userId, name, slug: input.slug });
+  const dedupeSeconds = input.dedupeSeconds ?? 0;
+  if (!Number.isInteger(dedupeSeconds) || dedupeSeconds < 0 || dedupeSeconds > 60) {
+    throw new DomainError('invalid_input');
+  }
+  return db.system.createAgency({ userId, name, slug: input.slug, dedupeSeconds });
 }
 
 export interface InviteResult {

@@ -256,10 +256,13 @@ export function unsupportedMethods(
       allow,
     });
   }) as RouteFn;
+  // Marks the handler as a refusal, so a test (or a reader of the module) can tell real methods from these.
+  Object.assign(refuse, { isMethodNotAllowed: true });
   const options: RouteFn = () =>
     Promise.resolve(
       new Response(null, { status: 204, headers: { Allow: allow, 'Cache-Control': 'no-store' } }),
     );
+  Object.assign(options, { isMethodNotAllowed: true });
   return {
     GET: refuse,
     POST: refuse,

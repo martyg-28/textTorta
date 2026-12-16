@@ -58,7 +58,16 @@ export interface SystemApi {
   /** The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share. */
   databaseTimeMs(): Promise<number>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
-  createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
+  /**
+   * Create an agency with the user as owner. With `dedupeSeconds` above zero, an agency this user created with
+   * the same normalised name within that many seconds is returned instead (a double submit).
+   */
+  createAgency(input: {
+    userId: string;
+    name: string;
+    slug: string;
+    dedupeSeconds?: number;
+  }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
   acceptInvite(tokenHash: Buffer, userId: string): Promise<{ agencyId: string; role: Role }>;
 }
@@ -202,12 +211,12 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       }));
     },
 
-    async createAgency({ userId, name, slug }) {
+    async createAgency({ userId, name, slug, dedupeSeconds = 0 }) {
       const rows = await call<{ id: string }>(
         pool,
         timeouts,
-        'select system_create_agency($1, $2, $3) as id',
-        [userId, name, slug],
+        'select system_create_agency($1, $2, $3, $4::int) as id',
+        [userId, name, slug, dedupeSeconds],
       );
       const row = rows[0];
       if (!row) throw new Error('system_create_agency returned no row');
