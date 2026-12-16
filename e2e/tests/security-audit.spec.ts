@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { USERS } from '../support/users';
@@ -128,26 +129,40 @@ test.describe('3.11 and 3.12: CORS, caching and headers on every kind of respons
     expect(directives['script-src']).not.toMatch(/unsafe-inline|unsafe-eval|\*|https?:/);
   });
 
-  // SEC-04 (LOW): the proxy matcher excludes every path that merely STARTS with "favicon.ico" (and the
-  // "." is a wildcard), and next.config.ts adds the fixed headers only to the exact path, so these 404
-  // pages are served with no security header at all. An unsupported method (TRACE) is answered by the
-  // framework with a bare 500 in the same state.
-  test('SEC-04: not-found pages next to /favicon.ico and unsupported methods carry the security headers', async ({
+  // SEC-04 (fixed): the proxy matcher used to exclude every path that merely STARTED with "favicon.ico" (and
+  // the "." was a wildcard), so these 404 pages were served with no security header at all. The exclusions
+  // are exact now.
+  test('SEC-04: not-found pages next to /favicon.ico carry the security headers', async ({
     request,
   }) => {
-    test.fail();
     const responses = [
       await request.get('/favicon.icoXYZ'),
       await request.get('/favicon.ico/x'),
       await request.get('/faviconXico'),
-      await request.fetch('/api/me', { method: 'TRACE' }),
+      await request.get('/_next/staticXYZ'),
+      await request.get('/_next/image?url=%2F&w=64&q=75'),
     ];
     for (const res of responses) {
       for (const [name, value] of Object.entries(HEADERS)) {
         expect(res.headers()[name], `${res.status()} ${res.url()}`).toBe(value);
       }
-      expect(res.status(), res.url()).toBeLessThan(500);
+      expect(res.status(), res.url()).toBe(404);
     }
+  });
+
+  // SEC-04, the TRACE half: Next.js builds a `Request` for the proxy and the runtime refuses the TRACE method
+  // ("'TRACE' HTTP method is unsupported") BEFORE any of our code runs, so the answer is the framework's bare
+  // 500. No matcher can exclude a method, so this cannot be fixed in this application; a reverse proxy or load
+  // balancer in front of it must drop TRACE. Kept as an expected failure that documents the limit.
+  test('SEC-04 (framework limit): an unsupported method (TRACE) is a 500 without the security headers', async ({
+    request,
+  }) => {
+    test.fail();
+    const res = await request.fetch('/api/me', { method: 'TRACE' });
+    for (const [name, value] of Object.entries(HEADERS)) {
+      expect(res.headers()[name], `${res.status()}`).toBe(value);
+    }
+    expect(res.status()).toBeLessThan(500);
   });
 });
 
@@ -164,13 +179,14 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
       `${stackInfo().issuer}/jwks`,
     ]) {
       const res = await request.get(`/_next/image?url=${encodeURIComponent(url)}&w=64&q=75`);
-      expect(res.status(), url).toBe(400);
+      // The optimizer is switched off (images.unoptimized), so the endpoint does not exist: 404 for every url.
+      expect(res.status(), url).toBe(404);
     }
     // A backslash form is read as a path of this application, never as another host: plain 404.
     const local = await request.get(
       `/_next/image?url=${encodeURIComponent('/\\evil.example/x.png')}&w=64&q=75`,
     );
-    expect([400, 404]).toContain(local.status());
+    expect(local.status()).toBe(404);
   });
 
   // SEC-01 (MEDIUM): /_next/image is enabled by default although the application has no optimised image.
@@ -179,15 +195,13 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
   // without neutralising CR or LF. Anyone, unauthenticated, can therefore append arbitrary lines to the
   // structured log, including a well-formed JSON request line with a user id of their choice.
   test('SEC-01: /_next/image does not relay requests to internal routes', async ({ request }) => {
-    test.fail();
     const res = await request.get(`/_next/image?url=${encodeURIComponent('/api/me')}&w=64&q=75`);
     // 401 is the status of /api/me itself, relayed: proof that the internal request was made.
     expect(res.status()).not.toBe(401);
-    expect([400, 404]).toContain(res.status());
+    expect(res.status()).toBe(404);
   });
 
   test('SEC-01: an anonymous request cannot write a forged line into the server log', async () => {
-    test.fail();
     const server = path.resolve(
       import.meta.dirname,
       '../../apps/web/.next/standalone/apps/web/server.js',
@@ -214,8 +228,9 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
         HOSTNAME: '127.0.0.1',
         LOG_LEVEL: 'info',
         // Never connected to: the request below touches no route that needs the database.
-        DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta',
-        DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
+        DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
+        DATABASE_URL_SYSTEM:
+          'postgres://tt_system_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
         AUTH_ISSUER: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz',
         AUTH_CLIENT_ID: 'client',
         AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',
@@ -250,5 +265,45 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
     const lines = output.split('\n');
     // No line of the log may be exactly what the client supplied.
     expect(lines.filter((line) => line === forged)).toEqual([]);
+  });
+});
+
+test.describe('D4: a body over the 32 KiB the framework buffers is 413, not 400', () => {
+  test('declared (Content-Length) and chunked bodies past the limit answer 413 payload_too_large', async ({
+    page,
+  }) => {
+    await signIn(page, USERS.authUser);
+    const body = JSON.stringify({ name: 'x'.repeat(40_000) });
+    const declared = await page.request.post('/api/agencies', {
+      headers: { 'Content-Type': 'application/json' },
+      data: body,
+    });
+    expect([declared.status(), (await declared.json()).error.code]).toEqual([
+      413,
+      'payload_too_large',
+    ]);
+
+    // The same body without a Content-Length (Transfer-Encoding: chunked), as an authenticated session.
+    const { base } = stackInfo();
+    const cookie = (await page.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+    const chunked = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = http.request(
+        `${base}/api/agencies`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie },
+        },
+        (res) => {
+          let text = '';
+          res.on('data', (d: Buffer) => (text += d.toString()));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+        },
+      );
+      req.on('error', reject);
+      req.write(body.slice(0, 20_000));
+      req.end(body.slice(20_000));
+    });
+    expect(chunked.status).toBe(413);
+    expect(JSON.parse(chunked.text).error.code).toBe('payload_too_large');
   });
 });

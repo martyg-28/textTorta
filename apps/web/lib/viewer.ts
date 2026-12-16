@@ -1,6 +1,6 @@
 import { getAgency, isDomainError, type AgencyView, type MembershipSummary } from '@texttorta/core';
 import { headers } from 'next/headers';
-import { getApp, type App } from './app';
+import { getApp, withInFlight, type App } from './app';
 import { authenticate, selectedAgencyId, type SessionUser } from './auth';
 
 export interface Viewer {
@@ -21,7 +21,12 @@ export interface Viewer {
  * request: the session cookie only names the user. The selected-agency cookie is a hint that must match a
  * current membership.
  */
-export async function getViewer(): Promise<Viewer | null> {
+export function getViewer(): Promise<Viewer | null> {
+  // Counted as in flight: a shutdown drain does not close the pools between the queries below.
+  return withInFlight(readViewer);
+}
+
+async function readViewer(): Promise<Viewer | null> {
   const app = await getApp();
   const cookieHeader = (await headers()).get('cookie');
   const user = await authenticate(app, cookieHeader);

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DEFAULT_TENANT_TIMEOUTS,
   RetryableError,
+  StatementTimeoutError,
   TenantTransactionError,
   createDatabase,
   inviteMember,
@@ -195,7 +196,7 @@ describe('F4: timeouts, retryable errors and bounded retry', () => {
     }
   });
 
-  it('a statement that runs too long fails with 57014 (not retryable) and the pool keeps working', async () => {
+  it('a statement that runs too long fails as a StatementTimeoutError caused by 57014 (not retryable) and the pool keeps working', async () => {
     const error = await db
       .withTenant(x.agencyId, x.owner.userId, (c) => c.query('select pg_sleep(2)'), {
         statementTimeoutMs: 100,
@@ -204,8 +205,8 @@ describe('F4: timeouts, retryable errors and bounded retry', () => {
         () => undefined,
         (e: unknown) => e,
       );
-    expect(error).toBeInstanceOf(pg.DatabaseError);
-    expect((error as pg.DatabaseError).code).toBe('57014');
+    expect(error).toBeInstanceOf(StatementTimeoutError);
+    expect(((error as Error).cause as pg.DatabaseError).code).toBe('57014');
     expect(error).not.toBeInstanceOf(RetryableError);
     expect(await db.withTenant(x.agencyId, x.owner.userId, async () => 'fine')).toBe('fine');
   });

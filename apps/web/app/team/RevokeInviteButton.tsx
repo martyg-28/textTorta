@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { api } from '../_components/api';
+import { api, handle } from '../_components/api';
 
 export function RevokeInviteButton({
   agencyId,
@@ -23,14 +23,14 @@ export function RevokeInviteButton({
         className="danger"
         disabled={busy}
         aria-label={`Revoke invitation for ${email}`}
-        onClick={async () => {
+        onClick={handle(async () => {
           setBusy(true);
           setError(null);
           const result = await api('DELETE', `/api/agencies/${agencyId}/invites/${inviteId}`);
           setBusy(false);
           if (result.ok) router.refresh();
           else setError(result.message);
-        }}
+        })}
       >
         Revoke
       </button>

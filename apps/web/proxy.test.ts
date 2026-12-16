@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { proxy } from './proxy';
+import { config, proxy } from './proxy';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -101,6 +101,79 @@ describe('H1: a path that cannot be decoded is a 400 from the proxy, with the he
       '/api/me?x=%zz',
     ]) {
       expect(proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).status, path).toBe(200);
+    }
+  });
+});
+
+describe('SEC-04: the matcher excludes exactly the static files and the favicon', () => {
+  // Next.js anchors the pattern; the same here.
+  const matcher = new RegExp(`^${config.matcher[0] as string}$`);
+  const covered = (path: string): boolean => matcher.test(path);
+
+  it('skips /favicon.ico and /_next/static/<file> only', () => {
+    expect(covered('/favicon.ico')).toBe(false);
+    expect(covered('/_next/static/chunks/app.js')).toBe(false);
+    expect(covered('/_next/static/media/font.woff2')).toBe(false);
+  });
+
+  it.each([
+    '/favicon.icoXYZ',
+    '/favicon.ico/x',
+    '/faviconXico',
+    '/favicon.ico.map',
+    '/favicon',
+    '/_next/staticXYZ',
+    '/_next/static',
+    '/_next/image',
+    '/_next/image/x',
+    '/_next/data/x.json',
+    '/_nextXstatic/x',
+    '/',
+    '/team',
+    '/api/me',
+    '/api/nothing',
+    '/no-such-page',
+  ])('runs the proxy (and so sets the security headers) for %s', (path) => {
+    expect(covered(path)).toBe(true);
+  });
+});
+
+describe('D4: a declared body over the 16 KiB the API reads is a 413 from the proxy', () => {
+  const post = (path: string, headers: Record<string, string>, method = 'POST'): NextRequest =>
+    new NextRequest(`http://127.0.0.1:3000${path}`, { method, headers });
+
+  it('answers 413 payload_too_large with the security headers, a request id and a log line', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      for (const length of ['16385', '40000', '99999999999']) {
+        const res = proxy(post('/api/agencies', { 'content-length': length }));
+        expect(res.status, length).toBe(413);
+        expect(await res.json()).toEqual({
+          error: { code: 'payload_too_large', message: 'The request is too large.' },
+        });
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+        expect(res.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
+      }
+      const line = JSON.parse(String(warn.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(line).toMatchObject({ status: 413, error_code: 'payload_too_large' });
+      expect(line.request_id).toBeDefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('lets 16 KiB, no length, a bad length, GET and non-API requests through', () => {
+    for (const request of [
+      post('/api/agencies', { 'content-length': '16384' }),
+      post('/api/agencies', {}),
+      post('/api/agencies', { 'content-length': 'abc' }),
+      post('/api/agencies', { 'content-length': '40000' }, 'GET'),
+      post('/team', { 'content-length': '40000' }),
+    ]) {
+      const res = proxy(request);
+      expect(res.status).toBe(200);
     }
   });
 });

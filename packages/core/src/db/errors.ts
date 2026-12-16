@@ -77,6 +77,59 @@ export class DatabaseUnavailableError extends Error {
   }
 }
 
+/**
+ * A statement ran longer than the statement timeout (SQLSTATE 57014) and the database cancelled it. The
+ * transaction was rolled back; running it again will probably hit the same limit, so this is not retried
+ * automatically. The API answers 503 `database_timeout` without Retry-After.
+ */
+export class StatementTimeoutError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('database_timeout', options);
+    this.name = 'StatementTimeoutError';
+  }
+}
+
+/** True for a StatementTimeoutError even when created by another copy of this module (see isDomainError). */
+export const isStatementTimeout = (error: unknown): error is StatementTimeoutError =>
+  error instanceof StatementTimeoutError ||
+  (error instanceof Error && error.name === 'StatementTimeoutError');
+
+/** SQLSTATEs that mean the server went away or refused the connection: shutdown, no connection slots, class 08. */
+const CONNECTION_SQLSTATES = new Set(['57P01', '57P02', '57P03', '53300', '53400']);
+/** Operating-system error codes of a socket that could not be made or was dropped. */
+const CONNECTION_ERRNOS = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+const CONNECTION_MESSAGE_RE =
+  /connection terminated|client has encountered a connection error|connection error|timeout exceeded when trying to connect|server closed the connection|query read timeout/i;
+
+/**
+ * True when `error` says the database connection could not be made or was lost: a socket error, a dropped
+ * connection, or a server that is shutting down or full. The API answers 503 with Retry-After (as for
+ * DatabaseUnavailableError), which means "try again", not "nothing happened": when the connection was lost while
+ * a COMMIT was in flight the outcome is unknown, and the work may have been committed. A caller that retries a
+ * write that is not idempotent can therefore do it twice (create-agency has a short de-duplication window for
+ * exactly that).
+ */
+export function isConnectionFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string') {
+    if (CONNECTION_SQLSTATES.has(code) || code.startsWith('08') || CONNECTION_ERRNOS.has(code)) {
+      return true;
+    }
+  }
+  return !(error instanceof pg.DatabaseError) && CONNECTION_MESSAGE_RE.test(error.message);
+}
+
 /** True for a DatabaseUnavailableError even when created by another copy of this module (see isDomainError). */
 export const isDatabaseUnavailable = (error: unknown): error is DatabaseUnavailableError =>
   error instanceof DatabaseUnavailableError ||
@@ -99,10 +152,16 @@ const isDomainCode = (value: string): value is DomainErrorCode =>
  * Translate database failures into DomainError: SQLSTATE TT001/TT002 raised by our functions and
  * triggers, the unique violations on the agency slug and the invite token hash, text the database cannot
  * store (22021, 22P05) as invalid_input, and the transient concurrency failures (40001, 40P01, 55P03) as
- * RetryableError. Anything else is returned unchanged.
+ * RetryableError, a cancelled statement (57014, the statement timeout) as StatementTimeoutError, and a lost or
+ * refused connection (shutdown, no slots, class 08, socket errors) as DatabaseUnavailableError. Anything else is
+ * returned unchanged.
  */
 export function mapPgError(error: unknown): unknown {
-  if (!(error instanceof pg.DatabaseError)) return error;
+  if (!(error instanceof pg.DatabaseError)) {
+    return isConnectionFailure(error) ? new DatabaseUnavailableError({ cause: error }) : error;
+  }
+  if (error.code === '57014') return new StatementTimeoutError({ cause: error });
+  if (isConnectionFailure(error)) return new DatabaseUnavailableError({ cause: error });
   if ((error.code === 'TT001' || error.code === 'TT002') && isDomainCode(error.message)) {
     if (error.message === 'invite_rate_quota') {
       // The database puts the seconds until the oldest counted invite leaves the window in DETAIL.

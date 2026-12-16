@@ -1,6 +1,10 @@
 export const ROLES = ['owner', 'admin', 'agent'] as const;
 export type Role = (typeof ROLES)[number];
 
+/** True for one of the three role names (untyped input is never trusted to be one). */
+export const isRole = (value: unknown): value is Role =>
+  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
+
 export const ACTIONS = [
   'member.invite',
   'member.remove',

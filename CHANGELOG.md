@@ -9,6 +9,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
+  connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
+  naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).
+- The 405 log lines go through the structured logger (same JSON shape, redaction and `LOG_LEVEL` handling as other
+  lines) instead of `console.warn`, using a standalone `@texttorta/core/logger` entry point that imports neither
+  the application nor the database layer.
+- Log redaction no longer treats `/` as a phone separator, so slash dates with times, CIDR blocks and numeric paths
+  are not masked; a dotted IPv4 address (with or without a `/prefix`) is left alone too. Phone numbers written with
+  dashes, dots, spaces, brackets and the Unicode dash characters are still masked.
+- The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) refuse a database host that is not
+  loopback while `TT_ENV` is unset, unless the URL passes the production TLS rule or `TT_ENV` is set explicitly to
+  `development` or `test`.
+- Request body limits are a per-path-prefix map (`apps/web/lib/body-limit.ts`, longest prefix wins, 16 KiB default
+  for JSON API routes) read by both the proxy and `readJson`; no behaviour change for existing routes.
+- The stale-build fingerprint hashes the files `git ls-files -co --exclude-standard` lists (tracked, and untracked but
+  not ignored) under the hashed directories, so a new source file counts before `git add`; if git fails, one line
+  says the fallback walk is in use.
+- Clock-skew gate: `/api/ready` logs a warning (at most once a minute) from 30 s of difference between the database
+  and web clocks and answers 503 only past 9 minutes, close to the 10-minute session allowance.
+- Server-rendered pages are counted as in flight for their data access (`getViewer`, the team page reads, the
+  invite lookup), so a SIGTERM during a render does not close the database pools between its queries.
+- Readiness probes have a bound of their own: the probe's queries carry a client-side `query_timeout` equal to the
+  readiness timeout and a probe flight older than twice that is abandoned, so a `select 1` on a black-holed
+  connection no longer pins `/api/ready` at 503 for up to about 15 minutes. Both pools also get a client-side
+  `query_timeout` (statement timeout + 10 s) and TCP keepalive.
+- Sign-out kills a validly sealed cookie whose issue time is ahead of the database clock, without a sign-in loop
+  (migration `0016`, forward-only): the cut-off is the later of the old cut-off, the database clock and the
+  presented issue time capped at the database clock plus 10 minutes (NULL, NaN, infinite, negative or huge values
+  are ignored), and new sessions are issued at the database clock or one millisecond past the cut-off
+  (`system_session_issue_time_ms`). Caveat in `docs/ARCHITECTURE.md`.
+- Release audit hardening (audit IDs in brackets). `GET /api/ready` checks both database pools and the role
+  posture and answers 503 with `Retry-After` when the database is not usable (QA-04, P1-17). `DB_POOL_MAX` and
+  `DB_POOL_MAX_SYSTEM` size the two pools (ARC-02). Every API route answers other methods with a JSON 405 and an
+  `Allow` header, and `OPTIONS` with 204 (P1-11). Migrations `0013` and `0014` (forward-only). Dependabot for npm
+  and GitHub Actions (QA-07). A build stamp makes `npm run e2e` refuse a stale build (P2-005).
+
 - Release audit report (`docs/audits/2026-12-16-release-audit.md`) and 310 audit tests: property-based, API
   contract, concurrency and security attack tests, plus coverage and mutation tooling. No production code changed.
 - New look for the signed-out landing page: flat yellow, a logo component, a drawn phone with a sample message and
@@ -17,47 +53,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "How it will work - in development" label and a "Planned - in development" label on the costs section. Contact
   upload, screening, sending, the shared inbox and the usage ledger are not built; live messaging is off, and no
   price is stated ("Pricing is not set."). No other page is restyled.
-
-### Fixed
-
-- Landing page `?error=` handling: only the four known sign-in error codes produce a message. `__proto__`,
-  `constructor`, `toString`, `hasOwnProperty` and repeated `?error=a&error=b` no longer return a 500 or an empty alert
-  (own-property lookup instead of the prototype chain).
-- Landing page layout: the two-column hero switches on a container width measured in `em`, so enlarged text falls
-  back to the stacked layout instead of overlapping; the headline stays within its column; the phone's header line no
-  longer wraps at 320 px.
-- Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
-  `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
-  bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.
-- `SESSION_SECRET` and `SESSION_SECRET_PREVIOUS`: the entropy rules now apply to every encoding (16 different
-  characters, 16 different byte values when it decodes to 32 bytes or more, no repetition of a unit of up to 16
-  characters). Secrets such as `p` x 63 + `q`, `Passw0rd` x 6 or `0102` x 16 are refused.
-- The test suite no longer alters the cluster-wide `tt_app` and `tt_system` roles or the shared test logins (a rare
-  failure of `npm test` came from that); a failed harness start drops its throwaway database.
-- The quotas have their own errors and messages: HTTP 429 `invite_pending_quota`, `invite_rate_quota` (with
-  `Retry-After`) and `agency_quota` (migration `0012`) replace `quota_exceeded`.
-- `package-lock.json` no longer lists `packages/providers` or `@aws-sdk`.
-- The "test identity provider exemption" warning appears only for a non-Cognito issuer; every `/api` response, the
-  health check included, is `Cache-Control: no-store`, and an unknown `/api` path is a JSON 404; agency names refuse
-  (API) and lose (migration `0011`, `normalize_name()`) Unicode bidirectional control characters.
-
-### Changed
-
-- Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
-  `IdentityProvider` port, the Cognito adapter, `packages/providers`, the AWS SDK dependency, `COGNITO_USER_POOL_ID`
-  and `AWS_REGION` are removed, and the invite API no longer returns `identityProvider`. Invitees sign up
-  themselves, then accept the link.
-- Secure cookies are named `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`; a request that
-  repeats one of our cookie names is refused. Everyone is signed out once when this ships.
-- A production build (`NODE_ENV=production`) refuses a non-Cognito issuer unless `TT_ENV=test` and
-  `TT_ALLOW_TEST_ISSUER=1`, with a warning at every start.
-- `SESSION_SECRET` must be at least 32 bytes decoded or 43 characters with 16 distinct ones; sessions that were
-  sealed with a weaker secret stop working once it is replaced.
-- ID tokens with several audiences need `azp` equal to the client id.
-- `npm test` no longer includes the build-output guard; `npm run test:build` runs it after `npm run build` and fails
-  when there is no build.
-
-### Added
 
 - Quotas (migration `0008`): 50 pending invites per agency, 20 invites per user per hour, 5 agencies per user, as
   HTTP 429 (`quota_exceeded` at the time; since review round 4 `invite_pending_quota`, `invite_rate_quota` and
@@ -75,18 +70,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`npm run e2e`) with a CI job. Invite email delivery is not implemented; the invite link is shown once.
 - Agency names made only of invisible characters are rejected (migration `0006`), plus `system_get_user`
   (migration `0007`).
-- M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
-  `db/migrations`, `infra` placeholder).
-- Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
-- `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
-  checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration
-  `0001_baseline.sql` (`pgcrypto`, `pg_trgm`).
-- Integration test helper that creates and drops a throwaway PostgreSQL database.
-- `apps/web`: Next.js standalone build with a home page and `GET /api/health`.
-- `apps/worker`: entrypoint that loads config, logs a start line, and exits cleanly on SIGTERM.
-- GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
-  `npm audit`, and gitleaks.
-- Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.
 
 - M1a tenancy (database half): migrations `0002_roles` (NOLOGIN `tt_app` and `tt_system`, NOBYPASSRLS,
   race-safe across databases on one cluster), `0003_tenancy_tables` (`agencies`, `users`, `memberships`,
@@ -101,6 +84,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI provisions the logins with non-superuser roles; `postgres` is used only to create `tt_owner`.
 
 ### Changed
+
+- Review round 6 fixes. Shutdown no longer closes the database pools at the signal: `/api/ready` goes 503, no new
+  pools are built, and the pools close when the last in-flight request ends or after 10 s, so requests that need
+  several queries finish. Sessions are skew-safe: the web app accepts an issue time up to 10 minutes ahead of its
+  own clock (it was 60 s, so a database clock a minute ahead caused a sign-in loop) and migration `0015` makes the
+  sign-out cut-off exactly the database clock (never in its future). `/api/ready` also reports 503 with a warning
+  when the database and web clocks differ by more than 30 s, is single flight with a 1 s cache, and `Database.ping`
+  shares one probe. Agency names are counted in characters after the database's normalisation (200 emoji are
+  accepted, padding is trimmed first). Production requires exactly `sslmode=verify-full` (no `verify-ca`), judged
+  with the client library's own parser, no white space or control characters in the URL, and the same for the
+  owner, admin and provisioning URLs. Wrong-method 405 answers no longer need the app or the database. The build
+  stamp covers `packages/core/package.json` and hashes git-tracked files only. README and ARCHITECTURE state the
+  deploy order: migrate before deploying code. Migration `0015` (forward-only).
+
+- Release audit hardening: agency name, slug and email limits and the email normaliser live in one module
+  (`@texttorta/core/domain`) shared by the API, the services and the form (ARC-03, P1-18); statement timeouts and
+  lost connections are 503 (`database_timeout`, `service_unavailable`) instead of 500 (ARC-04); startup reports
+  every configuration problem at once (P1-16, P2-006); creating an agency twice within ten seconds without a
+  chosen slug returns the first one (P2-007, migration `0014`); ESLint runs typed rules (QA-01); dead code was
+  removed and `noUnusedLocals` is on (QA-02, P1-12); the pools close on SIGTERM and SIGINT (QA-06). Package version is
+  `0.7.0-dev.0`, the next pre-release after the `v0.6.0` tag.
+
+- Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
+  `IdentityProvider` port, the Cognito adapter, `packages/providers`, the AWS SDK dependency, `COGNITO_USER_POOL_ID`
+  and `AWS_REGION` are removed, and the invite API no longer returns `identityProvider`. Invitees sign up
+  themselves, then accept the link.
+- Secure cookies are named `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`; a request that
+  repeats one of our cookie names is refused. Everyone is signed out once when this ships.
+- A production build (`NODE_ENV=production`) refuses a non-Cognito issuer unless `TT_ENV=test` and
+  `TT_ALLOW_TEST_ISSUER=1`, with a warning at every start.
+- `SESSION_SECRET` must be at least 32 bytes decoded or 43 characters with 16 distinct ones; sessions that were
+  sealed with a weaker secret stop working once it is replaced.
+- ID tokens with several audiences need `azp` equal to the client id.
+- `npm test` no longer includes the build-output guard; `npm run test:build` runs it after `npm run build` and fails
+  when there is no build.
 
 - `DATABASE_URL_SYSTEM` is now a required runtime variable (web and worker).
 - Tenancy migrations 0002-0004 were revised in place (they have never been released; a database migrated
@@ -118,6 +136,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Release audit hardening: the Next.js image optimizer is off (SEC-01); production refuses database URLs
+  without `sslmode=verify-full` or `verify-ca` (P1-06, SEC-08); the test issuer exemption needs a loopback issuer
+  (P1-05, SEC-05); sign-out cuts off sessions using the database clock, so a skewed web clock cannot keep a session
+  alive (SEC-03, migration `0013`); the proxy matcher covers every path except `/_next/static` and `favicon.ico`
+  (SEC-04); request bodies are cut off at 16 KiB while streaming (SEC-02, P2-001); phone redaction normalises
+  Unicode (NFKC) first (P2-003); GitHub Actions and the CI `postgres` image are pinned by digest (QA-07, SEC-07).
+  Known limit: a `TRACE` request is answered 500 by the Next.js runtime before application code runs; drop `TRACE`
+  at the reverse proxy.
 - Row-level security now verifies the actor: tenant policies pass only when `app.user_id` is an active
   member of `app.agency_id` (helper `internal_actor_access()`); the no-actor variant is the explicit marker
   `app.actor_kind = 'system'` and is read-only (separate FOR SELECT policies). A removed member, a member of
@@ -150,6 +176,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Audit fix round (D1 to D9). With a database that accepts connections and never answers, `/api/ready` answers 503
+  within its 2 s budget even on the first request (the application is built inside the budget), and an API route
+  answers 503 `service_unavailable` with `Retry-After` instead of a 500; a failed start is not kept. The
+  `readiness check failed` and `sign-in failed` log lines carry `request_id`. `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM`
+  and `DB_CONNECTION_TIMEOUT_MS` accept plain decimal integers only (an empty, blank, padded, exponent or hex value
+  is refused when the variable is set), and a whitespace-only required variable is reported as missing. Action pin
+  comments in `.github/workflows/ci.yml` name the exact version (`# v4.4.0`). `system_revoke_sessions` is tested with
+  NaN, infinite, huge and NULL arguments (migration `0015` already ignores the argument). A body over 16 KiB (a
+  declared `Content-Length`, or a chunked body past Next.js's 32 KiB buffer) is a 413 `payload_too_large`, not a
+  400; the slow-trickle limit is documented as a load balancer duty. Phone redaction also reads Arabic-Indic and
+  Devanagari (any Unicode decimal) digits, U+2010 to U+2015, U+2212 and `/` as separators, and ignores zero-width
+  characters.
+- Landing page `?error=` handling: only the four known sign-in error codes produce a message. `__proto__`,
+  `constructor`, `toString`, `hasOwnProperty` and repeated `?error=a&error=b` no longer return a 500 or an empty alert
+  (own-property lookup instead of the prototype chain).
+- Landing page layout: the two-column hero switches on a container width measured in `em`, so enlarged text falls
+  back to the stacked layout instead of overlapping; the headline stays within its column; the phone's header line no
+  longer wraps at 320 px.
+- Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
+  `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
+  bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.
+- `SESSION_SECRET` and `SESSION_SECRET_PREVIOUS`: the entropy rules now apply to every encoding (16 different
+  characters, 16 different byte values when it decodes to 32 bytes or more, no repetition of a unit of up to 16
+  characters). Secrets such as `p` x 63 + `q`, `Passw0rd` x 6 or `0102` x 16 are refused.
+- The test suite no longer alters the cluster-wide `tt_app` and `tt_system` roles or the shared test logins (a rare
+  failure of `npm test` came from that); a failed harness start drops its throwaway database.
+- The quotas have their own errors and messages: HTTP 429 `invite_pending_quota`, `invite_rate_quota` (with
+  `Retry-After`) and `agency_quota` (migration `0012`) replace `quota_exceeded`.
+- `package-lock.json` no longer lists `packages/providers` or `@aws-sdk`.
+- The "test identity provider exemption" warning appears only for a non-Cognito issuer; every `/api` response, the
+  health check included, is `Cache-Control: no-store`, and an unknown `/api` path is a JSON 404; agency names refuse
+  (API) and lose (migration `0011`, `normalize_name()`) Unicode bidirectional control characters.
+
 - `withTenant` no longer resolves after the database rolled the transaction back (COMMIT answered with
   ROLLBACK): it rejects with `TenantTransactionError`.
 - The agency lock is `FOR NO KEY UPDATE` (and `FOR SHARE` for the shared form), so foreign-key inserts
@@ -177,3 +236,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI: the test job creates a non-superuser `tt_owner` (CREATEDB, CREATEROLE) and runs `db:create` and
   `db:migrate`; timeouts on every job; `cancel-in-progress` only for pull requests; gitleaks job
   permissions.
+
+## [0.6.0] - 2026-12-12
+
+Tag `v0.6.0` (M0 foundations, commit `af84d29`).
+
+### Added
+
+- M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
+  `db/migrations`, `infra` placeholder).
+- Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
+- `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
+  checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration
+  `0001_baseline.sql` (`pgcrypto`, `pg_trgm`).
+- Integration test helper that creates and drops a throwaway PostgreSQL database.
+- `apps/web`: Next.js standalone build with a home page and `GET /api/health`.
+- `apps/worker`: entrypoint that loads config, logs a start line, and exits cleanly on SIGTERM.
+- GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
+  `npm audit`, and gitleaks.
+- Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.

@@ -188,8 +188,9 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
           NODE_ENV: 'production',
           PORT: '3190',
           HOSTNAME: '127.0.0.1',
-          DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta',
-          DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
+          DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
+          DATABASE_URL_SYSTEM:
+            'postgres://tt_system_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
           AUTH_CLIENT_ID: 'client',
           AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',
           SESSION_SECRET: randomBytes(48).toString('base64'),
@@ -225,7 +226,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
   const COGNITO_RULE =
     'AUTH_ISSUER: invalid (in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>)';
   const HTTPS_RULE =
-    'AUTH_ISSUER: invalid (must be https (http only for localhost or 127.0.0.1 outside production))';
+    'AUTH_ISSUER: invalid (must be https (http only for localhost or a loopback address outside production))';
 
   const refused = (r: Started, issues: string[]): void => {
     expect(r.code).toBe(1);
@@ -287,6 +288,36 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     });
     expect(ran(r)).toMatchObject({ tt_env: 'test', test_issuer_allowed: true });
     expect(warned(r)).toBe(true);
+  });
+
+  test('P1-05: TT_ENV=test with the flag still refuses an issuer that is not on a loopback host', async () => {
+    const TEST_RULE =
+      'TT_ALLOW_TEST_ISSUER: invalid (the test issuer exemption needs AUTH_ISSUER on a loopback host (localhost, 127.0.0.0/8 or ::1))';
+    refused(
+      await start({
+        TT_ENV: 'test',
+        TT_ALLOW_TEST_ISSUER: '1',
+        AUTH_ISSUER: 'https://accounts.example.com',
+      }),
+      [TEST_RULE, COGNITO_RULE],
+    );
+  });
+
+  test('P1-06: TT_ENV=production refuses a database URL without sslmode=verify-full', async () => {
+    const r = await start({
+      AUTH_ISSUER: COGNITO,
+      DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=require',
+      DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
+    });
+    expect(r.code).toBe(1);
+    const fatal = r.lines.find((l) => l.level === 'fatal');
+    const issues = (fatal?.issues ?? []) as string[];
+    expect(issues).toHaveLength(2);
+    expect(issues[0]).toMatch(
+      /^DATABASE_URL: invalid \(must carry exactly one sslmode=verify-full/,
+    );
+    expect(issues[1]).toMatch(/^DATABASE_URL_SYSTEM: invalid \(must carry exactly one sslmode=/);
+    expect(JSON.stringify(r.lines)).not.toContain('tt_app_login');
   });
 
   test('G4: TT_ENV=production never allows it, flag or not', async () => {

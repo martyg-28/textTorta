@@ -1,5 +1,11 @@
-import { inviteMember, listPendingInvites } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../lib/http';
+import { inviteMember, listPendingInvites, normalizeEmail } from '@texttorta/core';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../lib/http';
 import { inviteSchema } from '../../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
@@ -47,7 +53,7 @@ export const POST = authedRoute<Params>(
       { email: body.email, role: body.role },
     );
     // The database has validated the address as plain ASCII; this is its normalisation (trim, lower-case).
-    const email = body.email.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').toLowerCase();
+    const email = normalizeEmail(body.email);
     return json(
       {
         invite: {
@@ -62,4 +68,10 @@ export const POST = authedRoute<Params>(
       { status: 201 },
     );
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/invites',
+  ['GET', 'POST'],
 );

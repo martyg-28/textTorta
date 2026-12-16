@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { runtimeUrlProblems, type RuntimeConfig } from '../config';
-import { ROLES, type Role } from '../rbac';
+import { isRole, type Role } from '../rbac';
 import { DatabaseUnavailableError, DomainError, isRetryable, mapPgError } from './errors';
 import {
   DEFAULT_GROUP_ROLES,
@@ -10,6 +10,7 @@ import {
   readPosture,
   type GroupRoles,
 } from './posture';
+import { timedQuery } from './query-config';
 import { createSystemApi, type SystemApi } from './system';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,9 +92,24 @@ export interface RetryOptions {
 
 export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 
+/**
+ * Client-side bound added to the server-side statement timeout. Every query gets a `query_timeout` of
+ * statement timeout + this margin, so the server's own timeout always fires first on a healthy connection and the
+ * client gives up (and the pool discards the connection) only when the connection is black-holed: the server
+ * cannot answer a statement timeout it never receives. Keepalive probes start after `KEEPALIVE_DELAY_MS`.
+ */
+export const QUERY_TIMEOUT_MARGIN_MS = 10_000;
+export const KEEPALIVE_DELAY_MS = 10_000;
+
+/** The client-side limit for a statement timeout: none when the server-side limit is disabled (0). */
+const clientQueryTimeout = (statementTimeoutMs: number): number =>
+  statementTimeoutMs === 0 ? MAX_TIMEOUT_MS : statementTimeoutMs + QUERY_TIMEOUT_MARGIN_MS;
+
 export interface PoolOptions extends TenantTimeouts {
   /** Maximum connections per pool (default 10). */
   max?: number;
+  /** Maximum connections of the system pool when it should differ from `max`. */
+  maxSystem?: number;
   /**
    * How long a caller waits for a pooled connection (a free one, or a new one to be made) before failing with
    * DatabaseUnavailableError instead of hanging (default 5 000 ms). Applies to both pools.
@@ -161,15 +177,44 @@ export interface Database {
     fn: (client: TenantClient) => Promise<T>,
     options?: TenantTimeouts,
   ): Promise<T>;
+  /**
+   * Readiness probe: `select 1` on both pools, and the role posture of both logins re-checked (at most once
+   * per `POSTURE_RECHECK_MS`, so a burst of probes does no extra work). Rejects (a PostureError, or the
+   * connection error, or a timeout) when the database cannot be used. `timeoutMs` bounds the whole call. Concurrent
+   * calls share one probe, and no new probe starts while an earlier one is still unsettled.
+   */
+  ping(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
 }
 
-function makePool(connectionString: string, options: PoolOptions): pg.Pool {
+/** How long a passed posture check is trusted by `Database.ping`. */
+export const POSTURE_RECHECK_MS = 30_000;
+export const DEFAULT_PING_TIMEOUT_MS = 2_000;
+
+function makePool(
+  connectionString: string,
+  options: PoolOptions,
+  max = options.max,
+  statementTimeoutMs: number = DEFAULT_TENANT_TIMEOUTS.statementTimeoutMs,
+): pg.Pool {
   const connectionTimeoutMillis = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
   if (!Number.isInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1) {
     throw new RangeError('connectionTimeoutMs must be a positive integer');
   }
-  const pool = new pg.Pool({ connectionString, max: options.max ?? 10, connectionTimeoutMillis });
+  const size = max ?? 10;
+  if (!Number.isInteger(size) || size < 1)
+    throw new RangeError('the pool size must be a positive integer');
+  const pool = new pg.Pool({
+    connectionString,
+    max: size,
+    connectionTimeoutMillis,
+    // A connection that goes silent (a black-holed route, a failed-over host that never sends a reset) is
+    // noticed by TCP keepalive and by the per-query limit, not after the operating system's retransmission
+    // timeout (about 15 minutes).
+    keepAlive: true,
+    keepAliveInitialDelayMillis: KEEPALIVE_DELAY_MS,
+    ...(statementTimeoutMs === 0 ? {} : { query_timeout: clientQueryTimeout(statementTimeoutMs) }),
+  });
   // An error on an idle pooled client must not crash the process; the pool discards that client.
   pool.on('error', () => undefined);
   return pool;
@@ -211,9 +256,6 @@ export function resolveTenantTimeouts(
   };
 }
 
-const isRole = (value: unknown): value is Role =>
-  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
-
 export async function withTenantOn<T>(
   pool: pg.Pool,
   agencyId: string,
@@ -224,6 +266,7 @@ export async function withTenantOn<T>(
   const id = assertUuid(agencyId, 'agencyId');
   const actor = userId === null ? null : assertUuid(userId, 'userId');
   const limits = resolveTenantTimeouts({}, timeouts);
+  const queryTimeout = clientQueryTimeout(limits.statementTimeoutMs);
   // Checked before connecting: with a small pool a nested call would otherwise wait forever for the
   // connection its own caller holds, and with a large one it would silently run in a second transaction
   // that sees nothing of the first.
@@ -251,33 +294,39 @@ export async function withTenantOn<T>(
     };
     client.on('error', onClientError);
     try {
-      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await client.query(timedQuery('BEGIN ISOLATION LEVEL READ COMMITTED', queryTimeout));
       try {
         // Timeouts first, so they cover everything that follows. set_config(..., true) is SET LOCAL with
         // parameters: transaction-local, gone at COMMIT or ROLLBACK.
         await client.query(
-          `select set_config('lock_timeout', $1, true),
+          timedQuery(
+            `select set_config('lock_timeout', $1, true),
                   set_config('idle_in_transaction_session_timeout', $2, true),
                   set_config('statement_timeout', $3, true),
                   set_config('app.agency_id', $4, true),
                   set_config('app.user_id', $5, true),
                   set_config('app.actor_kind', $6, true)`,
-          [
-            String(limits.lockTimeoutMs),
-            String(limits.idleInTransactionTimeoutMs),
-            String(limits.statementTimeoutMs),
-            id,
-            actor ?? '',
-            actor === null ? 'system' : 'user',
-          ],
+            queryTimeout,
+            [
+              String(limits.lockTimeoutMs),
+              String(limits.idleInTransactionTimeoutMs),
+              String(limits.statementTimeoutMs),
+              id,
+              actor ?? '',
+              actor === null ? 'system' : 'user',
+            ],
+          ),
         );
         let role: Role | null = null;
         if (actor !== null) {
           // The row-level-security policies also require an active membership, so this read returns a
           // row only for one. Anyone else (removed, or a member of another agency) is refused here.
           const { rows } = await client.query<{ role: string }>(
-            `select role from memberships where agency_id = $1 and user_id = $2 and status = 'active'`,
-            [id, actor],
+            timedQuery(
+              `select role from memberships where agency_id = $1 and user_id = $2 and status = 'active'`,
+              queryTimeout,
+              [id, actor],
+            ),
           );
           const found = rows[0]?.role;
           if (!isRole(found)) throw new DomainError('forbidden');
@@ -294,7 +343,7 @@ export async function withTenantOn<T>(
                 new TenantContextError('TenantClient used after its withTenant call returned'),
               );
             }
-            return client.query(text, values === undefined ? undefined : [...values]);
+            return client.query(timedQuery(text, queryTimeout, values));
           },
         };
         let result: T;
@@ -304,7 +353,7 @@ export async function withTenantOn<T>(
           closed = true;
         }
         if (broken !== undefined) throw broken;
-        const committed = await client.query('COMMIT');
+        const committed = await client.query(timedQuery('COMMIT', queryTimeout));
         // PostgreSQL answers COMMIT of an aborted transaction with the tag ROLLBACK and no error: a
         // failed statement whose error the callback swallowed (or an un-awaited query that failed) would
         // otherwise make this resolve although every write was discarded.
@@ -317,7 +366,7 @@ export async function withTenantOn<T>(
       } catch (error) {
         if (broken === undefined) {
           try {
-            await client.query('ROLLBACK');
+            await client.query(timedQuery('ROLLBACK', queryTimeout));
           } catch (rollbackError) {
             // The connection is in an unknown state: destroy it instead of returning it to the pool.
             broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
@@ -377,8 +426,19 @@ export async function createDatabase(
   if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const defaults = resolveTenantTimeouts(options);
   const groups = options.groupRoles ?? DEFAULT_GROUP_ROLES;
-  const app = makePool(config.DATABASE_URL, options);
-  const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
+  // Validated before the first pool exists, so a bad size cannot leave a pool open.
+  for (const size of [options.max, options.maxSystem]) {
+    if (size !== undefined && (!Number.isInteger(size) || size < 1)) {
+      throw new RangeError('the pool size must be a positive integer');
+    }
+  }
+  const app = makePool(config.DATABASE_URL, options, options.max, defaults.statementTimeoutMs);
+  const systemPool = makePool(
+    config.DATABASE_URL_SYSTEM,
+    options,
+    options.maxSystem ?? options.max,
+    defaults.statementTimeoutMs,
+  );
   try {
     const [appPosture, systemPosture] = await Promise.all([
       readPosture(app),
@@ -394,8 +454,14 @@ export async function createDatabase(
     if (problems.length > 0) throw new PostureError(problems);
   } catch (error) {
     await Promise.allSettled([app.end(), systemPool.end()]);
-    throw error;
+    // A database that cannot be reached (refused, hung until the connection timeout, reset) is the transient
+    // DatabaseUnavailableError, which the API answers 503 with Retry-After; a posture problem or anything else
+    // is reported as it is.
+    throw mapPgError(error);
   }
+  let lastPosture = Date.now();
+  let pingFlight: Promise<void> | undefined;
+  let pingStarted = 0;
   return {
     app,
     systemPool,
@@ -420,6 +486,54 @@ export async function createDatabase(
     },
     withTenantNoActor: (agencyId, fn, opts) =>
       withTenantOn(app, agencyId, null, fn, resolveTenantTimeouts(defaults, opts)),
+    async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS) {
+      // Single flight: callers that arrive while a probe is running share it (its two `select 1` queries and the
+      // posture re-check run once), and a probe that outlives its callers' timeouts is NOT followed by another
+      // one until it has settled, so a stalled database cannot pile queued probes up behind the pool. The
+      // probe's queries carry their own client-side `query_timeout` (the caller's timeout), so a black-holed
+      // connection ends the probe by itself, and a flight older than twice the timeout is abandoned: the next
+      // call starts a fresh probe, which takes another connection from the pool.
+      if (pingFlight !== undefined && Date.now() - pingStarted > 2 * timeoutMs) {
+        pingFlight = undefined;
+      }
+      if (pingFlight === undefined) {
+        pingStarted = Date.now();
+        pingFlight = (async () => {
+          await Promise.all([
+            app.query(timedQuery('select 1', timeoutMs)),
+            systemPool.query(timedQuery('select 1', timeoutMs)),
+          ]);
+          if (Date.now() - lastPosture >= POSTURE_RECHECK_MS) {
+            const [a, s] = await Promise.all([
+              readPosture(app, timeoutMs),
+              readPosture(systemPool, timeoutMs),
+            ]);
+            const problems = [
+              ...evaluatePosture(a, groups.app, 'tt_app'),
+              ...evaluatePosture(s, groups.system, 'tt_system'),
+            ];
+            if (a.user === s.user)
+              problems.push('the app and system pools must connect as different users');
+            if (problems.length > 0) throw new PostureError(problems);
+            lastPosture = Date.now();
+          }
+        })();
+      }
+      const work = pingFlight;
+      const clear = (): void => {
+        if (pingFlight === work) pingFlight = undefined;
+      };
+      work.then(clear, clear);
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DatabaseUnavailableError()), timeoutMs);
+      });
+      try {
+        await Promise.race([work, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async close() {
       await Promise.all([app.end(), systemPool.end()]);
     },

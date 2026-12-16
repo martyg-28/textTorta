@@ -8,16 +8,47 @@ const ISO_TIMESTAMP =
   '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?';
 // 13-digit epoch milliseconds (2001 to 2033), bare digits only.
 const EPOCH_MS = '(?<![\\d+])1\\d{12}(?!\\d)';
-const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().-]{5,18}\\d';
+// Separators inside a number: space, dot, brackets, hyphen, and the dash-like characters U+2010 to U+2015 and
+// U+2212 (minus). Not the slash: it separates dates (2026/12/16), CIDR blocks and path segments, and is not how
+// phone numbers are written.
+const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().\\-\\u2010-\\u2015\\u2212]{5,18}\\d';
+// A dotted IPv4 address (octets 0 to 255), with an optional /prefix length (CIDR): 12 digits and dots would
+// otherwise read as a phone number.
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const IPV4 = `(?<![\\d.])${OCTET}(?:\\.${OCTET}){3}(?:/(?:3[0-2]|[12]?\\d))?(?![\\d.])`;
 
 // Alternation order matters: values that must pass through are consumed before the phone shape.
 const SCAN_RE = new RegExp(
-  `(?<uuid>${UUID})|(?<iso>${ISO_TIMESTAMP})|(?<epoch>${EPOCH_MS})|(?<phone>${PHONE})`,
+  `(?<uuid>${UUID})|(?<iso>${ISO_TIMESTAMP})|(?<epoch>${EPOCH_MS})|(?<ipv4>${IPV4})|(?<phone>${PHONE})`,
   'g',
 );
 
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/** The ASCII digit for a Unicode decimal digit (\p{Nd}): every such block is a run of ten starting at its zero. */
+function asciiDigit(char: string): string {
+  let start = char.codePointAt(0) as number;
+  const code = start;
+  while (start > 0 && /^\p{Nd}$/u.test(String.fromCodePoint(start - 1))) {
+    start -= 1;
+  }
+  return String((code - start) % 10);
+}
+
+/**
+ * What the matcher reads: NFKC, zero-width characters (U+200B to U+200D, U+2060, U+FEFF) removed so they cannot
+ * split a number, and every Unicode decimal digit (Arabic-Indic, Devanagari, ...) turned into its ASCII digit.
+ */
+function canonical(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH, '')
+    .replace(/\p{Nd}/gu, (d) => (/^[0-9]$/.test(d) ? d : asciiDigit(d)));
+}
+
 /** Mask a phone number to its last 4 digits: "+14155550123" -> "***0123". */
 export function maskPhone(value: string): string {
+  value = canonical(value);
   if (/^\*{3}\d{4}$/.test(value)) return value; // already masked: keep redaction idempotent
   const digits = value.replace(/\D/g, '');
   if (digits.length <= 4) return '***';
@@ -27,10 +58,13 @@ export function maskPhone(value: string): string {
 /**
  * Replace phone numbers inside free text. A match counts as a phone number when it has a leading
  * "+" (or %2B) and 8 to 15 digits, or 10 to 15 digits. UUIDs, ISO timestamps and epoch
- * milliseconds are left as they are.
+ * milliseconds are left as they are. The text is normalised to Unicode NFKC first, so numbers written with
+ * full-width or other compatibility digits are found too (the returned text is the normalised one).
  */
 export function redactPhones(text: string): string {
-  return text.replace(SCAN_RE, (match, ...rest: unknown[]) => {
+  // NFKC first: full-width digits, circled and superscript digits and the like become the ASCII digits the
+  // pattern knows, so a number cannot be hidden from it by its typography (P2-003).
+  return canonical(text).replace(SCAN_RE, (match, ...rest: unknown[]) => {
     const groups = rest[rest.length - 1] as Record<string, string | undefined>;
     if (groups.phone === undefined) return match;
     const digitCount = match.replace(/\D/g, '').length - (/^%2[Bb]/.test(match) ? 1 : 0);

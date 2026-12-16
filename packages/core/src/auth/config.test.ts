@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../config';
 import {
   isCognitoIssuer,
+  isLoopbackHost,
   loadAuthConfig,
   parseCognitoIssuer,
   sessionSecretProblem,
@@ -194,9 +195,81 @@ describe('G4: the production issuer rule does not depend on TT_ENV alone', () =>
     const prodEnv = { ...prod, NODE_ENV: 'production' };
     expect(loadAuthConfig(prodEnv).testIssuerAllowed).toBe(false);
     expect(loadAuthConfig({ ...prodEnv, TT_ALLOW_TEST_ISSUER: '1' }).testIssuerAllowed).toBe(false);
+    // P1-05: the exemption is for a loopback test issuer only, so a Cognito issuer is never "exempted".
     expect(
       loadAuthConfig({ ...prodEnv, TT_ENV: 'test', TT_ALLOW_TEST_ISSUER: '1' }).testIssuerAllowed,
-    ).toBe(true);
+    ).toBe(false);
+  });
+
+  describe('P1-05 / SEC-05: the exemption needs a loopback issuer host', () => {
+    const withIssuer = (AUTH_ISSUER: string): Record<string, string | undefined> => ({
+      ...testStack,
+      AUTH_ISSUER,
+    });
+
+    it.each([
+      'http://127.0.0.1:4010',
+      'http://localhost:4010',
+      'http://127.0.0.2:4010',
+      'http://127.255.255.254:4010',
+      'http://127.1:4010',
+      'http://2130706433:4010',
+      'http://[::1]:4010',
+    ])('allows %s', (issuer) => {
+      const c = loadAuthConfig(withIssuer(issuer));
+      expect(c.testIssuerAllowed).toBe(true);
+      expect(c.strict).toBe(false);
+    });
+
+    it.each([
+      'https://accounts.example.com',
+      'http://accounts.example.com:4010',
+      'http://10.0.0.5:4010',
+      'http://192.168.1.10:4010',
+      'http://169.254.169.254',
+      'http://0.0.0.0:4010',
+      'http://[::]:4010',
+      'http://[::ffff:127.0.0.1]:4010',
+      'http://127.0.0.1.evil.example:4010',
+      'http://localhost.evil.example:4010',
+      'http://localhost.:4010',
+      'http://foo.localhost:4010',
+      'http://evil.example/@127.0.0.1',
+      'http://127.0.0.1@evil.example:4010',
+      'http://128.0.0.1:4010',
+      'https://127.0.0.1.nip.io',
+    ])('refuses to start with TT_ENV=test and the flag for %s', (issuer) => {
+      const env = withIssuer(issuer);
+      const issues = issuesOf(env);
+      expect(issues.length).toBeGreaterThan(0);
+      expect(issues.join('\n')).toMatch(/AUTH_ISSUER/);
+      expect(() => loadAuthConfig(env)).toThrow(ConfigError);
+    });
+
+    it('says what is wrong without echoing the issuer', () => {
+      const issues = issuesOf(withIssuer('https://accounts.secret-idp.example'));
+      expect(issues.join('\n')).toContain(
+        'TT_ALLOW_TEST_ISSUER: invalid (the test issuer exemption',
+      );
+      expect(issues.join('\n')).not.toContain('secret-idp');
+    });
+
+    it('isLoopbackHost knows exactly localhost, 127.0.0.0/8 and ::1', () => {
+      for (const host of ['localhost', '127.0.0.1', '127.9.9.9', '[::1]']) {
+        expect(isLoopbackHost(host), host).toBe(true);
+      }
+      for (const host of [
+        '',
+        '::1',
+        'localhost.',
+        '127.0.0.256',
+        '127.0.0',
+        '10.0.0.1',
+        'example.com',
+      ]) {
+        expect(isLoopbackHost(host), host).toBe(false);
+      }
+    });
   });
 
   it('keeps the production rules for a production build with TT_ENV=development', () => {
@@ -339,6 +412,17 @@ describe('authentication config validation', () => {
   it('has no default for the session secret', () => {
     const without: Record<string, string | undefined> = { ...dev, SESSION_SECRET: undefined };
     expect(issuesOf(without).join()).toContain('SESSION_SECRET: missing');
+  });
+
+  it('D5: a whitespace-only required variable is reported as missing', () => {
+    for (const blank of [' ', '   ', '\t', ' \n ']) {
+      expect(issuesOf({ ...dev, AUTH_CLIENT_ID: blank }).join()).toContain(
+        'AUTH_CLIENT_ID: missing',
+      );
+      expect(issuesOf({ ...dev, SESSION_SECRET: blank }).join()).toContain(
+        'SESSION_SECRET: missing',
+      );
+    }
   });
 
   it('treats AUTH_CLIENT_SECRET as optional', () => {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { api } from '../../_components/api';
+import { api, handle } from '../../_components/api';
 
 export function AcceptInviteButton({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
@@ -12,7 +12,7 @@ export function AcceptInviteButton({ token }: { token: string }) {
         type="button"
         disabled={busy}
         aria-describedby={error === null ? undefined : 'accept-error'}
-        onClick={async () => {
+        onClick={handle(async () => {
           setBusy(true);
           setError(null);
           const result = await api('POST', '/api/invites/accept', { token });
@@ -22,7 +22,7 @@ export function AcceptInviteButton({ token }: { token: string }) {
           }
           setError(result.message);
           setBusy(false);
-        }}
+        })}
       >
         Accept invitation
       </button>

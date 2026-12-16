@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { api } from './api';
+import { api, handle } from './api';
 
 export function SignOutButton() {
   const [busy, setBusy] = useState(false);
@@ -17,7 +17,7 @@ export function SignOutButton() {
         type="button"
         className="secondary"
         disabled={busy}
-        onClick={async () => {
+        onClick={handle(async () => {
           setBusy(true);
           setFailed(false);
           const result = await api<{ redirectTo: string }>('POST', '/api/auth/logout');
@@ -28,7 +28,7 @@ export function SignOutButton() {
             return;
           }
           window.location.assign(result.data.redirectTo);
-        }}
+        })}
       >
         Sign out
       </button>

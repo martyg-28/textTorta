@@ -18,6 +18,20 @@ const USER = '3f1c1a52-8f1e-4a40-9a54-0d2f0c1a9b11';
 const T0 = new Date('2026-01-01T00:00:00Z');
 const after = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
 
+describe('the future-issue limit of readSession', () => {
+  const ahead = createSession(SECRET, USER, after(300)); // issued 5 minutes after the reading clock
+
+  it('defaults to 60 seconds', () => {
+    expect(readSession(ahead, SECRET, T0)).toBeNull();
+    expect(readSession(createSession(SECRET, USER, after(59)), SECRET, T0)?.userId).toBe(USER);
+  });
+
+  it('accepts what the caller allows (a database clock running ahead) and still refuses beyond it', () => {
+    expect(readSession(ahead, SECRET, T0, 600)?.userId).toBe(USER);
+    expect(readSession(createSession(SECRET, USER, after(601)), SECRET, T0, 600)).toBeNull();
+  });
+});
+
 describe('G11: secret rotation', () => {
   it('opens a session sealed with the previous secret, but only when it is listed', () => {
     const old = createSession(OTHER_SECRET, USER, T0);
