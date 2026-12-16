@@ -147,11 +147,11 @@ export function sanitizeFields(input: unknown): Record<string, unknown> {
  */
 export function messageForLog(message: unknown): { text: string; dropped: boolean } {
   if (typeof message !== 'string') return { text: DROPPED, dropped: true };
-  const scrubbed = redactPhones(message)
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
-    .slice(0, MAX_MESSAGE_LENGTH);
+  const scrubbed = redactPhones(message).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+  // Judged on the WHOLE message, before the cut: a cut can end inside a run of digits (leaving fewer than 7)
+  // or just before an `@`, and what is left would then pass as harmless.
   if (/[0-9]{7,}|@/.test(scrubbed)) return { text: MESSAGE_REDACTED, dropped: true };
-  return { text: scrubbed, dropped: false };
+  return { text: scrubbed.slice(0, MAX_MESSAGE_LENGTH), dropped: false };
 }
 
 /** The message as logged (see messageForLog). */
@@ -167,9 +167,19 @@ export function sanitizeMessage(message: unknown): string {
 export function lineFields(fields: unknown, extraDropped: number): Record<string, unknown> {
   const out = sanitizeFields(fields);
   const own = typeof out.dropped_fields === 'number' ? out.dropped_fields : 0;
-  if (own + extraDropped > 0) out.dropped_fields = own + extraDropped;
+  const total = own + carriedDrops(fields) + extraDropped;
+  if (total > 0) out.dropped_fields = total;
   return out;
 }
+
+/**
+ * What logFields dropped from the objects it returned. The count travels beside the object, not in it: a
+ * `dropped_fields` key in the object would itself be dropped by the logger's own pass (a caller cannot set
+ * it) and counted as ONE, whatever the number was.
+ */
+const CARRIED = new WeakMap<object, number>();
+const carriedDrops = (fields: unknown): number =>
+  typeof fields === 'object' && fields !== null ? (CARRIED.get(fields) ?? 0) : 0;
 
 /**
  * The bindings of a child logger and how many values they dropped. The count is NOT left in the bindings
@@ -181,9 +191,9 @@ export function bindingFields(fields: unknown): {
   dropped: number;
 } {
   const bindings = sanitizeFields(fields);
-  const dropped = typeof bindings.dropped_fields === 'number' ? bindings.dropped_fields : 0;
+  const own = typeof bindings.dropped_fields === 'number' ? bindings.dropped_fields : 0;
   delete bindings.dropped_fields;
-  return { bindings, dropped };
+  return { bindings, dropped: own + carriedDrops(fields) };
 }
 
 /**
@@ -191,5 +201,9 @@ export function bindingFields(fields: unknown): {
  * sanitised copy typed as LogFields (what the logger would have made of it anyway).
  */
 export function logFields(fields: LogFields): LogFields {
-  return sanitizeFields(fields) as LogFields;
+  const out = sanitizeFields(fields);
+  const dropped = typeof out.dropped_fields === 'number' ? out.dropped_fields : 0;
+  delete out.dropped_fields;
+  if (dropped > 0) CARRIED.set(out, dropped);
+  return out as LogFields;
 }

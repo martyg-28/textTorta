@@ -406,10 +406,46 @@ describe('K2: the run-time allowlist', () => {
   });
 
   it('logFields is an approved builder that sanitises whatever it is given', () => {
-    expect(logFields(loose({ email: 'a@b.test', status: 200 }))).toEqual({
-      status: 200,
-      dropped_fields: 1,
-    });
+    // The count of what it dropped is not a key of the object (the logger would drop that key and count
+    // it as one): it travels beside it and the logger adds it to the line.
+    expect(logFields(loose({ email: 'a@b.test', status: 200 }))).toEqual({ status: 200 });
+  });
+
+  it('fix 5: a line built with logFields reports how many fields were dropped, not always 1', () => {
+    const { log, lines, raw } = setup();
+    log.info(
+      'request',
+      logFields(loose({ email: 'a@b.test', token: 't', note: 'n', status: 200 })),
+    );
+    log.info('request', logFields(loose({ email: 'a@b.test', status: 201 })));
+    log.info('request', logFields({ status: 202 }));
+    // Dropped in the fields, in the message and in a child's bindings: one count, the sum.
+    log
+      .child(logFields(loose({ request_id: 'r1', secret: 's', other: 'o' })))
+      .info('mail ada@example.test', logFields(loose({ status: 203, a: 1, b: 2, c: 3 })));
+    const [three, one, none, sum] = lines();
+    expect(three).toMatchObject({ status: 200, dropped_fields: 3 });
+    expect(one).toMatchObject({ status: 201, dropped_fields: 1 });
+    expect(none).toMatchObject({ status: 202 });
+    expect(none).not.toHaveProperty('dropped_fields');
+    expect(sum).toMatchObject({ request_id: 'r1', status: 203, dropped_fields: 2 + 1 + 3 });
+    expect(raw().match(/dropped_fields/g)).toHaveLength(3);
+    expect(raw()).not.toContain('a@b.test');
+  });
+
+  it('fix 6: a message is judged before it is cut, so a cut cannot hide an address or a long number', () => {
+    // The @ sits after the 200th character; the digit run straddles it (4 digits before the cut, 4 after).
+    const lateAddress = 'x'.repeat(205) + ' ada@example.test';
+    const straddling = 'y'.repeat(196) + '12345678';
+    expect(lateAddress.slice(0, 200)).not.toMatch(/@/);
+    expect(straddling.slice(0, 200)).not.toMatch(/[0-9]{7,}/);
+    expect(sanitizeMessage(lateAddress)).toBe(MESSAGE_REDACTED);
+    expect(sanitizeMessage(straddling)).toBe(MESSAGE_REDACTED);
+    // A long harmless message is still cut to 200 characters.
+    expect(sanitizeMessage('z'.repeat(300))).toBe('z'.repeat(200));
+    const { log, lines } = setup();
+    emit(log, 'info', lateAddress);
+    expect(lines()[0]).toMatchObject({ msg: MESSAGE_REDACTED, dropped_fields: 1 });
   });
 });
 
