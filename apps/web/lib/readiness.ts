@@ -22,13 +22,18 @@ export function resetReadiness(): void {
   probe = undefined;
 }
 
-const logLine = (level: 'error' | 'warn', msg: string, extra: Record<string, unknown> = {}): void =>
+export const logLine = (
+  level: 'error' | 'warn',
+  msg: string,
+  extra: Record<string, unknown> = {},
+): void =>
   (level === 'error' ? console.error : console.warn)(
     JSON.stringify({ level, ts: new Date().toISOString(), msg, ...extra }),
   );
 
 /** One real check: both pools, the role posture, and the database clock against this server's. */
-async function runProbe(app: App, now: () => number): Promise<boolean> {
+async function runProbe(app: App, now: () => number, requestId?: string): Promise<boolean> {
+  const ids = requestId === undefined ? {} : { request_id: requestId };
   try {
     await app.db.ping(READY_TIMEOUT_MS);
     const before = now();
@@ -38,6 +43,7 @@ async function runProbe(app: App, now: () => number): Promise<boolean> {
       // Sessions are issued on the database clock and checked against this one: a large gap is an operator
       // problem to fix (NTP), and it must be visible, not a silent sign-in problem.
       logLine('warn', 'readiness: the database clock and this server clock disagree', {
+        ...ids,
         clock_skew_seconds: Math.round(skewMs / 100) / 10,
         max_skew_seconds: MAX_CLOCK_SKEW_MS / 1000,
       });
@@ -47,6 +53,7 @@ async function runProbe(app: App, now: () => number): Promise<boolean> {
   } catch (error) {
     // The kind of failure only: never its message (it can hold a host name or a role).
     logLine('error', 'readiness check failed', {
+      ...ids,
       error_kind: error instanceof Error ? error.name : 'unknown',
     });
     return false;
@@ -64,6 +71,7 @@ export async function checkReady(
   app: App,
   now: () => number = Date.now,
   timeoutMs: number = READY_TIMEOUT_MS,
+  requestId?: string,
 ): Promise<boolean> {
   if (probe === undefined || probe.app !== app) {
     probe = { app, flight: undefined, at: undefined };
@@ -73,7 +81,7 @@ export async function checkReady(
     const fresh = current.at === undefined || now() - current.at < READY_CACHE_MS;
     if (fresh) return waitFor(current.flight, timeoutMs);
   }
-  const flight = runProbe(app, now).then((ok) => {
+  const flight = runProbe(app, now, requestId).then((ok) => {
     current.at = now();
     return ok;
   });
@@ -92,4 +100,46 @@ async function waitFor(flight: Promise<boolean>, timeoutMs: number): Promise<boo
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * checkReady for a caller that does not have the application yet: building it (first use, or the next attempt
+ * after a failed one) is part of the same `timeoutMs` budget, so a database that never answers cannot hold the
+ * probe for the connection timeout of the pools. When the budget runs out first the answer is "not ready"; the
+ * attempt keeps running and is shared by the next callers (and forgotten by getApp if it fails).
+ */
+export async function checkReadyWithin(
+  getApp: () => Promise<App>,
+  options: {
+    requestId?: string;
+    now?: () => number;
+    timeoutMs?: number;
+  } = {},
+): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  const timeoutMs = options.timeoutMs ?? READY_TIMEOUT_MS;
+  const ids = options.requestId === undefined ? {} : { request_id: options.requestId };
+  const started = now();
+  let timer: NodeJS.Timeout | undefined;
+  const expired = Symbol('expired');
+  const timeout = new Promise<typeof expired>((resolve) => {
+    timer = setTimeout(() => resolve(expired), timeoutMs);
+  });
+  let app: App | typeof expired;
+  try {
+    app = await Promise.race([getApp(), timeout]);
+  } catch (error) {
+    logLine('error', 'readiness check failed', {
+      ...ids,
+      error_kind: error instanceof Error ? error.name : 'unknown',
+    });
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (app === expired) {
+    logLine('error', 'readiness check failed', { ...ids, error_kind: 'StartupTimeout' });
+    return false;
+  }
+  return checkReady(app, now, Math.max(1, timeoutMs - (now() - started)), options.requestId);
 }

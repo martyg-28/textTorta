@@ -1,15 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { getApp, isDraining } from '../../../lib/app';
 import { unsupportedMethods } from '../../../lib/http';
-import { checkReady } from '../../../lib/readiness';
+import { checkReadyWithin } from '../../../lib/readiness';
 
 export const dynamic = 'force-dynamic';
 
 const HEADERS = { 'Cache-Control': 'no-store' } as const;
 
-const unavailable = (): Response =>
+const unavailable = (requestId: string): Response =>
   Response.json(
     { status: 'unavailable' },
-    { status: 503, headers: { ...HEADERS, 'Retry-After': '1' } },
+    { status: 503, headers: { ...HEADERS, 'Retry-After': '1', 'X-Request-Id': requestId } },
   );
 
 /**
@@ -25,21 +26,14 @@ const unavailable = (): Response =>
  * not be routed on the public listener: expose it only to the load balancer or the private network.
  */
 export async function GET(): Promise<Response> {
-  if (isDraining()) return unavailable();
-  let ready = false;
-  try {
-    ready = await checkReady(await getApp());
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        ts: new Date().toISOString(),
-        msg: 'readiness check failed',
-        error_kind: error instanceof Error ? error.name : 'unknown',
-      }),
-    );
-  }
-  return ready ? Response.json({ status: 'ready' }, { headers: HEADERS }) : unavailable();
+  const requestId = randomUUID();
+  if (isDraining()) return unavailable(requestId);
+  // Building the application on first use is inside the probe's time budget: a database that never answers
+  // must not hold the probe for the pools' connection timeout.
+  const ready = await checkReadyWithin(getApp, { requestId });
+  return ready
+    ? Response.json({ status: 'ready' }, { headers: { ...HEADERS, 'X-Request-Id': requestId } })
+    : unavailable(requestId);
 }
 
 // Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).

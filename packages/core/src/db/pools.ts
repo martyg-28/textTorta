@@ -417,7 +417,10 @@ export async function createDatabase(
     if (problems.length > 0) throw new PostureError(problems);
   } catch (error) {
     await Promise.allSettled([app.end(), systemPool.end()]);
-    throw error;
+    // A database that cannot be reached (refused, hung until the connection timeout, reset) is the transient
+    // DatabaseUnavailableError, which the API answers 503 with Retry-After; a posture problem or anything else
+    // is reported as it is.
+    throw mapPgError(error);
   }
   let lastPosture = Date.now();
   let pingFlight: Promise<void> | undefined;
