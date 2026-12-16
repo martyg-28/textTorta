@@ -4,25 +4,36 @@ Multi-tenant business messaging platform for agencies: contacts, screening, camp
 inbox, and a ledger of what messaging actually cost. This repository is the v0.6 rebuild; `legacy/` holds the
 v0.5 Python pilot for reference only.
 
-Design of record: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md).
-Honest per-requirement status: [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md). Current state: milestone M0
-(foundations only). No product feature is implemented yet.
+Design of record: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (sections marked "planned" are not built).
+Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md). Honest per-requirement status:
+[`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md).
+
+**Status.** Built: OIDC sign-in, sealed sessions, agency registration, invites and role enforcement on
+PostgreSQL with row-level security, a JSON API and four pages (`/`, `/onboarding`, `/team`, `/invite/[token]`).
+Not built: contact upload, screening, campaigns, sending, the shared inbox, the usage ledger, billing, invite
+email delivery, and any infrastructure code. The worker is a stub (config, logging, clean shutdown, no queues).
+Live messaging is off. The repository carries no release-ready product.
 
 ## Layout
 
 ```
-apps/web            Next.js App Router (standalone build); GET /api/health
+apps/web            Next.js App Router (standalone build): pages, JSON API routes (health, ready, auth, me,
+                    agencies, invites, session), proxy (security headers, CSRF origin check), instrumentation
 apps/worker         Long-running Node process (config, logging, clean SIGTERM; no queues yet)
-packages/core       Config validation, logger, migration runner, test helpers
-db/migrations       Numbered SQL migrations
-infra               AWS CDK app (placeholder until M7)
+packages/core       Config validation, OIDC and session handling, database pools and tenancy (withTenant),
+                    RBAC, domain services, logger, migration runner, test helpers
+db/migrations       Numbered, forward-only SQL migrations
+e2e                 Playwright tests, the test-only OIDC provider and the e2e stack
+infra               Placeholder only: no infrastructure code exists yet
+legacy              v0.5 Python pilot, reference only
 ```
 
 ## Prerequisites
 
 - Node.js 22 and npm 10
 - PostgreSQL 16 reachable locally, with a role that has `CREATEDB` (integration tests create and drop
-  throwaway databases). The baseline migration installs `pgcrypto` and `pg_trgm`, which PostgreSQL treats as
+  throwaway databases) and `CREATEROLE` (the migrations create the `tt_app` and `tt_system` group roles and
+  `db:provision-logins` creates their logins). The baseline migration installs `pgcrypto` and `pg_trgm`, which PostgreSQL treats as
   trusted extensions, so no superuser is needed.
 
 ## Local setup
@@ -58,13 +69,37 @@ rejected.
 Tests only need `DATABASE_URL_ADMIN` (for example `DATABASE_URL_ADMIN=postgres://... npm test`).
 Migration files are read from `MIGRATIONS_DIR`, else `<cwd>/db/migrations`.
 
-Run the web app from a production build:
+Run the web app. It needs the database variables, the sign-in variables (see below) and `TT_ENV`; the
+variables in `.env` are loaded by `npm start` only.
+
+```
+npm run dev --workspace @texttorta/web      # development server (next dev)
+# or a production build:
+npm run build
+npm start --workspace @texttorta/web        # reads ../../.env, PORT and HOSTNAME as usual
+curl http://127.0.0.1:3000/api/health       # {"status":"ok"}
+curl http://127.0.0.1:3000/api/ready        # 200 {"status":"ready"} once both pools and the role posture check pass
+```
+
+With `TT_ENV=production` both database URLs must carry `sslmode=verify-full` (or `verify-ca`; add
+`sslrootcert` when the server certificate is not signed by a system CA), the issuer must be an Amazon Cognito
+user pool and the process refuses to start otherwise, listing every problem it found.
+
+### Trying sign-in locally
+
+Sign-in needs an OIDC provider. Without a Cognito user pool, the only supported path is the test stack that the
+end-to-end tests use: it starts a throwaway database, a **test-only** OIDC provider with seeded identities
+(`e2e/support/users.ts`) and the production build, with `TT_ENV=test` and `TT_ALLOW_TEST_ISSUER=1`:
 
 ```
 npm run build
-PORT=3000 HOSTNAME=127.0.0.1 node apps/web/.next/standalone/apps/web/server.js
-curl http://127.0.0.1:3000/api/health      # {"status":"ok"}
+set -a; . ./.env; set +a
+E2E_WEB_PORT=3100 E2E_OIDC_PORT=4101 node --import tsx e2e/support/run-stack.ts   # then open http://127.0.0.1:3100
 ```
+
+Warning: the test issuer accepts anyone who reaches it. It is for loopback use on a development machine only.
+The application refuses the exemption for a non-loopback issuer and in `TT_ENV=production`; never set
+`TT_ALLOW_TEST_ISSUER` on a real deployment. Press Ctrl+C to stop the stack and drop the throwaway database.
 
 Run the worker (needs `TT_ENV`, `DATABASE_URL` and `DATABASE_URL_SYSTEM`):
 
@@ -76,10 +111,10 @@ TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://..
 
 `apps/web` needs `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_REDIRECT_URI`, `SESSION_SECRET` (at least 32 bytes, no
 default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `AUTH_LOGOUT_URL` (the Cognito hosted-UI logout endpoint),
-`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS` are optional. Generate the session secret
+`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` are optional. Generate the session secret
 with `openssl rand -base64 48` (at least 32 bytes after decoding, or at least 43 characters; with at least 16
-different characters and no short repeated pattern). A production build refuses a non-Cognito issuer unless `TT_ENV=test` and `TT_ALLOW_TEST_ISSUER=1`
-(the e2e stack only; it logs a warning at every start). Inviting never creates an account at the identity provider:
+different characters and no short repeated pattern). A production build refuses a non-Cognito issuer unless `TT_ENV=test`, `TT_ALLOW_TEST_ISSUER=1` and a
+loopback issuer (the e2e stack only; it logs a warning at every start). Inviting never creates an account at the identity provider:
 the invitee signs up with the pool's own email verification and then opens the invite link. See `.env.example`. The server reads real environment variables; `npm start` in `apps/web` also loads `../../.env` if
 present. Invite emails are not sent: the invite link is shown once to the inviter. `npm run e2e` needs a prior
 `npm run build` and the database variables; it starts its own throwaway database and test OIDC provider.
