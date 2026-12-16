@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The 405 log lines go through the structured logger (same JSON shape, redaction and `LOG_LEVEL` handling as other
+  lines) instead of `console.warn`, using a standalone `@texttorta/core/logger` entry point that imports neither
+  the application nor the database layer.
 - Log redaction no longer treats `/` as a phone separator, so slash dates with times, CIDR blocks and numeric paths
   are not masked; a dotted IPv4 address (with or without a `/prefix`) is left alone too. Phone numbers written with
   dashes, dots, spaces, brackets and the Unicode dash characters are still masked.

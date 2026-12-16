@@ -1,4 +1,32 @@
 import { randomUUID } from 'node:crypto';
+import type { DestinationStream } from 'pino';
+import { createLogger, type Logger } from '@texttorta/core/logger';
+
+const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
+
+let refusalLogger: Logger | undefined;
+let refusalDestination: DestinationStream | undefined;
+
+/**
+ * The logger of the 405 refusals: the same JSON-lines logger as the rest of the application (same line shape,
+ * redaction and `LOG_LEVEL`), built from the logger module alone. Importing `@texttorta/core/logger` pulls in
+ * neither the application nor the database layer, so a wrong method is still answered, and logged, while the
+ * database is down. Created on first use, so `LOG_LEVEL` is read when the first refusal happens.
+ */
+function logger(): Logger {
+  const level = process.env.LOG_LEVEL;
+  refusalLogger ??= createLogger({
+    level: level !== undefined && LOG_LEVELS.includes(level) ? level : 'info',
+    ...(refusalDestination === undefined ? {} : { destination: refusalDestination }),
+  });
+  return refusalLogger;
+}
+
+/** Tests: write the refusal lines to `destination` (and read `LOG_LEVEL` again); undefined restores stdout. */
+export function useRefusalLogDestination(destination: DestinationStream | undefined): void {
+  refusalDestination = destination;
+  refusalLogger = undefined;
+}
 
 /** The HTTP methods a route file may export a handler for. */
 export const ROUTE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
@@ -16,7 +44,8 @@ type RouteFn = (request: Request, context?: { params: Promise<never> }) => Promi
  *
  * Deliberately self-contained: a refusal needs nothing from the application, so it must not build the app, touch
  * the database or import the database layer (a wrong method is still a 405 while the database is down, and the
- * liveness route stays free of dependencies). The log line goes to stdout as one JSON object.
+ * liveness route stays free of dependencies). The log line is written by the
+ * standalone logger above, as one JSON object on stdout like every other line.
  */
 export function unsupportedMethods(
   route: string,
@@ -28,18 +57,16 @@ export function unsupportedMethods(
   const allow = [...allowed].sort().join(', ');
   const refuse: RouteFn = (request) => {
     const requestId = randomUUID();
-    console.warn(
-      JSON.stringify({
-        level: 'warn',
-        ts: new Date().toISOString(),
-        msg: 'request refused',
+    logger().warn(
+      {
         request_id: requestId,
         method: request.method,
         route,
         status: 405,
         error_kind: 'HttpError',
         error_code: 'method_not_allowed',
-      }),
+      },
+      'request refused',
     );
     return Promise.resolve(
       Response.json(
