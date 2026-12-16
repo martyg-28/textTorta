@@ -90,6 +90,27 @@ describe('POST /api/agencies', () => {
     expect([one.status, two.status]).toEqual([201, 201]);
   });
 
+  it('ARC-03: a 200-character name is created, a 201-character name is a 400 invalid_input (create and rename)', async () => {
+    const u = await makeUser(h.db, 'longname');
+    const ok = await create(u.userId, { name: 'n'.repeat(200) });
+    expect(ok.status).toBe(201);
+    const { agencyId } = ok.json as { agencyId: string };
+    for (const length of [201, 300, 400]) {
+      const tooLong = await create(u.userId, { name: 'n'.repeat(length) });
+      expect([tooLong.status, errorOf(tooLong).code], String(length)).toEqual([
+        400,
+        'invalid_input',
+      ]);
+      const rename = await call(agencyPatch, `/api/agencies/${agencyId}`, {
+        method: 'PATCH',
+        cookie: h.cookieFor(u.userId),
+        params: { agencyId },
+        body: { name: 'n'.repeat(length) },
+      });
+      expect([rename.status, errorOf(rename).code], String(length)).toEqual([400, 'invalid_input']);
+    }
+  });
+
   it('refuses names that are empty, blank or only invisible characters (400 invalid_input)', async () => {
     const u = await makeUser(h.db, 'blank');
     for (const name of ['', '   ', '\t\n', ' ', '​', '﻿', '⁠', ' ​  ', 'x'.repeat(201)]) {

@@ -160,11 +160,12 @@ describe('request schemas', () => {
     expect(s.safeParse('日本語 😀 ünï').success).toBe(true);
   });
 
-  it('createAgencySchema: name 1..400, slug shape, strict', () => {
+  it('createAgencySchema: name 1..200 (the database limit), slug shape, strict', () => {
     expect(createAgencySchema.safeParse({ name: 'A' }).success).toBe(true);
     expect(createAgencySchema.safeParse({ name: '' }).success).toBe(false);
-    expect(createAgencySchema.safeParse({ name: 'x'.repeat(400) }).success).toBe(true);
-    expect(createAgencySchema.safeParse({ name: 'x'.repeat(401) }).success).toBe(false);
+    expect(createAgencySchema.safeParse({ name: 'x'.repeat(200) }).success).toBe(true);
+    expect(createAgencySchema.safeParse({ name: 'x'.repeat(201) }).success).toBe(false);
+    expect(createAgencySchema.safeParse({ name: 'x'.repeat(400) }).success).toBe(false);
     expect(createAgencySchema.safeParse({ name: 'A', slug: 'a' }).success).toBe(true);
     expect(createAgencySchema.safeParse({ name: 'A', slug: 'a'.repeat(64) }).success).toBe(true);
     expect(createAgencySchema.safeParse({ name: 'A', slug: 'a'.repeat(65) }).success).toBe(false);
@@ -232,12 +233,14 @@ describe('request schemas', () => {
     }
   });
 
-  it('acceptInviteSchema: token 1..256, renameAgencySchema: name 1..400', () => {
+  it('acceptInviteSchema: token 1..256, renameAgencySchema: name 1..200', () => {
     expect(acceptInviteSchema.safeParse({ token: 'a'.repeat(256) }).success).toBe(true);
     expect(acceptInviteSchema.safeParse({ token: 'a'.repeat(257) }).success).toBe(false);
     expect(acceptInviteSchema.safeParse({ token: '' }).success).toBe(false);
     expect(renameAgencySchema.safeParse({ name: 'ok' }).success).toBe(true);
     expect(renameAgencySchema.safeParse({}).success).toBe(false);
+    expect(renameAgencySchema.safeParse({ name: 'x'.repeat(200) }).success).toBe(true);
+    expect(renameAgencySchema.safeParse({ name: 'x'.repeat(201) }).success).toBe(false);
   });
 
   it('property: no schema throws on arbitrary JSON-ish input; each returns a result object', () => {

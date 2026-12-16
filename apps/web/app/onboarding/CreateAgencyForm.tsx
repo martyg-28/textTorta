@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import { AGENCY_NAME_MAX_LENGTH } from '@texttorta/core/domain';
 import { api } from '../_components/api';
 
 export function CreateAgencyForm() {
@@ -35,7 +36,7 @@ export function CreateAgencyForm() {
           type="text"
           autoComplete="organization"
           required
-          maxLength={200}
+          maxLength={AGENCY_NAME_MAX_LENGTH}
           aria-invalid={error !== null}
           aria-describedby={
             error === null ? 'agency-name-hint' : 'agency-name-hint agency-name-error'

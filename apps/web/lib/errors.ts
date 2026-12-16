@@ -1,4 +1,5 @@
 import {
+  RETRYABLE_CODES,
   isAuthError,
   isDatabaseUnavailable,
   isDomainError,
@@ -91,11 +92,7 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
   lock_timeout: { status: 503, message: 'The service is busy. Try again.' },
 };
 
-const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set([
-  'serialization_failure',
-  'deadlock_detected',
-  'lock_timeout',
-]);
+const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set<DomainErrorCode>(RETRYABLE_CODES);
 
 /** "about 12 minutes" / "less than a minute", rounded up so the person is never told too short a wait. */
 function waitText(seconds: number): string {

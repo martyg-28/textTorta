@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { runtimeUrlProblems, type RuntimeConfig } from '../config';
-import { ROLES, type Role } from '../rbac';
+import { isRole, type Role } from '../rbac';
 import { DatabaseUnavailableError, DomainError, isRetryable, mapPgError } from './errors';
 import {
   DEFAULT_GROUP_ROLES,
@@ -220,9 +220,6 @@ export function resolveTenantTimeouts(
     statementTimeoutMs: resolveTimeout('statementTimeoutMs', pick('statementTimeoutMs'), 0),
   };
 }
-
-const isRole = (value: unknown): value is Role =>
-  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
 
 export async function withTenantOn<T>(
   pool: pg.Pool,

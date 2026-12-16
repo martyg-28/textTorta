@@ -1,4 +1,4 @@
-import { inviteMember, listPendingInvites } from '@texttorta/core';
+import { inviteMember, listPendingInvites, normalizeEmail } from '@texttorta/core';
 import { agencyIdParam, authedRoute, json, readJson } from '../../../../../lib/http';
 import { inviteSchema } from '../../../../../lib/schemas';
 
@@ -47,7 +47,7 @@ export const POST = authedRoute<Params>(
       { email: body.email, role: body.role },
     );
     // The database has validated the address as plain ASCII; this is its normalisation (trim, lower-case).
-    const email = body.email.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').toLowerCase();
+    const email = normalizeEmail(body.email);
     return json(
       {
         invite: {

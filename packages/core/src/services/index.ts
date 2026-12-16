@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DomainError, agencies, isUuid, invites, memberships } from '../db';
 import type { AgencyRow, Database, InviteRow, MemberRow, TenantClient } from '../db';
-import { ROLES, can, type Action, type Role } from '../rbac';
+import { AGENCY_SLUG_RE } from '../domain';
+import { can, isRole, type Action, type Role } from '../rbac';
 import { isCleanText } from '../text';
 
 /** Invite links are valid for this many days. */
@@ -15,10 +16,6 @@ export interface Actor {
   userId: string;
   agencyId: string;
 }
-
-const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const isRole = (value: unknown): value is Role =>
-  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
 
 /** sha256 of the token string; the plaintext token is never stored. */
 export function hashInviteToken(token: string): Buffer {
@@ -61,7 +58,8 @@ export async function registerAgency(db: Database, input: RegisterAgencyInput): 
   if (typeof input.name !== 'string' || typeof input.slug !== 'string') {
     throw new DomainError('invalid_input');
   }
-  if (!SLUG_RE.test(input.slug) || !isCleanText(input.name)) throw new DomainError('invalid_input');
+  if (!AGENCY_SLUG_RE.test(input.slug) || !isCleanText(input.name))
+    throw new DomainError('invalid_input');
   // The database trims all whitespace and enforces the length (invalid_input).
   const name = input.name;
   return db.system.createAgency({ userId, name, slug: input.slug });
