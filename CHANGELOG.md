@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The stale-build fingerprint hashes the files `git ls-files -co --exclude-standard` lists (tracked, and untracked but
+  not ignored) under the hashed directories, so a new source file counts before `git add`; if git fails, one line
+  says the fallback walk is in use.
 - Clock-skew gate: `/api/ready` logs a warning (at most once a minute) from 30 s of difference between the database
   and web clocks and answers 503 only past 9 minutes, close to the 10-minute session allowance.
 - Server-rendered pages are counted as in flight for their data access (`getViewer`, the team page reads, the

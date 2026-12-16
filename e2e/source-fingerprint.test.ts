@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sourceFingerprint, staleBuildProblem } from '../scripts/source-fingerprint';
+import { sourceFingerprint as fingerprint, staleBuildProblem } from '../scripts/source-fingerprint';
+
+const quiet = (): void => undefined;
+const sourceFingerprint = (dir: string): Promise<string> => fingerprint(dir, quiet);
 
 let root: string;
 
@@ -101,15 +104,27 @@ describe('the build stamp in a git checkout hashes the tracked files only', () =
     await rm(repo, { recursive: true, force: true });
   });
 
-  it('ignores untracked files under the roots (notes, editor leftovers, scratch output)', async () => {
+  it('counts untracked files that are not ignored (a new source file before git add), and ignores ignored ones', async () => {
+    await write('.gitignore', 'scratch-out/\n*.swp\n');
+    git('add', '.gitignore');
     const before = await sourceFingerprint(repo);
-    await write('apps/web/lib/scratch-notes.ts', 'junk');
-    await write('packages/core/src/.swp', 'junk');
+    await write('apps/web/scratch-out/generated.ts', 'junk');
+    await write('packages/core/src/.index.ts.swp', 'junk');
+    expect(await sourceFingerprint(repo)).toBe(before);
+    await write('apps/web/lib/brand-new.ts', 'export {};');
+    const withNew = await sourceFingerprint(repo);
+    expect(withNew).not.toBe(before);
     await write('db/migrations/0002_wip.sql', 'select 2;');
+    expect(await sourceFingerprint(repo)).not.toBe(withNew);
+  });
+
+  it('a file counts the same untracked and after git add', async () => {
+    const before = await sourceFingerprint(repo);
+    git('add', 'apps/web/lib/brand-new.ts', 'db/migrations/0002_wip.sql');
     expect(await sourceFingerprint(repo)).toBe(before);
   });
 
-  it('changes when a tracked file, packages/core/package.json or the lockfile changes, or a file is added to git', async () => {
+  it('changes when a tracked file, packages/core/package.json or the lockfile changes, or a file is added', async () => {
     for (const [rel, content] of [
       ['apps/web/app/page.tsx', 'export default 2;'],
       ['packages/core/package.json', '{"a":1}'],
@@ -120,7 +135,7 @@ describe('the build stamp in a git checkout hashes the tracked files only', () =
       expect(await sourceFingerprint(repo), rel).not.toBe(before);
     }
     const before = await sourceFingerprint(repo);
-    git('add', 'db/migrations/0002_wip.sql');
+    await write('db/migrations/0003_more.sql', 'select 3;');
     expect(await sourceFingerprint(repo)).not.toBe(before);
   });
 
@@ -132,5 +147,57 @@ describe('the build stamp in a git checkout hashes the tracked files only', () =
     await write('apps/web/lib/z.test.ts', 'test 2');
     await write('apps/web/.next/trace', 'built 2');
     expect(await sourceFingerprint(repo)).toBe(before);
+  });
+});
+
+describe('the fallback walk says that it is in use', () => {
+  it('logs one line when the directory is not a git checkout, none in a checkout', async () => {
+    const plain = await mkdtemp(path.join(tmpdir(), 'tt-fingerprint-plain-'));
+    try {
+      for (const rel of [
+        'package.json',
+        'package-lock.json',
+        'tsconfig.base.json',
+        'packages/core/package.json',
+      ]) {
+        await mkdir(path.dirname(path.join(plain, rel)), { recursive: true });
+        await writeFile(path.join(plain, rel), '{}');
+      }
+      for (const rel of ['apps/web/a.ts', 'packages/core/src/b.ts', 'db/migrations/0001.sql']) {
+        await mkdir(path.dirname(path.join(plain, rel)), { recursive: true });
+        await writeFile(path.join(plain, rel), 'x');
+      }
+      const lines: string[] = [];
+      await fingerprint(plain, (l) => lines.push(l));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/not a git checkout.*every file/);
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('logs one line when git fails (a .git that is not a repository)', async () => {
+    const broken = await mkdtemp(path.join(tmpdir(), 'tt-fingerprint-broken-'));
+    try {
+      await mkdir(path.join(broken, '.git'));
+      for (const rel of [
+        'package.json',
+        'package-lock.json',
+        'tsconfig.base.json',
+        'packages/core/package.json',
+        'apps/web/a.ts',
+        'packages/core/src/b.ts',
+        'db/migrations/0001.sql',
+      ]) {
+        await mkdir(path.dirname(path.join(broken, rel)), { recursive: true });
+        await writeFile(path.join(broken, rel), 'x');
+      }
+      const lines: string[] = [];
+      await fingerprint(broken, (l) => lines.push(l));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/git failed.*every file/);
+    } finally {
+      await rm(broken, { recursive: true, force: true });
+    }
   });
 });
