@@ -109,7 +109,7 @@ const CONNECTION_ERRNOS = new Set([
   'ENETUNREACH',
 ]);
 const CONNECTION_MESSAGE_RE =
-  /connection terminated|client has encountered a connection error|connection error|timeout exceeded when trying to connect|server closed the connection/i;
+  /connection terminated|client has encountered a connection error|connection error|timeout exceeded when trying to connect|server closed the connection|query read timeout/i;
 
 /**
  * True when `error` says the database connection could not be made or was lost: a socket error, a dropped

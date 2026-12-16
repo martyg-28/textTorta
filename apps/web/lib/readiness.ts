@@ -13,6 +13,8 @@ interface Probe {
   flight: Promise<boolean> | undefined;
   /** When the answer was recorded (undefined while the probe is running). */
   at: number | undefined;
+  /** When the probe started: a flight older than twice the timeout is abandoned. */
+  startedAt: number;
 }
 
 let probe: Probe | undefined;
@@ -32,12 +34,17 @@ export const logLine = (
   );
 
 /** One real check: both pools, the role posture, and the database clock against this server's. */
-async function runProbe(app: App, now: () => number, requestId?: string): Promise<boolean> {
+async function runProbe(
+  app: App,
+  now: () => number,
+  timeoutMs: number,
+  requestId?: string,
+): Promise<boolean> {
   const ids = requestId === undefined ? {} : { request_id: requestId };
   try {
-    await app.db.ping(READY_TIMEOUT_MS);
+    await app.db.ping(timeoutMs);
     const before = now();
-    const databaseMs = await app.db.system.databaseTimeMs();
+    const databaseMs = await app.db.system.databaseTimeMs(timeoutMs);
     const skewMs = databaseMs - (before + now()) / 2;
     if (Math.abs(skewMs) > MAX_CLOCK_SKEW_MS) {
       // Sessions are issued on the database clock and checked against this one: a large gap is an operator
@@ -64,8 +71,9 @@ async function runProbe(app: App, now: () => number, requestId?: string): Promis
  * Whether `app` can serve a real request. Single flight: every caller that arrives while a probe is running
  * shares it, and its answer is reused for `READY_CACHE_MS`, so a flood of readiness requests costs the database
  * about one probe per second. A caller waits at most `READY_TIMEOUT_MS`; a probe that is still running after
- * that is not abandoned or repeated (the next callers share it), so a stalled database never collects queued
- * probes.
+ * that is not repeated (the next callers share it), so a stalled database never collects queued probes. The probe's
+ * queries have their own client-side timeout (the same budget), and a flight older than twice the timeout is
+ * abandoned so the next caller probes again on another connection.
  */
 export async function checkReady(
   app: App,
@@ -74,19 +82,24 @@ export async function checkReady(
   requestId?: string,
 ): Promise<boolean> {
   if (probe === undefined || probe.app !== app) {
-    probe = { app, flight: undefined, at: undefined };
+    probe = { app, flight: undefined, at: undefined, startedAt: now() };
   }
   const current = probe;
   if (current.flight !== undefined) {
     const fresh = current.at === undefined || now() - current.at < READY_CACHE_MS;
-    if (fresh) return waitFor(current.flight, timeoutMs);
+    // A flight still running after twice the timeout is stuck (a black-holed connection that the probe's own
+    // query timeouts have not yet ended): abandon it, so this caller starts a fresh probe on another connection.
+    const stuck = current.at === undefined && now() - current.startedAt > 2 * timeoutMs;
+    if (fresh && !stuck) return waitFor(current.flight, timeoutMs);
   }
-  const flight = runProbe(app, now, requestId).then((ok) => {
-    current.at = now();
+  const flight = runProbe(app, now, timeoutMs, requestId).then((ok) => {
+    // An abandoned flight finishing late must not overwrite the answer of the one that replaced it.
+    if (current.flight === flight) current.at = now();
     return ok;
   });
   current.flight = flight;
   current.at = undefined;
+  current.startedAt = now();
   return waitFor(flight, timeoutMs);
 }
 

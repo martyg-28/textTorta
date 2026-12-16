@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Readiness probes have a bound of their own: the probe's queries carry a client-side `query_timeout` equal to the
+  readiness timeout and a probe flight older than twice that is abandoned, so a `select 1` on a black-holed
+  connection no longer pins `/api/ready` at 503 for up to about 15 minutes. Both pools also get a client-side
+  `query_timeout` (statement timeout + 10 s) and TCP keepalive.
 - Sign-out kills a validly sealed cookie whose issue time is ahead of the database clock, without a sign-in loop
   (migration `0016`, forward-only): the cut-off is the later of the old cut-off, the database clock and the
   presented issue time capped at the database clock plus 10 minutes (NULL, NaN, infinite, negative or huge values

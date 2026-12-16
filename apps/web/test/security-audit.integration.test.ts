@@ -1,5 +1,5 @@
 import type { QueryResultRow } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashInviteToken, readSession, redactPhones } from '@texttorta/core';
 import { seal } from '../../../packages/core/src/auth/sealed';
 import { makeTeam, makeUser, withClient, type Team } from '../../../packages/core/test/helpers';

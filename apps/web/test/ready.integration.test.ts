@@ -144,7 +144,7 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     const spy = (pool: typeof h.db.app) => {
       const original = pool.query.bind(pool) as (...a: unknown[]) => unknown;
       pool.query = ((...a: unknown[]) => {
-        statements.push(String(a[0]));
+        statements.push(typeof a[0] === 'string' ? a[0] : String((a[0] as { text?: string }).text));
         return original(...a);
       }) as typeof pool.query;
       return () => {
@@ -167,10 +167,9 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     const waitingBefore = h.db.app.waitingCount;
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      for (let i = 0; i < 5; i += 1) {
-        await expect(h.db.ping(30)).rejects.toThrow();
-      }
-      // One probe is queued for a connection, not five.
+      // Five callers inside one flight's lifetime (2 x the timeout): one probe is queued for a connection, not five.
+      const results = await Promise.allSettled(Array.from({ length: 5 }, () => h.db.ping(500)));
+      expect(results.every((r) => r.status === 'rejected')).toBe(true);
       expect(h.db.app.waitingCount - waitingBefore).toBeLessThanOrEqual(1);
     } finally {
       quiet.mockRestore();
