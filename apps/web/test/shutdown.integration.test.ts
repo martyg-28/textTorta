@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginShutdown, closeApp, getApp, isDraining } from '../lib/app';
+import { beginShutdown, closeApp, getApp, isDraining, withInFlight } from '../lib/app';
+import { getViewer } from '../lib/viewer';
 import { publicRoute } from '../lib/http';
 import { GET as readyGet } from '../app/api/ready/route';
 import { resetReadiness } from '../lib/readiness';
 import { call, errorOf, startHarness, type ApiHarness } from './harness';
 
 let h: ApiHarness;
+// getViewer reads the request headers from Next's request storage; here they come from a test-controlled gate.
+let headerGate: Promise<void> = Promise.resolve();
+vi.mock('next/headers', () => ({
+  headers: async () => {
+    await headerGate;
+    return new Headers();
+  },
+}));
 
 beforeEach(async () => {
   resetReadiness();
@@ -49,6 +58,54 @@ describe('graceful shutdown drains in-flight requests before closing the pools',
 
     // Closed now.
     await expect(h.db.system.databaseTimeMs()).rejects.toThrow();
+  });
+
+  it('withInFlight: page data access with two queries completes during the drain; the pools close afterwards', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    const pending = withInFlight(async () => {
+      await h.db.system.databaseTimeMs();
+      started();
+      await gate;
+      return h.db.system.databaseTimeMs();
+    });
+    await running;
+    let closed = false;
+    const shutdown = beginShutdown(30_000).then(() => {
+      closed = true;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(closed).toBe(false);
+    open();
+    expect(Number.isFinite(await pending)).toBe(true);
+    await shutdown;
+    expect(closed).toBe(true);
+    await expect(h.db.system.databaseTimeMs()).rejects.toThrow();
+  });
+
+  it('withInFlight releases the count when the work throws', async () => {
+    await expect(withInFlight(() => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+    await beginShutdown(30_000); // resolves at once: nothing is counted any more
+    expect(isDraining()).toBe(true);
+  });
+
+  it('getViewer is counted as in flight: a drain started while it waits does not close the pools under it', async () => {
+    let open!: () => void;
+    headerGate = new Promise<void>((r) => (open = r));
+    const pending = getViewer();
+    await new Promise((r) => setTimeout(r, 20));
+    let closed = false;
+    const shutdown = beginShutdown(30_000).then(() => {
+      closed = true;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(closed).toBe(false);
+    open();
+    expect(await pending).toBeNull();
+    await shutdown;
+    expect(closed).toBe(true);
   });
 
   it('GET /api/ready is 503 while draining (and does not touch the database), 200 before', async () => {

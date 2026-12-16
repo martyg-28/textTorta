@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Server-rendered pages are counted as in flight for their data access (`getViewer`, the team page reads, the
+  invite lookup), so a SIGTERM during a render does not close the database pools between its queries.
 - Readiness probes have a bound of their own: the probe's queries carry a client-side `query_timeout` equal to the
   readiness timeout and a probe flight older than twice that is abandoned, so a `select 1` on a black-holed
   connection no longer pins `/api/ready` at 503 for up to about 15 minutes. Both pools also get a client-side
