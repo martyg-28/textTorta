@@ -137,7 +137,7 @@ describe('agency name length is counted as the database counts it (characters af
     const u = await makeUser(h.db, 'len-create2');
     expect((await create('a'.repeat(200), u.userId)).status).toBe(201);
     expect((await create('a'.repeat(201), u.userId)).status).toBe(400);
-    const padded = await create(`  \t\n${'b'.repeat(200)}　 \n`, u.userId);
+    const padded = await create(`  \t\n${'b'.repeat(200)}\u3000 \n`, u.userId);
     expect(padded.status).toBe(201);
     expect((await create(`  ${'c'.repeat(201)}  `, u.userId)).status).toBe(400);
   });
@@ -160,7 +160,14 @@ describe('agency name length is counted as the database counts it (characters af
 
   it('anything the API accepts the database accepts (no 500 and no database refusal) around the limit', async () => {
     const u = await makeUser(h.db, 'len-agree');
-    for (const name of [emoji(1), emoji(199), emoji(200), ` ${emoji(5)}`, ' x ', 'a'.repeat(200)]) {
+    for (const name of [
+      emoji(1),
+      emoji(199),
+      emoji(200),
+      `\u00a0${emoji(5)}`,
+      ' x ',
+      'a'.repeat(200),
+    ]) {
       const res = await create(name, u.userId);
       expect(res.status, JSON.stringify(name.slice(0, 8))).toBeLessThan(500);
     }

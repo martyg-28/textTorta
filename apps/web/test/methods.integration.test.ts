@@ -122,7 +122,7 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
       it(`${method} ${r.route} is 405 method_not_allowed with Allow, a request id and a log line`, async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         let res: Awaited<ReturnType<typeof call>>;
-        let lines: Record<string, unknown>[] = [];
+        let lines: Record<string, unknown>[];
         try {
           res = await call(r.module[method], r.path, {
             method,

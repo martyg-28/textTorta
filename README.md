@@ -81,9 +81,17 @@ curl http://127.0.0.1:3000/api/health       # {"status":"ok"}
 curl http://127.0.0.1:3000/api/ready        # 200 {"status":"ready"} once both pools and the role posture check pass
 ```
 
-With `TT_ENV=production` both database URLs must carry `sslmode=verify-full` (or `verify-ca`; add
-`sslrootcert` when the server certificate is not signed by a system CA), the issuer must be an Amazon Cognito
-user pool and the process refuses to start otherwise, listing every problem it found.
+With `TT_ENV=production` every database URL must carry exactly one `sslmode=verify-full` and no white space or
+control characters (add `sslrootcert` when the server certificate is not signed by a system CA; `verify-ca` is not
+accepted), the issuer must be an Amazon Cognito user pool and the process refuses to start otherwise, listing every
+problem it found.
+
+`/api/ready` is for the load balancer and the deployment gate: it is unauthenticated and queries the database, so do
+not route it on the public listener.
+
+**Deploy order.** Run `npm run db:migrate` BEFORE deploying new code. New code calls `system_revoke_sessions($1,$2)`
+and `system_create_agency($1..$4)`, which only exist after migrations `0013` and `0014`; the previous release keeps
+working on the new schema, so migrating first is always safe and deploying first is not.
 
 ### Trying sign-in locally
 

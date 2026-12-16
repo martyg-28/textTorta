@@ -55,6 +55,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Review round 6 fixes. Shutdown no longer closes the database pools at the signal: `/api/ready` goes 503, no new
+  pools are built, and the pools close when the last in-flight request ends or after 10 s, so requests that need
+  several queries finish. Sessions are skew-safe: the web app accepts an issue time up to 10 minutes ahead of its
+  own clock (it was 60 s, so a database clock a minute ahead caused a sign-in loop) and migration `0015` makes the
+  sign-out cut-off exactly the database clock (never in its future). `/api/ready` also reports 503 with a warning
+  when the database and web clocks differ by more than 30 s, is single flight with a 1 s cache, and `Database.ping`
+  shares one probe. Agency names are counted in characters after the database's normalisation (200 emoji are
+  accepted, padding is trimmed first). Production requires exactly `sslmode=verify-full` (no `verify-ca`), judged
+  with the client library's own parser, no white space or control characters in the URL, and the same for the
+  owner, admin and provisioning URLs. Wrong-method 405 answers no longer need the app or the database. The build
+  stamp covers `packages/core/package.json` and hashes git-tracked files only. README and ARCHITECTURE state the
+  deploy order: migrate before deploying code. Migration `0015` (forward-only).
+
 - Release audit hardening: agency name, slug and email limits and the email normaliser live in one module
   (`@texttorta/core/domain`) shared by the API, the services and the form (ARC-03, P1-18); statement timeouts and
   lost connections are 503 (`database_timeout`, `service_unavailable`) instead of 500 (ARC-04); startup reports
