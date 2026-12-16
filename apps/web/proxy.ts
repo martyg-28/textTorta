@@ -65,6 +65,13 @@ export function proxy(request: NextRequest): NextResponse {
   return response;
 }
 
+/**
+ * Every path except the build's static files and the favicon. The exclusions are exact: a prefix match
+ * (`favicon.ico`, with an unescaped `.`, also matched `/favicon.icoXYZ` and `/faviconXico`) left those
+ * 404 pages without security headers (SEC-04). `/_next/image` is not excluded: the optimizer is switched off
+ * (next.config.ts), so it is a plain 404 that gets the headers like any other.
+ */
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // Must stay a literal: Next.js reads it statically.
+  matcher: ['/((?!_next/static/|favicon\\.ico$).*)'],
 };

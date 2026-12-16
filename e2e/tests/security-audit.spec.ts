@@ -128,26 +128,40 @@ test.describe('3.11 and 3.12: CORS, caching and headers on every kind of respons
     expect(directives['script-src']).not.toMatch(/unsafe-inline|unsafe-eval|\*|https?:/);
   });
 
-  // SEC-04 (LOW): the proxy matcher excludes every path that merely STARTS with "favicon.ico" (and the
-  // "." is a wildcard), and next.config.ts adds the fixed headers only to the exact path, so these 404
-  // pages are served with no security header at all. An unsupported method (TRACE) is answered by the
-  // framework with a bare 500 in the same state.
-  test('SEC-04: not-found pages next to /favicon.ico and unsupported methods carry the security headers', async ({
+  // SEC-04 (fixed): the proxy matcher used to exclude every path that merely STARTED with "favicon.ico" (and
+  // the "." was a wildcard), so these 404 pages were served with no security header at all. The exclusions
+  // are exact now.
+  test('SEC-04: not-found pages next to /favicon.ico carry the security headers', async ({
     request,
   }) => {
-    test.fail();
     const responses = [
       await request.get('/favicon.icoXYZ'),
       await request.get('/favicon.ico/x'),
       await request.get('/faviconXico'),
-      await request.fetch('/api/me', { method: 'TRACE' }),
+      await request.get('/_next/staticXYZ'),
+      await request.get('/_next/image?url=%2F&w=64&q=75'),
     ];
     for (const res of responses) {
       for (const [name, value] of Object.entries(HEADERS)) {
         expect(res.headers()[name], `${res.status()} ${res.url()}`).toBe(value);
       }
-      expect(res.status(), res.url()).toBeLessThan(500);
+      expect(res.status(), res.url()).toBe(404);
     }
+  });
+
+  // SEC-04, the TRACE half: Next.js builds a `Request` for the proxy and the runtime refuses the TRACE method
+  // ("'TRACE' HTTP method is unsupported") BEFORE any of our code runs, so the answer is the framework's bare
+  // 500. No matcher can exclude a method, so this cannot be fixed in this application; a reverse proxy or load
+  // balancer in front of it must drop TRACE. Kept as an expected failure that documents the limit.
+  test('SEC-04 (framework limit): an unsupported method (TRACE) is a 500 without the security headers', async ({
+    request,
+  }) => {
+    test.fail();
+    const res = await request.fetch('/api/me', { method: 'TRACE' });
+    for (const [name, value] of Object.entries(HEADERS)) {
+      expect(res.headers()[name], `${res.status()}`).toBe(value);
+    }
+    expect(res.status()).toBeLessThan(500);
   });
 });
 

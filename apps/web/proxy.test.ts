@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { proxy } from './proxy';
+import { config, proxy } from './proxy';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -102,5 +102,38 @@ describe('H1: a path that cannot be decoded is a 400 from the proxy, with the he
     ]) {
       expect(proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).status, path).toBe(200);
     }
+  });
+});
+
+describe('SEC-04: the matcher excludes exactly the static files and the favicon', () => {
+  // Next.js anchors the pattern; the same here.
+  const matcher = new RegExp(`^${config.matcher[0] as string}$`);
+  const covered = (path: string): boolean => matcher.test(path);
+
+  it('skips /favicon.ico and /_next/static/<file> only', () => {
+    expect(covered('/favicon.ico')).toBe(false);
+    expect(covered('/_next/static/chunks/app.js')).toBe(false);
+    expect(covered('/_next/static/media/font.woff2')).toBe(false);
+  });
+
+  it.each([
+    '/favicon.icoXYZ',
+    '/favicon.ico/x',
+    '/faviconXico',
+    '/favicon.ico.map',
+    '/favicon',
+    '/_next/staticXYZ',
+    '/_next/static',
+    '/_next/image',
+    '/_next/image/x',
+    '/_next/data/x.json',
+    '/_nextXstatic/x',
+    '/',
+    '/team',
+    '/api/me',
+    '/api/nothing',
+    '/no-such-page',
+  ])('runs the proxy (and so sets the security headers) for %s', (path) => {
+    expect(covered(path)).toBe(true);
   });
 });
