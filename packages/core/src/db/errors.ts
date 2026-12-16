@@ -113,8 +113,11 @@ const CONNECTION_MESSAGE_RE =
 
 /**
  * True when `error` says the database connection could not be made or was lost: a socket error, a dropped
- * connection, or a server that is shutting down or full. Nothing about the failed unit of work is known to
- * have been committed, so the API answers 503 with Retry-After (as for DatabaseUnavailableError).
+ * connection, or a server that is shutting down or full. The API answers 503 with Retry-After (as for
+ * DatabaseUnavailableError), which means "try again", not "nothing happened": when the connection was lost while
+ * a COMMIT was in flight the outcome is unknown, and the work may have been committed. A caller that retries a
+ * write that is not idempotent can therefore do it twice (create-agency has a short de-duplication window for
+ * exactly that).
  */
 export function isConnectionFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
