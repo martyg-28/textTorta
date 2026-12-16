@@ -601,12 +601,16 @@ describe('P2: session time (route level)', () => {
     ).toBe(401);
   });
 
-  it('clock skew: a session issued 30 s in the future is accepted, 5 minutes in the future is refused', async () => {
+  it('clock skew: a session issued ahead of this server clock is accepted, even 5 minutes ahead (the database clock issued it)', async () => {
     expect(
       (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(30_000)) })).status,
     ).toBe(200);
     expect(
       (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(300_000)) })).status,
+    ).toBe(200);
+    // Far beyond any clock difference: refused.
+    expect(
+      (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(3_600_000)) })).status,
     ).toBe(401);
   });
 
