@@ -4,6 +4,19 @@ import { z } from 'zod';
 export const TT_ENVS = ['development', 'test', 'production'] as const;
 export type TtEnv = (typeof TT_ENVS)[number];
 
+/**
+ * True for a host name that can only mean this machine: `localhost`, an address in 127.0.0.0/8 or `::1`.
+ * `hostname` is the already normalised `URL.hostname` (the URL parser turns 127.1, 2130706433 and 0x7f.1 into
+ * 127.0.0.1, and writes IPv6 in brackets). Anything else is refused, including `localhost.` and look-alikes
+ * such as `127.0.0.1.example.com`, because a name that merely resolves to loopback in one place can resolve
+ * elsewhere in another.
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]') return true;
+  const parts = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  return parts !== null && parts.slice(1).every((octet) => Number(octet) <= 255);
+}
+
 /** A postgres:// URL that names a host and a database. */
 const postgresUrl = z
   .string()
@@ -134,10 +147,32 @@ function requireTlsInProduction(
   ctx: z.RefinementCtx,
   names: readonly string[],
 ): void {
-  if (env.TT_ENV !== 'production') return;
+  if (env.TT_ENV === 'production') {
+    for (const name of names) {
+      const problem = tlsProblem(env[name] as string);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+    return;
+  }
+  // The command line tools run from a shell, where TT_ENV is easy to forget. With TT_ENV unset (or not one of
+  // development, test, production) a database that is not on this machine must meet the production TLS rule, or
+  // the operator must say that this is not production by setting TT_ENV=development or TT_ENV=test explicitly.
+  if ((TT_ENVS as readonly (string | undefined)[]).includes(env.TT_ENV)) return;
   for (const name of names) {
-    const problem = tlsProblem(env[name] as string);
-    if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    const value = env[name] as string;
+    let host: string;
+    try {
+      host = new URL(value).hostname;
+    } catch {
+      continue; // reported by the URL rules
+    }
+    if (isLoopbackHost(host) || tlsProblem(value) === null) continue;
+    ctx.addIssue({
+      code: 'custom',
+      path: [name],
+      message:
+        'names a database host that is not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test explicitly, or use a URL with sslmode=verify-full (TT_ENV=production)',
+    });
   }
 }
 

@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) refuse a database host that is not
+  loopback while `TT_ENV` is unset, unless the URL passes the production TLS rule or `TT_ENV` is set explicitly to
+  `development` or `test`.
 - Request body limits are a per-path-prefix map (`apps/web/lib/body-limit.ts`, longest prefix wins, 16 KiB default
   for JSON API routes) read by both the proxy and `readJson`; no behaviour change for existing routes.
 - The stale-build fingerprint hashes the files `git ls-files -co --exclude-standard` lists (tracked, and untracked but

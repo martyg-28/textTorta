@@ -66,6 +66,8 @@ and owns nothing; a runtime URL with an empty user or a `user`, `password` or `h
 rejected.
 
 `db:create` and `db:migrate` read `.env` if present; variables already set in the environment win.
+These command line tools refuse a database host that is not this machine (localhost, 127.0.0.0/8, ::1) while `TT_ENV` is unset,
+unless the URL carries `sslmode=verify-full`; set `TT_ENV=development` or `test` explicitly for a remote development database.
 Tests only need `DATABASE_URL_ADMIN` (for example `DATABASE_URL_ADMIN=postgres://... npm test`).
 Migration files are read from `MIGRATIONS_DIR`, else `<cwd>/db/migrations`.
 

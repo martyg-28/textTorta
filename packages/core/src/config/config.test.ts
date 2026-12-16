@@ -108,7 +108,9 @@ describe('P1-06 / SEC-08: production requires a verified TLS database connection
   it('applies to the owner, admin and provisioning URLs when TT_ENV=production, and only then', () => {
     const plain = 'postgres://owner:p@db.internal:5432/db';
     const good = `${plain}?sslmode=verify-full`;
-    expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: plain })).not.toThrow();
+    expect(() =>
+      loadOwnerConfig({ TT_ENV: 'development', DATABASE_URL_OWNER: plain }),
+    ).not.toThrow();
     expect(() => loadOwnerConfig({ TT_ENV: 'test', DATABASE_URL_OWNER: plain })).not.toThrow();
     expect(() => loadOwnerConfig({ TT_ENV: 'production', DATABASE_URL_OWNER: plain })).toThrow(
       /DATABASE_URL_OWNER: invalid \(must carry exactly one sslmode=verify-full/,
@@ -219,8 +221,8 @@ describe('config', () => {
 
   it('requires DATABASE_URL_OWNER for the owner config', () => {
     expect(() => loadOwnerConfig({})).toThrow(/DATABASE_URL_OWNER: missing/);
-    expect(loadOwnerConfig({ DATABASE_URL_OWNER: 'postgres://o:p@h/db' })).toEqual({
-      DATABASE_URL_OWNER: 'postgres://o:p@h/db',
+    expect(loadOwnerConfig({ DATABASE_URL_OWNER: 'postgres://o:p@127.0.0.1/db' })).toEqual({
+      DATABASE_URL_OWNER: 'postgres://o:p@127.0.0.1/db',
     });
   });
 });
@@ -318,8 +320,8 @@ describe('admin config', () => {
     expect(() => loadAdminConfig({ DATABASE_URL_OWNER: 'postgres://o:p@h/db' })).toThrow(
       /DATABASE_URL_ADMIN: missing/,
     );
-    expect(loadAdminConfig({ DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres' })).toEqual({
-      DATABASE_URL_ADMIN: 'postgres://a:p@h/postgres',
+    expect(loadAdminConfig({ DATABASE_URL_ADMIN: 'postgres://a:p@localhost/postgres' })).toEqual({
+      DATABASE_URL_ADMIN: 'postgres://a:p@localhost/postgres',
     });
   });
 
@@ -426,5 +428,53 @@ describe('admin config', () => {
   it('requires all three URLs to provision logins', () => {
     expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_ADMIN: missing/);
     expect(() => loadProvisionConfig({})).toThrow(/DATABASE_URL_SYSTEM: missing/);
+  });
+});
+
+describe('N6: the command line tools need TT_ENV (or TLS) for a database that is not this machine', () => {
+  const remote = 'postgres://o:p@db.internal:5432/db';
+  const remoteTls = `${remote}?sslmode=verify-full`;
+  const message = /not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test/;
+
+  it('refuses a remote host without TT_ENV, for the owner, admin and provisioning configs', () => {
+    expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: remote })).toThrow(message);
+    expect(() => loadAdminConfig({ DATABASE_URL_ADMIN: remote })).toThrow(message);
+    expect(() =>
+      loadProvisionConfig({
+        DATABASE_URL_ADMIN: remoteTls,
+        DATABASE_URL: remote,
+        DATABASE_URL_SYSTEM: remoteTls,
+      }),
+    ).toThrow(/DATABASE_URL: invalid \(names a database host/);
+    // An unrecognised TT_ENV is no better than none.
+    expect(() => loadOwnerConfig({ TT_ENV: 'staging', DATABASE_URL_OWNER: remote })).toThrow(
+      message,
+    );
+  });
+
+  it('accepts a remote host without TT_ENV when the URL passes the production TLS rule', () => {
+    expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: remoteTls })).not.toThrow();
+    expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: `${remote}?sslmode=require` })).toThrow(
+      message,
+    );
+  });
+
+  it('accepts a remote host with TT_ENV=development or test set explicitly', () => {
+    for (const TT_ENV of ['development', 'test']) {
+      expect(() => loadOwnerConfig({ TT_ENV, DATABASE_URL_OWNER: remote })).not.toThrow();
+      expect(() => loadAdminConfig({ TT_ENV, DATABASE_URL_ADMIN: remote })).not.toThrow();
+    }
+  });
+
+  it('keeps loopback hosts working without TT_ENV (the README flow and CI)', () => {
+    for (const host of ['127.0.0.1', 'localhost', '127.0.0.5', '[::1]']) {
+      const url = `postgres://o:p@${host}:5432/db`;
+      expect(() => loadOwnerConfig({ DATABASE_URL_OWNER: url })).not.toThrow();
+      expect(() => loadAdminConfig({ DATABASE_URL_ADMIN: url })).not.toThrow();
+    }
+    // Look-alikes are not loopback.
+    expect(() =>
+      loadOwnerConfig({ DATABASE_URL_OWNER: 'postgres://o:p@127.0.0.1.example.com/db' }),
+    ).toThrow(message);
   });
 });
