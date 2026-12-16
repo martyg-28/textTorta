@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
+  connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
+  naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).
 - The 405 log lines go through the structured logger (same JSON shape, redaction and `LOG_LEVEL` handling as other
   lines) instead of `console.warn`, using a standalone `@texttorta/core/logger` entry point that imports neither
   the application nor the database layer.

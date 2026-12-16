@@ -36,9 +36,17 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 
 ## Test counts
 
-At the commit that adds this section: `npm test` runs 81 Vitest files with 1,598 tests (1,597 pass, 1 is an
+At the commit that adds this section: `npm test` runs 83 Vitest files with 1,628 tests (1,627 pass, 1 is an
 expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 9 spec files and 80 tests (one is the expected-failure TRACE case). Counts drift with every change: re-run
 the commands instead of trusting this paragraph.
+
+## Deferred from the audit hardening round
+
+Not done, by decision (less hardening, more product): a hard shutdown deadline for a request whose body stalls
+before Next hands it to a route, and for connection waiters that `pool.end()` does not cancel (the process can
+outlive SIGTERM by up to `DB_CONNECTION_TIMEOUT_MS`); refusing percent-encoded control characters (`%00`, `%0a`) in
+production database URLs; the deploy-order sentence naming every migration on the branch (read it as: always run
+`npm run db:migrate` before deploying the code that ships with it, which covers `0015` and `0016`).
 
 ## Engineering standards E1 to E13
 
