@@ -1,4 +1,5 @@
 import {
+  ConfigError,
   OidcClient,
   createDatabase,
   createLogger,
@@ -19,12 +20,31 @@ export interface App {
   logger: Logger;
 }
 
-/** Throws ConfigError listing every bad variable by name. */
+/**
+ * Throws ConfigError listing every bad or missing variable by name, runtime and sign-in together, in one pass
+ * (an operator fixes the whole list instead of discovering the sign-in variables one restart later).
+ */
 export function loadWebConfig(env: Env = process.env): {
   runtime: RuntimeConfig;
   auth: AuthConfig;
 } {
-  return { runtime: loadRuntimeConfig(env), auth: loadAuthConfig(env) };
+  const issues: string[] = [];
+  const attempt = <T>(load: (e: Env) => T): T | undefined => {
+    try {
+      return load(env);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      issues.push(...error.issues);
+      return undefined;
+    }
+  };
+  const runtime = attempt(loadRuntimeConfig);
+  const auth = attempt(loadAuthConfig);
+  if (runtime === undefined || auth === undefined) {
+    // TT_ENV is read by both schemas: report it once.
+    throw new ConfigError([...new Set(issues)]);
+  }
+  return { runtime, auth };
 }
 
 // Next.js bundles each route and page separately, so a module-level variable would give every route its own

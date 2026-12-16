@@ -43,6 +43,25 @@ describe('B2: startup refuses invalid configuration', () => {
     expect(r.stderr).not.toContain('s3cret');
   });
 
+  it('P1-16: a clean environment prints every missing variable, runtime and sign-in, in one line', () => {
+    const r = runStartup({});
+    expect(r.status).toBe(1);
+    const fatal = JSON.parse(r.stderr.trim().split('\n').pop() as string) as { issues: string[] };
+    const names = fatal.issues.map((i) => i.split(':')[0]);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'TT_ENV',
+        'DATABASE_URL',
+        'DATABASE_URL_SYSTEM',
+        'AUTH_ISSUER',
+        'AUTH_CLIENT_ID',
+        'AUTH_REDIRECT_URI',
+        'SESSION_SECRET',
+        'APP_BASE_URL',
+      ]),
+    );
+  });
+
   it('exits 1 in production with a non-Cognito issuer, naming the variable and not the value', () => {
     const issuer = 'https://accounts.evil.example/secret-path';
     const r = runStartup({ ...good, AUTH_ISSUER: issuer });
