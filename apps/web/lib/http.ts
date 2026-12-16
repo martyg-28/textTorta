@@ -61,6 +61,29 @@ export function agencyIdParam(value: string): string {
   return value.toLowerCase();
 }
 
+/**
+ * The body as text, read as a stream and abandoned as soon as it holds more than `limit` bytes: a chunked
+ * body without a Content-Length, or one that lies about its length, is cut off after at most one chunk past
+ * the limit instead of being buffered whole first (SEC-02).
+ */
+async function readCapped(request: Request, limit: number, tooLarge: () => Error): Promise<string> {
+  if (request.body === null) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+}
+
 /** The JSON body, validated: an object matching `schema` (use `.strict()` to refuse unknown keys). */
 export async function readJson<S extends z.ZodType>(
   request: Request,
@@ -74,22 +97,15 @@ export async function readJson<S extends z.ZodType>(
       message: 'The request body must be application/json.',
     });
   }
+  const tooLarge = (): HttpError =>
+    new HttpError({
+      status: 413,
+      code: 'payload_too_large',
+      message: 'The request is too large.',
+    });
   const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) {
-    throw new HttpError({
-      status: 413,
-      code: 'payload_too_large',
-      message: 'The request is too large.',
-    });
-  }
-  const text = await request.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
-    throw new HttpError({
-      status: 413,
-      code: 'payload_too_large',
-      message: 'The request is too large.',
-    });
-  }
+  if (declared > MAX_BODY_BYTES) throw tooLarge();
+  const text = await readCapped(request, MAX_BODY_BYTES, tooLarge);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -104,6 +120,8 @@ export async function readJson<S extends z.ZodType>(
 interface Spec {
   /** The route template, used in logs instead of the real path (which may hold an invite token). */
   route: string;
+  /** Skip the same-origin check (only for answers that do nothing, such as a 405). */
+  skipOriginCheck?: boolean;
 }
 
 async function run<P>(
@@ -123,6 +141,7 @@ async function run<P>(
     app = await getApp();
     const origin = app.auth.appBaseUrl;
     if (
+      spec.skipOriginCheck !== true &&
       !isAllowedOrigin(
         {
           method: request.method,
@@ -205,4 +224,52 @@ export function authedRoute<P = Record<string, never>>(
   handler: (ctx: AuthedHandlerContext<P>) => Promise<Response>,
 ): (request: Request, context?: RouteContext<P>) => Promise<Response> {
   return (request, context) => run({ ...spec, authenticated: true }, request, context, handler);
+}
+
+/** The HTTP methods a route file may export a handler for. */
+export const ROUTE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type RouteMethod = (typeof ROUTE_METHODS)[number];
+
+type RouteFn = (request: Request, context?: RouteContext<never>) => Promise<Response>;
+
+/**
+ * Handlers for every method the route does NOT support, so a wrong method gets the same kind of answer as every
+ * other API error: JSON `{ error: { code: 'method_not_allowed', ... } }` with 405, an `Allow` header naming the
+ * real methods, an `X-Request-Id` and a log line, instead of the framework's bare 405 (P1-11). `OPTIONS` answers
+ * 204 with the same `Allow`; `HEAD` is answered for a GET route by Next.js and is only refused here when the
+ * route has no GET. Use it like `export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods(...)`
+ * with the names of the methods the file does not define itself.
+ */
+export function unsupportedMethods(
+  route: string,
+  supported: readonly RouteMethod[],
+): Record<RouteMethod | 'HEAD' | 'OPTIONS', RouteFn> {
+  const allowed = new Set<string>(supported);
+  if (allowed.has('GET')) allowed.add('HEAD');
+  allowed.add('OPTIONS');
+  const allow = [...allowed].sort().join(', ');
+  const refuse = publicRoute({ route, skipOriginCheck: true }, async () => {
+    throw new HttpError({
+      status: 405,
+      code: 'method_not_allowed',
+      message: 'This method is not supported here.',
+      allow,
+    });
+  }) as RouteFn;
+  // Marks the handler as a refusal, so a test (or a reader of the module) can tell real methods from these.
+  Object.assign(refuse, { isMethodNotAllowed: true });
+  const options: RouteFn = () =>
+    Promise.resolve(
+      new Response(null, { status: 204, headers: { Allow: allow, 'Cache-Control': 'no-store' } }),
+    );
+  Object.assign(options, { isMethodNotAllowed: true });
+  return {
+    GET: refuse,
+    POST: refuse,
+    PUT: refuse,
+    PATCH: refuse,
+    DELETE: refuse,
+    HEAD: refuse,
+    OPTIONS: options,
+  };
 }

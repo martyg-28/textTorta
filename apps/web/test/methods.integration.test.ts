@@ -1,0 +1,171 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { makeAgency } from '../../../packages/core/test/helpers';
+import { call, errorOf, startHarness, type ApiHarness } from './harness';
+import * as agencies from '../app/api/agencies/route';
+import * as agency from '../app/api/agencies/[agencyId]/route';
+import * as members from '../app/api/agencies/[agencyId]/members/route';
+import * as member from '../app/api/agencies/[agencyId]/members/[userId]/route';
+import * as invites from '../app/api/agencies/[agencyId]/invites/route';
+import * as invite from '../app/api/agencies/[agencyId]/invites/[inviteId]/route';
+import * as logout from '../app/api/auth/logout/route';
+import * as callback from '../app/api/auth/callback/route';
+import * as login from '../app/api/auth/login/route';
+import * as me from '../app/api/me/route';
+import * as ready from '../app/api/ready/route';
+import * as health from '../app/api/health/route';
+import * as sessionAgency from '../app/api/session/agency/route';
+import * as accept from '../app/api/invites/accept/route';
+
+const ID = '00000000-0000-4000-8000-000000000001';
+
+interface RouteCase {
+  module: Record<string, unknown>;
+  path: string;
+  route: string;
+  supported: string[];
+}
+
+const ROUTES: RouteCase[] = [
+  { module: agencies, path: '/api/agencies', route: '/api/agencies', supported: ['POST'] },
+  {
+    module: agency,
+    path: `/api/agencies/${ID}`,
+    route: '/api/agencies/:agencyId',
+    supported: ['GET', 'PATCH'],
+  },
+  {
+    module: members,
+    path: `/api/agencies/${ID}/members`,
+    route: '/api/agencies/:agencyId/members',
+    supported: ['GET'],
+  },
+  {
+    module: member,
+    path: `/api/agencies/${ID}/members/${ID}`,
+    route: '/api/agencies/:agencyId/members/:userId',
+    supported: ['PATCH', 'DELETE'],
+  },
+  {
+    module: invites,
+    path: `/api/agencies/${ID}/invites`,
+    route: '/api/agencies/:agencyId/invites',
+    supported: ['GET', 'POST'],
+  },
+  {
+    module: invite,
+    path: `/api/agencies/${ID}/invites/${ID}`,
+    route: '/api/agencies/:agencyId/invites/:inviteId',
+    supported: ['DELETE'],
+  },
+  { module: logout, path: '/api/auth/logout', route: '/api/auth/logout', supported: ['POST'] },
+  { module: callback, path: '/api/auth/callback', route: '/api/auth/callback', supported: ['GET'] },
+  { module: login, path: '/api/auth/login', route: '/api/auth/login', supported: ['GET'] },
+  { module: me, path: '/api/me', route: '/api/me', supported: ['GET'] },
+  { module: ready, path: '/api/ready', route: '/api/ready', supported: ['GET'] },
+  { module: health, path: '/api/health', route: '/api/health', supported: ['GET'] },
+  {
+    module: sessionAgency,
+    path: '/api/session/agency',
+    route: '/api/session/agency',
+    supported: ['POST'],
+  },
+  {
+    module: accept,
+    path: '/api/invites/accept',
+    route: '/api/invites/accept',
+    supported: ['POST'],
+  },
+];
+
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+let h: ApiHarness;
+
+beforeAll(async () => {
+  h = await startHarness();
+});
+
+afterAll(async () => {
+  await h.close();
+});
+
+describe('P1-11: a wrong method on an API route is a JSON 405', () => {
+  it('covers every route file under app/api (so a new route cannot forget it)', () => {
+    const root = path.resolve(import.meta.dirname, '../app/api');
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir)) {
+        const full = path.join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (entry === 'route.ts') found.push(full);
+      }
+    };
+    walk(root);
+    const catchAll = path.join(root, '[...path]', 'route.ts');
+    const withHelper = found.filter(
+      (f) => f !== catchAll && readFileSync(f, 'utf8').includes('unsupportedMethods('),
+    );
+    expect(withHelper.length).toBe(found.length - 1);
+    expect(ROUTES.length).toBe(found.length - 1);
+  });
+
+  for (const r of ROUTES) {
+    it(`${r.route}: exports a handler for every method and OPTIONS`, () => {
+      for (const method of [...METHODS, 'OPTIONS']) {
+        expect(typeof r.module[method], `${r.route} ${method}`).toBe('function');
+      }
+    });
+
+    for (const method of METHODS.filter((m) => !r.supported.includes(m))) {
+      it(`${method} ${r.route} is 405 method_not_allowed with Allow, a request id and a log line`, async () => {
+        const before = h.logs.length;
+        const res = await call(r.module[method], r.path, {
+          method,
+          params: { agencyId: ID, userId: ID, inviteId: ID },
+        });
+        expect(res.status).toBe(405);
+        expect(errorOf(res).code).toBe('method_not_allowed');
+        expect(res.headers.get('content-type')).toMatch(/application\/json/);
+        const allow = (res.headers.get('allow') ?? '').split(', ');
+        expect(allow).toEqual(
+          [
+            ...new Set([
+              ...r.supported,
+              ...(r.supported.includes('GET') ? ['HEAD'] : []),
+              'OPTIONS',
+            ]),
+          ].sort(),
+        );
+        expect(res.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        const line = h.logs.slice(before).find((l) => l.status === 405);
+        expect(line).toMatchObject({
+          route: r.route,
+          method,
+          status: 405,
+          request_id: res.headers.get('x-request-id'),
+        });
+      });
+    }
+
+    it(`OPTIONS ${r.route} is 204 with the same Allow header`, async () => {
+      const res = await call(r.module.OPTIONS, r.path, { method: 'OPTIONS' });
+      expect(res.status).toBe(204);
+      expect(res.headers.get('allow')).toContain('OPTIONS');
+      for (const m of r.supported) expect(res.headers.get('allow')).toContain(m);
+    });
+  }
+
+  it('the supported methods still work: GET /api/health 200, POST /api/me is 405 without needing a session or origin', async () => {
+    const x = await makeAgency(h.db, 'methods');
+    const ok = await call(me.GET, '/api/me', { cookie: h.cookieFor(x.owner.userId) });
+    expect(ok.status).toBe(200);
+    const wrong = await call(me.POST, '/api/me', {
+      method: 'POST',
+      origin: 'https://evil.example',
+    });
+    expect(wrong.status).toBe(405);
+  });
+});

@@ -1,3 +1,5 @@
+import { logFailure } from '@texttorta/core/logging';
+
 export interface ApiFailure {
   ok: false;
   status: number;
@@ -54,4 +56,19 @@ export async function api<T = unknown>(
       message: 'The server could not be reached. Check your connection and try again.',
     };
   }
+}
+
+/**
+ * Use an async function as a React event handler. React ignores the promise a handler returns, so a failure
+ * inside it would vanish; this reports its class (never its text) through the log line helper instead of losing it. (`api` itself never rejects: it
+ * returns `{ ok: false }`.)
+ */
+export function handle<A extends unknown[]>(
+  fn: (...args: A) => Promise<void>,
+): (...args: A) => void {
+  return (...args) => {
+    fn(...args).catch((error: unknown) => {
+      logFailure('event handler failed', error);
+    });
+  };
 }

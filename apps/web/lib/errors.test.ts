@@ -1,4 +1,11 @@
-import { DOMAIN_ERROR_CODES, DomainError, RetryableError, AuthError } from '@texttorta/core';
+import {
+  DOMAIN_ERROR_CODES,
+  DomainError,
+  RetryableError,
+  AuthError,
+  DatabaseUnavailableError,
+  StatementTimeoutError,
+} from '@texttorta/core';
 import { describe, expect, it } from 'vitest';
 import { ZodError, z } from 'zod';
 import { HttpError, describeError, errorBody, errorResponse, unauthenticated } from './errors';
@@ -135,5 +142,23 @@ describe('error mapping', () => {
     expect(Object.keys((await res.json()) as object)).toEqual(['error']);
     expect(res.status).toBe(418);
     expect(res.headers.get('content-type')).toMatch(/json/);
+  });
+});
+
+describe('ARC-04: database failures', () => {
+  it('a statement timeout is 503 database_timeout with no Retry-After', () => {
+    expect(describeError(new StatementTimeoutError())).toEqual({
+      status: 503,
+      code: 'database_timeout',
+      message: 'The request took too long. Try again later.',
+    });
+  });
+
+  it('a connection failure is 503 service_unavailable with Retry-After', () => {
+    expect(describeError(new DatabaseUnavailableError())).toMatchObject({
+      status: 503,
+      code: 'service_unavailable',
+      retryAfter: 1,
+    });
   });
 });

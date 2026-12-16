@@ -1,4 +1,4 @@
-import { authedRoute, json } from '../../../lib/http';
+import { authedRoute, json, unsupportedMethods } from '../../../lib/http';
 import { selectedAgencyId } from '../../../lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -18,3 +18,6 @@ export const GET = authedRoute({ route: '/api/me' }, async ({ app, user, request
     activeAgencyId: active?.agencyId ?? null,
   });
 });
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods('/api/me', ['GET']);

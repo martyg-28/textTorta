@@ -49,10 +49,25 @@ export interface SystemApi {
     emailVerified: boolean;
     sessionsValidAfterMs: number;
   } | null>;
-  /** Revoke every session of the user issued before now (sign-out everywhere). False when no such user. */
-  revokeSessions(userId: string): Promise<boolean>;
+  /**
+   * Revoke every session of the user issued before now (sign-out everywhere). False when no such user. The
+   * cut-off is the database clock, or `sessionIssuedAtMs` when that is later (the issue time sealed in the
+   * session being ended), so a session can never be issued "after" its own sign-out.
+   */
+  revokeSessions(userId: string, sessionIssuedAtMs?: number): Promise<boolean>;
+  /** The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share. */
+  databaseTimeMs(): Promise<number>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
-  createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
+  /**
+   * Create an agency with the user as owner. With `dedupeSeconds` above zero, an agency this user created with
+   * the same normalised name within that many seconds is returned instead (a double submit).
+   */
+  createAgency(input: {
+    userId: string;
+    name: string;
+    slug: string;
+    dedupeSeconds?: number;
+  }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
   acceptInvite(tokenHash: Buffer, userId: string): Promise<{ agencyId: string; role: Role }>;
 }
@@ -156,14 +171,30 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       };
     },
 
-    async revokeSessions(userId) {
+    async revokeSessions(userId, sessionIssuedAtMs) {
+      const notBefore =
+        sessionIssuedAtMs !== undefined && Number.isFinite(sessionIssuedAtMs)
+          ? sessionIssuedAtMs
+          : null;
       const rows = await call<{ revoked: boolean }>(
         pool,
         timeouts,
-        'select system_revoke_sessions($1) as revoked',
-        [userId],
+        'select system_revoke_sessions($1, $2::float8) as revoked',
+        [userId, notBefore],
       );
       return rows[0]?.revoked === true;
+    },
+
+    async databaseTimeMs() {
+      const rows = await call<{ ms: number | string }>(
+        pool,
+        timeouts,
+        'select (extract(epoch from clock_timestamp()) * 1000)::float8 as ms',
+        [],
+      );
+      const ms = Number(rows[0]?.ms);
+      if (!Number.isFinite(ms)) throw new Error('the database returned no time');
+      return ms;
     },
 
     async listMemberships(userId) {
@@ -180,12 +211,12 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       }));
     },
 
-    async createAgency({ userId, name, slug }) {
+    async createAgency({ userId, name, slug, dedupeSeconds = 0 }) {
       const rows = await call<{ id: string }>(
         pool,
         timeouts,
-        'select system_create_agency($1, $2, $3) as id',
-        [userId, name, slug],
+        'select system_create_agency($1, $2, $3, $4::int) as id',
+        [userId, name, slug, dedupeSeconds],
       );
       const row = rows[0];
       if (!row) throw new Error('system_create_agency returned no row');

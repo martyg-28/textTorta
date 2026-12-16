@@ -21,10 +21,13 @@ const SCAN_RE = new RegExp(
 /**
  * Replace phone numbers inside free text. A match counts as a phone number when it has a leading
  * "+" (or %2B) and 8 to 15 digits, or 10 to 15 digits. UUIDs, ISO timestamps and epoch
- * milliseconds are left as they are.
+ * milliseconds are left as they are. The text is normalised to Unicode NFKC first, so numbers written with
+ * full-width or other compatibility digits are found too (the returned text is the normalised one).
  */
 export function redactPhones(text: string): string {
-  return text.replace(SCAN_RE, (match, ...rest: unknown[]) => {
+  // NFKC first: full-width digits, circled and superscript digits and the like become the ASCII digits the
+  // pattern knows, so a number cannot be hidden from it by its typography (P2-003).
+  return text.normalize('NFKC').replace(SCAN_RE, (match, ...rest: unknown[]) => {
     const groups = rest[rest.length - 1] as Record<string, string | undefined>;
     if (groups.phone === undefined) return match;
     const digitCount = match.replace(/\D/g, '').length - (/^%2[Bb]/.test(match) ? 1 : 0);

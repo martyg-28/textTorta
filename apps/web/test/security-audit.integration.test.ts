@@ -1120,20 +1120,18 @@ describe('3.3 sign-out', () => {
     expect((await me(two.cookie)).status).toBe(200);
   });
 
-  // SEC-03 (LOW): the cut-off written at sign-out is the DATABASE clock, the session's issue time is the WEB
-  // server's clock. When the web clock runs ahead (here by 5 s; a session up to 60 s "in the future" is
-  // accepted), a session issued shortly before the sign-out carries an issue time later than the cut-off and
-  // survives it on every device. Fix: make the cut-off at least the issue time of the session being ended.
-  it.fails(
-    'SEC-03: sign-out revokes the session even when the web clock is ahead of the database clock',
-    async () => {
-      const user = await makeUser(h.db, 'sec-skew');
-      const skewed = h.cookieFor(user.userId, new Date(Date.now() + 5_000));
-      expect((await me(skewed)).status).toBe(200);
-      const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
-      expect(out.status).toBe(303);
-      // The copy of the cookie held by another device (or an attacker) must be dead now.
-      expect((await me(skewed)).status).toBe(401);
-    },
-  );
+  // SEC-03 (fixed): the cut-off written at sign-out was the DATABASE clock, the session's issue time the WEB
+  // server's clock. When the web clock ran ahead (here by 5 s; a session up to 60 s "in the future" is
+  // accepted), a session issued shortly before the sign-out carried an issue time later than the cut-off and
+  // survived it on every device. Now the sign-in reads its issue time from the database and the sign-out
+  // cut-off is never earlier than the issue time of the session being ended.
+  it('SEC-03: sign-out revokes the session even when the web clock is ahead of the database clock', async () => {
+    const user = await makeUser(h.db, 'sec-skew');
+    const skewed = h.cookieFor(user.userId, new Date(Date.now() + 5_000));
+    expect((await me(skewed)).status).toBe(200);
+    const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
+    expect(out.status).toBe(303);
+    // The copy of the cookie held by another device (or an attacker) must be dead now.
+    expect((await me(skewed)).status).toBe(401);
+  });
 });

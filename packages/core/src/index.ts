@@ -2,6 +2,7 @@ export * from './auth';
 export * from './config';
 export * from './contacts';
 export * from './db';
+export * from './domain';
 export * from './logger';
 export * from './migrate';
 export * from './migrate/create-db';

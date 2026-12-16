@@ -3,7 +3,10 @@
 ## Workflow
 
 - One issue, one branch, one pull request per feature or fix.
-- `main` is protected: no direct pushes, pull requests only, and the CI workflow must pass before merge.
+- Work through pull requests and let the CI workflow pass before merging. `main` is **not** branch-protected on
+  GitHub today: nothing technical stops a direct push or a merge with failing checks, so this rule is a
+  convention that depends on you. Enabling protection (required pull request, required `CI` checks) is a
+  repository setting that is still to be done.
 - Keep pull requests small and focused. Update `docs/ARCHITECTURE.md` in the same PR as any change that
   contradicts it, and update `DEVELOPMENT_STATUS.md` and `CHANGELOG.md` when status changes.
 

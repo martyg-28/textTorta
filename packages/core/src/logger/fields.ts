@@ -71,6 +71,8 @@ export const CONFIG_VARIABLES = [
   'DATABASE_URL_OWNER',
   'DATABASE_URL_ADMIN',
   'DB_CONNECTION_TIMEOUT_MS',
+  'DB_POOL_MAX',
+  'DB_POOL_MAX_SYSTEM',
   'SEARCH_STATEMENT_TIMEOUT_MS',
   'TT_ALLOW_TEST_ISSUER',
   'AUTH_ISSUER',
@@ -196,6 +198,8 @@ export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
 /** Last four digits only: `+14155550123` becomes `***0123`. */
 export function maskPhone(value: string): MaskedPhone {
+  // NFKC first: full-width and other compatibility digits count as the digits they are.
+  value = value.normalize('NFKC');
   if (/^\*{3}\d{4}$/.test(value)) return value as MaskedPhone; // already masked: stay idempotent
   const digits = value.replace(/\D/g, '');
   return (digits.length <= 4 ? '***' : `***${digits.slice(-4)}`) as MaskedPhone;

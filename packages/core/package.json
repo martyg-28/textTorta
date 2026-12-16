@@ -1,13 +1,14 @@
 {
   "name": "@texttorta/core",
-  "version": "0.6.0-dev.0",
+  "version": "0.7.0-dev.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing/index.ts",
     "./auth": "./src/auth/index.ts",
-    "./logging": "./src/logger/logging.ts"
+    "./logging": "./src/logger/logging.ts",
+    "./domain": "./src/domain.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

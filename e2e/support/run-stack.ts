@@ -10,10 +10,15 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { logFailure } from '../../packages/core/src/logger/logging';
+import {
+  BUILD_STAMP,
+  sourceFingerprint,
+  staleBuildProblem,
+} from '../../scripts/source-fingerprint';
 import { createTenancyTestDatabase } from '../../packages/core/src/testing';
 import { startTestOidcProvider } from './oidc-provider';
 import { USERS } from './users';
@@ -30,6 +35,13 @@ async function main(): Promise<void> {
   if (!existsSync(server)) {
     throw new Error('apps/web is not built: run `npm run build` before `npm run e2e`');
   }
+  // P2-005: never test a build that is not made from the sources on disk.
+  const stamp = path.join(repoRoot, BUILD_STAMP);
+  const stale = staleBuildProblem(
+    existsSync(stamp) ? readFileSync(stamp, 'utf8') : null,
+    await sourceFingerprint(repoRoot),
+  );
+  if (stale !== null) throw new Error(stale);
   const base = `http://127.0.0.1:${WEB_PORT}`;
   const clientId = 'texttorta-e2e';
   const clientSecret = randomBytes(24).toString('base64url');

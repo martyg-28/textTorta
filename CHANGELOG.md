@@ -24,6 +24,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
 - `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+- Release audit hardening (audit IDs in brackets). `GET /api/ready` checks both database pools and the role
+  posture and answers 503 with `Retry-After` when the database is not usable (QA-04, P1-17). `DB_POOL_MAX` and
+  `DB_POOL_MAX_SYSTEM` size the two pools (ARC-02). Every API route answers other methods with a JSON 405 and an
+  `Allow` header, and `OPTIONS` with 204 (P1-11). Migrations `0013` and `0014` (forward-only). Dependabot for npm
+  and GitHub Actions (QA-07). A build stamp makes `npm run e2e` refuse a stale build (P2-005).
+
 - Release audit report (`docs/audits/2026-12-16-release-audit.md`) and 310 audit tests: property-based, API
   contract, concurrency and security attack tests, plus coverage and mutation tooling. No production code changed.
 - New look for the signed-out landing page: flat yellow, a logo component, a drawn phone with a sample message and
@@ -32,6 +38,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "How it will work - in development" label and a "Planned - in development" label on the costs section. Contact
   upload, screening, sending, the shared inbox and the usage ledger are not built; live messaging is off, and no
   price is stated ("Pricing is not set."). No other page is restyled.
+
+- Quotas (migration `0008`): 50 pending invites per agency, 20 invites per user per hour, 5 agencies per user, as
+  HTTP 429 (`quota_exceeded` at the time; since review round 4 `invite_pending_quota`, `invite_rate_quota` and
+  `agency_quota`).
+- Sign-out revokes the user's sessions everywhere (`users.sessions_valid_after`, migration `0010`); `AUTH_LOGOUT_URL`
+  for the Cognito hosted-UI logout; `SESSION_SECRET_PREVIOUS` for rotation; `DB_CONNECTION_TIMEOUT_MS` and lock and
+  statement timeouts on system calls (503 with `Retry-After`); the members API and team page show whether an email
+  is verified (migration `0009` also keeps a verified email from being replaced by an unverified one); NUL bytes and
+  lone surrogates in input give 400; `favicon.ico`.
+
+- M1b: OIDC sign-in (authorization code, PKCE, state, nonce), sealed session cookies, CSRF Origin checks and
+  security headers; JSON API for me, agencies, members, invites and role enforcement; pages `/`, `/onboarding`,
+  `/team` and `/invite/[token]` with an agency switcher, sign-out and a live-messaging-disabled banner;
+  test-only OIDC provider and Playwright e2e suite
+  (`npm run e2e`) with a CI job. Invite email delivery is not implemented; the invite link is shown once.
+- Agency names made only of invisible characters are rejected (migration `0006`), plus `system_get_user`
+  (migration `0007`).
+
+- M1a tenancy (database half): migrations `0002_roles` (NOLOGIN `tt_app` and `tt_system`, NOBYPASSRLS,
+  race-safe across databases on one cluster), `0003_tenancy_tables` (`agencies`, `users`, `memberships`,
+  `invites`, `audit_log` with ENABLE and FORCE row-level security, minimal grants, last-owner trigger) and
+  `0004_system_functions` (SECURITY DEFINER functions for `tt_system`).
+- `npm run db:provision-logins` and `DATABASE_URL_SYSTEM`.
+- `packages/core`: app and system pools, `withTenant(agencyId, fn)` (transaction-local tenant context),
+  typed `system` functions, tenant-scoped repositories, the RBAC permission matrix `can(role, action)` and
+  the services `registerAgency`, `inviteMember`, `acceptInvite`, `changeRole`, `removeMember`.
+- Integration tests that connect as real `tt_app` and `tt_system` logins; a catalog check that fails when a
+  tenant table lacks forced RLS or a USING plus WITH CHECK policy.
+- CI provisions the logins with non-superuser roles; `postgres` is used only to create `tt_owner`.
 
 ### Changed
 
@@ -50,6 +85,82 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
   compile. Every existing call was migrated, including the console lines of the edge proxy and the start-up check. The
   request log line now carries `error_name` and `error_kind` (`domain`, `database`, ...) instead of the error's class name
   in `error_kind`.
+
+- Release audit hardening: agency name, slug and email limits and the email normaliser live in one module
+  (`@texttorta/core/domain`) shared by the API, the services and the form (ARC-03, P1-18); statement timeouts and
+  lost connections are 503 (`database_timeout`, `service_unavailable`) instead of 500 (ARC-04); startup reports
+  every configuration problem at once (P1-16, P2-006); creating an agency twice within ten seconds without a
+  chosen slug returns the first one (P2-007, migration `0014`); ESLint runs typed rules (QA-01); dead code was
+  removed and `noUnusedLocals` is on (QA-02, P1-12); the pools close on SIGTERM and SIGINT (QA-06). Package version is
+  `0.7.0-dev.0`, the next pre-release after the `v0.6.0` tag.
+
+- Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
+  `IdentityProvider` port, the Cognito adapter, `packages/providers`, the AWS SDK dependency, `COGNITO_USER_POOL_ID`
+  and `AWS_REGION` are removed, and the invite API no longer returns `identityProvider`. Invitees sign up
+  themselves, then accept the link.
+- Secure cookies are named `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`; a request that
+  repeats one of our cookie names is refused. Everyone is signed out once when this ships.
+- A production build (`NODE_ENV=production`) refuses a non-Cognito issuer unless `TT_ENV=test` and
+  `TT_ALLOW_TEST_ISSUER=1`, with a warning at every start.
+- `SESSION_SECRET` must be at least 32 bytes decoded or 43 characters with 16 distinct ones; sessions that were
+  sealed with a weaker secret stop working once it is replaced.
+- ID tokens with several audiences need `azp` equal to the client id.
+- `npm test` no longer includes the build-output guard; `npm run test:build` runs it after `npm run build` and fails
+  when there is no build.
+
+- `DATABASE_URL_SYSTEM` is now a required runtime variable (web and worker).
+- Tenancy migrations 0002-0004 were revised in place (they have never been released; a database migrated
+  from an earlier state of this branch must be recreated) and `0005_app_functions` was added.
+- `withTenant(agencyId, fn)` is now `withTenant(agencyId, userId, fn)`; `withTenantNoActor(agencyId, fn)`
+  is for read-only background work. `createDatabase` is async. `system.upsertUser` takes the provider's
+  `emailVerified`. `findUnprotectedTenantTables` is replaced by `findRlsProblems`. The services no longer
+  normalise email addresses: the database does.
+- `changeRole` refuses a member changing their own role (`forbidden`).
+- `withTenant` runs `BEGIN ISOLATION LEVEL READ COMMITTED` with lock (5 s), idle-in-transaction (30 s) and
+  statement (30 s) timeouts, configurable per pool and per call. Serialization failures, deadlocks and lock
+  timeouts are `RetryableError`; `withTenantRetry` retries the whole callback a bounded number of times with
+  jittered backoff, and the services use it. `TenantClient` has a `role`.
+- Service functions turn malformed ids into `DomainError('invalid_input')`; `revokeInvite` was added.
+
+### Security
+
+- Release audit hardening: the Next.js image optimizer is off (SEC-01); production refuses database URLs
+  without `sslmode=verify-full` or `verify-ca` (P1-06, SEC-08); the test issuer exemption needs a loopback issuer
+  (P1-05, SEC-05); sign-out cuts off sessions using the database clock, so a skewed web clock cannot keep a session
+  alive (SEC-03, migration `0013`); the proxy matcher covers every path except `/_next/static` and `favicon.ico`
+  (SEC-04); request bodies are cut off at 16 KiB while streaming (SEC-02, P2-001); phone redaction normalises
+  Unicode (NFKC) first (P2-003); GitHub Actions and the CI `postgres` image are pinned by digest (QA-07, SEC-07).
+  Known limit: a `TRACE` request is answered 500 by the Next.js runtime before application code runs; drop `TRACE`
+  at the reverse proxy.
+- Row-level security now verifies the actor: tenant policies pass only when `app.user_id` is an active
+  member of `app.agency_id` (helper `internal_actor_access()`); the no-actor variant is the explicit marker
+  `app.actor_kind = 'system'` and is read-only (separate FOR SELECT policies). A removed member, a member of
+  another agency or an empty user id reads nothing. `withTenant` also refuses non-members (`forbidden`) and
+  passes `client.role`.
+- `agencies` is readable by `tt_app` column by column, so new columns are not readable by default.
+- Runtime connection strings accept only `sslmode`, `sslrootcert`, `application_name` and `connect_timeout`
+  (`options` and every other parameter are refused); the posture check also requires the tenant settings to
+  be unset on a fresh connection and the group role to be inherited (`pg_has_role ... 'USAGE'`).
+- `tt_app` can no longer escalate from SQL: it has read-only table privileges, and invites, role changes,
+  removals, agency rename and audit appends are `app_*` definer functions that derive agency and actor from
+  `app.agency_id` / `app.user_id`, serialise on the agency row, re-check the actor and enforce the owner/admin
+  rules in SQL, writing their own audit row. Direct writes to `memberships`, `invites`, `agencies` and
+  `audit_log` are revoked.
+- Pending invites of a removed or demoted member are revoked by trigger; an admin cannot revoke or replace
+  an owner invite.
+- `users.email_verified` and one database-side `normalize_email()`; accepting an invite needs a verified
+  email; non-ASCII addresses are refused.
+- `users` is visible to `tt_app` only through an active membership.
+- The last-owner check is correct under REPEATABLE READ and SERIALIZABLE.
+- A `TenantClient` is unusable after its `withTenant` call returns, and `withTenant` cannot be nested.
+- The runtime pools are vetted by asking the database (not by user name) when they are created, in every
+  `TT_ENV`; connection strings with `user`/`password`/`host` overrides or no user are rejected.
+- `db:provision-logins` refuses to adopt roles with other memberships, owned objects, elevated attributes, or
+  the admin connection's own role.
+- The RLS catalog check covers every table the runtime roles can reach, requires exact tenant policies and
+  no PUBLIC policy or privilege.
+- Definer functions pin `pg_temp` last in `search_path`; `TEMPORARY` is revoked from PUBLIC;
+  `system_create_agency` validates its arguments with domain error codes.
 
 ### Fixed
 
@@ -83,115 +194,6 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
   health check included, is `Cache-Control: no-store`, and an unknown `/api` path is a JSON 404; agency names refuse
   (API) and lose (migration `0011`, `normalize_name()`) Unicode bidirectional control characters.
 
-### Changed
-
-- Review round 3 (G1-G11). Breaking: inviting no longer creates an identity-provider account; the
-  `IdentityProvider` port, the Cognito adapter, `packages/providers`, the AWS SDK dependency, `COGNITO_USER_POOL_ID`
-  and `AWS_REGION` are removed, and the invite API no longer returns `identityProvider`. Invitees sign up
-  themselves, then accept the link.
-- Secure cookies are named `__Host-tt_session`, `__Host-tt_agency` and `__Host-tt_oidc_flow`; a request that
-  repeats one of our cookie names is refused. Everyone is signed out once when this ships.
-- A production build (`NODE_ENV=production`) refuses a non-Cognito issuer unless `TT_ENV=test` and
-  `TT_ALLOW_TEST_ISSUER=1`, with a warning at every start.
-- `SESSION_SECRET` must be at least 32 bytes decoded or 43 characters with 16 distinct ones; sessions that were
-  sealed with a weaker secret stop working once it is replaced.
-- ID tokens with several audiences need `azp` equal to the client id.
-- `npm test` no longer includes the build-output guard; `npm run test:build` runs it after `npm run build` and fails
-  when there is no build.
-
-### Added
-
-- Quotas (migration `0008`): 50 pending invites per agency, 20 invites per user per hour, 5 agencies per user, as
-  HTTP 429 (`quota_exceeded` at the time; since review round 4 `invite_pending_quota`, `invite_rate_quota` and
-  `agency_quota`).
-- Sign-out revokes the user's sessions everywhere (`users.sessions_valid_after`, migration `0010`); `AUTH_LOGOUT_URL`
-  for the Cognito hosted-UI logout; `SESSION_SECRET_PREVIOUS` for rotation; `DB_CONNECTION_TIMEOUT_MS` and lock and
-  statement timeouts on system calls (503 with `Retry-After`); the members API and team page show whether an email
-  is verified (migration `0009` also keeps a verified email from being replaced by an unverified one); NUL bytes and
-  lone surrogates in input give 400; `favicon.ico`.
-
-- M1b: OIDC sign-in (authorization code, PKCE, state, nonce), sealed session cookies, CSRF Origin checks and
-  security headers; JSON API for me, agencies, members, invites and role enforcement; pages `/`, `/onboarding`,
-  `/team` and `/invite/[token]` with an agency switcher, sign-out and a live-messaging-disabled banner;
-  test-only OIDC provider and Playwright e2e suite
-  (`npm run e2e`) with a CI job. Invite email delivery is not implemented; the invite link is shown once.
-- Agency names made only of invisible characters are rejected (migration `0006`), plus `system_get_user`
-  (migration `0007`).
-- M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
-  `db/migrations`, `infra` placeholder).
-- Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
-- `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
-  checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration
-  `0001_baseline.sql` (`pgcrypto`, `pg_trgm`).
-- Integration test helper that creates and drops a throwaway PostgreSQL database.
-- `apps/web`: Next.js standalone build with a home page and `GET /api/health`.
-- `apps/worker`: entrypoint that loads config, logs a start line, and exits cleanly on SIGTERM.
-- GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
-  `npm audit`, and gitleaks.
-- Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.
-
-- M1a tenancy (database half): migrations `0002_roles` (NOLOGIN `tt_app` and `tt_system`, NOBYPASSRLS,
-  race-safe across databases on one cluster), `0003_tenancy_tables` (`agencies`, `users`, `memberships`,
-  `invites`, `audit_log` with ENABLE and FORCE row-level security, minimal grants, last-owner trigger) and
-  `0004_system_functions` (SECURITY DEFINER functions for `tt_system`).
-- `npm run db:provision-logins` and `DATABASE_URL_SYSTEM`.
-- `packages/core`: app and system pools, `withTenant(agencyId, fn)` (transaction-local tenant context),
-  typed `system` functions, tenant-scoped repositories, the RBAC permission matrix `can(role, action)` and
-  the services `registerAgency`, `inviteMember`, `acceptInvite`, `changeRole`, `removeMember`.
-- Integration tests that connect as real `tt_app` and `tt_system` logins; a catalog check that fails when a
-  tenant table lacks forced RLS or a USING plus WITH CHECK policy.
-- CI provisions the logins with non-superuser roles; `postgres` is used only to create `tt_owner`.
-
-### Changed
-
-- `DATABASE_URL_SYSTEM` is now a required runtime variable (web and worker).
-- Tenancy migrations 0002-0004 were revised in place (they have never been released; a database migrated
-  from an earlier state of this branch must be recreated) and `0005_app_functions` was added.
-- `withTenant(agencyId, fn)` is now `withTenant(agencyId, userId, fn)`; `withTenantNoActor(agencyId, fn)`
-  is for read-only background work. `createDatabase` is async. `system.upsertUser` takes the provider's
-  `emailVerified`. `findUnprotectedTenantTables` is replaced by `findRlsProblems`. The services no longer
-  normalise email addresses: the database does.
-- `changeRole` refuses a member changing their own role (`forbidden`).
-- `withTenant` runs `BEGIN ISOLATION LEVEL READ COMMITTED` with lock (5 s), idle-in-transaction (30 s) and
-  statement (30 s) timeouts, configurable per pool and per call. Serialization failures, deadlocks and lock
-  timeouts are `RetryableError`; `withTenantRetry` retries the whole callback a bounded number of times with
-  jittered backoff, and the services use it. `TenantClient` has a `role`.
-- Service functions turn malformed ids into `DomainError('invalid_input')`; `revokeInvite` was added.
-
-### Security
-
-- Row-level security now verifies the actor: tenant policies pass only when `app.user_id` is an active
-  member of `app.agency_id` (helper `internal_actor_access()`); the no-actor variant is the explicit marker
-  `app.actor_kind = 'system'` and is read-only (separate FOR SELECT policies). A removed member, a member of
-  another agency or an empty user id reads nothing. `withTenant` also refuses non-members (`forbidden`) and
-  passes `client.role`.
-- `agencies` is readable by `tt_app` column by column, so new columns are not readable by default.
-- Runtime connection strings accept only `sslmode`, `sslrootcert`, `application_name` and `connect_timeout`
-  (`options` and every other parameter are refused); the posture check also requires the tenant settings to
-  be unset on a fresh connection and the group role to be inherited (`pg_has_role ... 'USAGE'`).
-- `tt_app` can no longer escalate from SQL: it has read-only table privileges, and invites, role changes,
-  removals, agency rename and audit appends are `app_*` definer functions that derive agency and actor from
-  `app.agency_id` / `app.user_id`, serialise on the agency row, re-check the actor and enforce the owner/admin
-  rules in SQL, writing their own audit row. Direct writes to `memberships`, `invites`, `agencies` and
-  `audit_log` are revoked.
-- Pending invites of a removed or demoted member are revoked by trigger; an admin cannot revoke or replace
-  an owner invite.
-- `users.email_verified` and one database-side `normalize_email()`; accepting an invite needs a verified
-  email; non-ASCII addresses are refused.
-- `users` is visible to `tt_app` only through an active membership.
-- The last-owner check is correct under REPEATABLE READ and SERIALIZABLE.
-- A `TenantClient` is unusable after its `withTenant` call returns, and `withTenant` cannot be nested.
-- The runtime pools are vetted by asking the database (not by user name) when they are created, in every
-  `TT_ENV`; connection strings with `user`/`password`/`host` overrides or no user are rejected.
-- `db:provision-logins` refuses to adopt roles with other memberships, owned objects, elevated attributes, or
-  the admin connection's own role.
-- The RLS catalog check covers every table the runtime roles can reach, requires exact tenant policies and
-  no PUBLIC policy or privilege.
-- Definer functions pin `pg_temp` last in `search_path`; `TEMPORARY` is revoked from PUBLIC;
-  `system_create_agency` validates its arguments with domain error codes.
-
-### Fixed
-
 - `withTenant` no longer resolves after the database rolled the transaction back (COMMIT answered with
   ROLLBACK): it rejects with `TenantTransactionError`.
 - The agency lock is `FOR NO KEY UPDATE` (and `FOR SHARE` for the shared form), so foreign-key inserts
@@ -219,3 +221,22 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
 - CI: the test job creates a non-superuser `tt_owner` (CREATEDB, CREATEROLE) and runs `db:create` and
   `db:migrate`; timeouts on every job; `cancel-in-progress` only for pull requests; gitleaks job
   permissions.
+
+## [0.6.0] - 2026-12-12
+
+Tag `v0.6.0` (M0 foundations, commit `af84d29`).
+
+### Added
+
+- M0 foundations: npm workspaces monorepo (`apps/web`, `apps/worker`, `packages/core`,
+  `db/migrations`, `infra` placeholder).
+- Tooling: strict TypeScript, ESLint flat config, Prettier, Vitest (unit and integration projects).
+- `packages/core`: zod environment validation, JSON-lines logger with phone-number redaction, and a
+  checksummed, advisory-locked SQL migration runner (`npm run db:migrate`) with baseline migration
+  `0001_baseline.sql` (`pgcrypto`, `pg_trgm`).
+- Integration test helper that creates and drops a throwaway PostgreSQL database.
+- `apps/web`: Next.js standalone build with a home page and `GET /api/health`.
+- `apps/worker`: entrypoint that loads config, logs a start line, and exits cleanly on SIGTERM.
+- GitHub Actions CI: format, lint, typecheck, tests with a `postgres:16` service, build,
+  `npm audit`, and gitleaks.
+- Project documents: README, CONTRIBUTING, DEVELOPMENT_STATUS, docs/ROADMAP.

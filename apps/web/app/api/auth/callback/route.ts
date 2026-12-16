@@ -5,7 +5,7 @@ import {
   readFlowCookie,
   sessionCookie,
 } from '../../../../lib/auth';
-import { publicRoute, redirectTo } from '../../../../lib/http';
+import { publicRoute, redirectTo, unsupportedMethods } from '../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,10 +33,12 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
       identity.email,
       identity.emailVerified,
     );
+    // The issue time is the database clock, the same clock as the sign-out cut-off (users.sessions_valid_after).
+    const issuedAt = new Date(await app.db.system.databaseTimeMs());
     return redirectTo(flow.returnTo, {
       status: 302,
       cookies: [
-        sessionCookie(app, createSession(app.auth.sessionSecret, user.userId)),
+        sessionCookie(app, createSession(app.auth.sessionSecret, user.userId, issuedAt)),
         clearFlowCookie(app),
         // A selection left by a previous user of this browser must not carry over.
         clearAgencyCookie(app),
@@ -56,3 +58,8 @@ export const GET = publicRoute({ route: '/api/auth/callback' }, async ({ app, re
     throw error;
   }
 });
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, PATCH, DELETE, OPTIONS } = unsupportedMethods('/api/auth/callback', [
+  'GET',
+]);

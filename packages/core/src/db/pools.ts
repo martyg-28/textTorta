@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { runtimeUrlProblems, type RuntimeConfig } from '../config';
-import { ROLES, type Role } from '../rbac';
+import { isRole, type Role } from '../rbac';
 import { DatabaseUnavailableError, DomainError, isRetryable, mapPgError } from './errors';
 import {
   DEFAULT_GROUP_ROLES,
@@ -94,6 +94,8 @@ export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 export interface PoolOptions extends TenantTimeouts {
   /** Maximum connections per pool (default 10). */
   max?: number;
+  /** Maximum connections of the system pool when it should differ from `max`. */
+  maxSystem?: number;
   /**
    * How long a caller waits for a pooled connection (a free one, or a new one to be made) before failing with
    * DatabaseUnavailableError instead of hanging (default 5 000 ms). Applies to both pools.
@@ -161,15 +163,28 @@ export interface Database {
     fn: (client: TenantClient) => Promise<T>,
     options?: TenantTimeouts,
   ): Promise<T>;
+  /**
+   * Readiness probe: `select 1` on both pools, and the role posture of both logins re-checked (at most once
+   * per `POSTURE_RECHECK_MS`, so a burst of probes does no extra work). Rejects (a PostureError, or the
+   * connection error, or a timeout) when the database cannot be used. `timeoutMs` bounds the whole call.
+   */
+  ping(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
 }
 
-function makePool(connectionString: string, options: PoolOptions): pg.Pool {
+/** How long a passed posture check is trusted by `Database.ping`. */
+export const POSTURE_RECHECK_MS = 30_000;
+export const DEFAULT_PING_TIMEOUT_MS = 2_000;
+
+function makePool(connectionString: string, options: PoolOptions, max = options.max): pg.Pool {
   const connectionTimeoutMillis = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
   if (!Number.isInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1) {
     throw new RangeError('connectionTimeoutMs must be a positive integer');
   }
-  const pool = new pg.Pool({ connectionString, max: options.max ?? 10, connectionTimeoutMillis });
+  const size = max ?? 10;
+  if (!Number.isInteger(size) || size < 1)
+    throw new RangeError('the pool size must be a positive integer');
+  const pool = new pg.Pool({ connectionString, max: size, connectionTimeoutMillis });
   // An error on an idle pooled client must not crash the process; the pool discards that client.
   pool.on('error', () => undefined);
   return pool;
@@ -210,9 +225,6 @@ export function resolveTenantTimeouts(
     statementTimeoutMs: resolveTimeout('statementTimeoutMs', pick('statementTimeoutMs'), 0),
   };
 }
-
-const isRole = (value: unknown): value is Role =>
-  typeof value === 'string' && (ROLES as readonly string[]).includes(value);
 
 export async function withTenantOn<T>(
   pool: pg.Pool,
@@ -377,8 +389,18 @@ export async function createDatabase(
   if (urlProblems.length > 0) throw new PostureError(urlProblems);
   const defaults = resolveTenantTimeouts(options);
   const groups = options.groupRoles ?? DEFAULT_GROUP_ROLES;
+  // Validated before the first pool exists, so a bad size cannot leave a pool open.
+  for (const size of [options.max, options.maxSystem]) {
+    if (size !== undefined && (!Number.isInteger(size) || size < 1)) {
+      throw new RangeError('the pool size must be a positive integer');
+    }
+  }
   const app = makePool(config.DATABASE_URL, options);
-  const systemPool = makePool(config.DATABASE_URL_SYSTEM, options);
+  const systemPool = makePool(
+    config.DATABASE_URL_SYSTEM,
+    options,
+    options.maxSystem ?? options.max,
+  );
   try {
     const [appPosture, systemPosture] = await Promise.all([
       readPosture(app),
@@ -396,6 +418,7 @@ export async function createDatabase(
     await Promise.allSettled([app.end(), systemPool.end()]);
     throw error;
   }
+  let lastPosture = Date.now();
   return {
     app,
     systemPool,
@@ -420,6 +443,33 @@ export async function createDatabase(
     },
     withTenantNoActor: (agencyId, fn, opts) =>
       withTenantOn(app, agencyId, null, fn, resolveTenantTimeouts(defaults, opts)),
+    async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DatabaseUnavailableError()), timeoutMs);
+      });
+      const work = (async () => {
+        await Promise.all([app.query('select 1'), systemPool.query('select 1')]);
+        if (Date.now() - lastPosture >= POSTURE_RECHECK_MS) {
+          const [a, s] = await Promise.all([readPosture(app), readPosture(systemPool)]);
+          const problems = [
+            ...evaluatePosture(a, groups.app, 'tt_app'),
+            ...evaluatePosture(s, groups.system, 'tt_system'),
+          ];
+          if (a.user === s.user)
+            problems.push('the app and system pools must connect as different users');
+          if (problems.length > 0) throw new PostureError(problems);
+          lastPosture = Date.now();
+        }
+      })();
+      // The losing promise must not become an unhandled rejection.
+      work.catch(() => undefined);
+      try {
+        await Promise.race([work, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async close() {
       await Promise.all([app.end(), systemPool.end()]);
     },

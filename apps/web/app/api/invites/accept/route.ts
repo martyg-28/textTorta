@@ -1,6 +1,6 @@
 import { acceptInvite } from '@texttorta/core';
 import { agencyCookie } from '../../../../lib/auth';
-import { authedRoute, json, readJson } from '../../../../lib/http';
+import { authedRoute, json, readJson, unsupportedMethods } from '../../../../lib/http';
 import { acceptInviteSchema } from '../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
@@ -20,4 +20,10 @@ export const POST = authedRoute(
       { cookies: [agencyCookie(app, joined.agencyId)] },
     );
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { GET, PUT, PATCH, DELETE, HEAD, OPTIONS } = unsupportedMethods(
+  '/api/invites/accept',
+  ['POST'],
 );

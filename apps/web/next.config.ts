@@ -6,12 +6,18 @@ const config: NextConfig = {
   // Monorepo: trace dependencies from the repository root so the standalone build is self-contained.
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
   poweredByHeader: false,
+  // The application serves no optimised images. Leaving the optimizer on exposes /_next/image to anonymous
+  // callers, which fetches internal paths on their behalf and writes their input into the server log (SEC-01).
+  images: { unoptimized: true },
   // The workspace packages are TypeScript sources.
   transpilePackages: ['@texttorta/core'],
   serverExternalPackages: ['pg', 'pino'],
   experimental: {
     // Enables forbidden() so a removed member gets a real 403 page.
     authInterrupts: true,
+    // Next.js buffers up to 10 MB of every request body for the proxy. The largest body the API accepts is 16 KiB
+    // (readJson), so cut the framework's own limit to twice that.
+    proxyClientMaxBodySize: 32 * 1024,
   },
   async headers() {
     // Everything dynamic gets its headers, including a per-request CSP nonce, from proxy.ts. Static assets
