@@ -2,6 +2,11 @@
 
 Status: design of record for the v0.6+ rebuild. Update this file in the same PR as any change that contradicts it.
 
+**Built or planned.** Sections 4 (tenancy), 5 (identity and access) and the parts of 13 that say so are built and
+tested; see `DEVELOPMENT_STATUS.md` for the evidence. Sections 3 and 6 to 12 and the worker, infrastructure and
+cost parts of sections 2 and 13 describe the intended design of parts that **do not exist yet**; each heading says
+"planned". Read them as a plan, not as a description of the code.
+
 ## 1. Scope and non-goals
 
 TextTorta is a multi-tenant business messaging platform for agencies: contacts, screening, campaigns,
@@ -14,18 +19,18 @@ filtering, or sending while a provider has not approved the registered use case.
 
 ```
 apps/web          Next.js (App Router): UI and HTTP API route handlers
-apps/worker       Long-running Node process: SQS consumers and scheduled jobs
+apps/worker       Long-running Node process. Today a stub (config, logging, clean SIGTERM); SQS consumers and scheduled jobs are planned
 packages/core     Domain logic, data access, migrations runner (no framework imports)
-db/migrations     Numbered SQL files: the only way schema changes
-infra             AWS CDK app (TypeScript)
+db/migrations     Numbered SQL files: the only way schema changes (forward-only, see 'Migration policy' in section 13)
+infra             Placeholder. The AWS CDK app (TypeScript) is planned, no infrastructure code exists
 legacy            v0.5 Python pilot, reference only, removed once policy tests are ported
-docs              Architecture, roadmap, cost documents, runbooks
+docs              Architecture, roadmap, audit reports. Cost documents and runbooks are planned
 ```
 
 `packages/core` must not import from `apps/*`. Provider adapters (SMS, number lookup, registration) will live in
 `packages/providers` when milestone M4 adds them; none exists yet.
 
-## 3. Runtime topology (AWS)
+## 3. Runtime topology (AWS) (planned, not built)
 
 - ALB -> ECS Fargate service `web` (Next.js standalone build).
 - ECS Fargate service `worker` consuming SQS queues: `import`, `send`, `webhook`, each with a DLQ.
@@ -159,15 +164,25 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     `sslmode`, `sslrootcert`, `application_name`, `connect_timeout` are rejected by config and by
     `createDatabase`: node-postgres forwards every other parameter (`options`, `statement_timeout`, `user`,
     `host`, ...) to the server or the connection.
-  - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email` and
-    `created_at` of users who have an **active** membership in the current agency (removed members are not
+  - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email`, `email_verified`
+    and `created_at` of users who have an **active** membership in the current agency (removed members are not
     visible), and nothing else. `users.email_verified` records the identity provider's assertion;
     `system_upsert_user(subject, email, email_verified)` writes the two together, and accepting an invite
     needs a verified email (`email_not_verified`). Addresses are normalised in exactly one place,
     `normalize_email()` in the database (trim, ASCII lower-case, non-ASCII refused with `email_not_ascii`).
-  - `tt_system` has no table privileges. The enumerated functions so far: `system_upsert_user`,
-    `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain codes),
-    `system_lookup_invite`, `system_accept_invite`.
+  - `tt_system` has no table privileges. The seven enumerated functions: `system_upsert_user`,
+    `system_get_user`, `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain
+    codes; replays an identical request within a window, see below), `system_lookup_invite`,
+    `system_accept_invite` and `system_revoke_sessions`. The system pool serves `GET /api/me`,
+    `POST /api/agencies`, `POST /api/invites/accept` and `POST /api/auth/logout`; agency-scoped routes use
+    `withTenant`.
+  - Sign-out cut-off: `system_revoke_sessions(user, session_issued_at)` sets `users.sessions_valid_after` to the
+    greatest of its current value, the database clock and the presented session's issue time. Sessions are
+    stamped with the database clock at sign-in, so a skewed web-server clock cannot keep a session alive
+    (migration `0013`).
+  - `system_create_agency` takes a dedupe window (migration `0014`): after locking the user's row it returns the
+    agency the same user created with the same name within the window instead of creating another, so a double
+    submit does not make two agencies. The route passes 10 seconds when the client chose no slug.
   - An agency keeps at least one active owner at any isolation level: the trigger on `memberships` takes the
     agency lock (a write, not only a lock) before counting. When a member is removed or demoted below admin,
     their pending invites are revoked by trigger in the same transaction (an owner demoted to admin loses
@@ -252,7 +267,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
   through `globalThis`.
 
-## 6. Contacts, import, research
+## 6. Contacts, import, research (planned, not built)
 
 - `contacts`: phone stored as E.164, unique `(agency_id, phone_e164)`; trigram index on name, `text_pattern_ops`
   index for phone prefix search.
@@ -262,7 +277,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 - `research_records` (market discovery output) has no foreign key into contacts or messages. Promotion to a contact is
   an explicit, audited action.
 
-## 7. Eligibility: who may be messaged
+## 7. Eligibility: who may be messaged (planned, not built)
 
 A single SQL function `contact_eligibility(agency_id, contact_id, campaign_id, at)` returns `eligible` or a
 reason code. It is used when a campaign is materialised and again inside the send transaction.
@@ -279,7 +294,7 @@ send window (default 08:00 to 21:00, stricter per state); under the per-contact 
 Unknown is never treated as pass. Consent events are append-only and carry source, disclosure text, timestamp
 and an evidence pointer; bulk consent on import needs per-row source and date plus an uploaded evidence file and a named attestation.
 
-## 8. Opt-out and inbound
+## 8. Opt-out and inbound (planned, not built)
 
 - Exact keywords STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPTOUT, and the provider's own opt-out
   flag, create a suppression immediately.
@@ -288,7 +303,7 @@ and an evidence pointer; bulk consent on import needs per-row source and date pl
 - START / UNSTOP removes a keyword suppression only; it never creates consent. HELP gets the agency's registered help text.
 - Any other reply opens or updates a conversation and changes nothing about eligibility.
 
-## 9. Sending
+## 9. Sending (planned, not built)
 
 1. Launch: in one transaction, insert `campaign_recipients` for eligible contacts, `messages` rows in `queued`,
    and `outbox` rows.
@@ -301,10 +316,10 @@ and an evidence pointer; bulk consent on import needs per-row source and date pl
    token, else query the provider's message list by to/from/time window. Found -> adopt; confirmed absent after the
    window -> `failed_unsent`. Never re-send automatically.
 
-Gate (all must hold): `TT_LIVE_SENDING=enabled` for the environment, `agencies.live_sending_enabled`,
+Planned gate (none of it exists; only the `agencies.live_sending_enabled` column, default false, does; no code sends) (all must hold): `TT_LIVE_SENDING=enabled` for the environment, `agencies.live_sending_enabled`,
 provider-reported campaign registration `approved`, sender number active. Default for every flag is off.
 
-## 10. Provider integration
+## 10. Provider integration (planned, not built)
 
 Ports in `packages/core`: `SmsProvider`, `NumberLookup`, `RegistrationProvider`, `NumberProvisioning`.
 First adapter: Twilio, one subaccount per agency. A second adapter (Telnyx) can be added without touching core.
@@ -320,27 +335,35 @@ enqueue for processing. Status moves only forward through a ranked state machine
 Every row that results from a provider call carries `provider_mode` (`live` or `stub`). The stub adapter exists only under
 test configuration, and the UI shows a persistent banner whenever the agency is not live.
 
-## 11. Inbox
+## 11. Inbox (planned, not built)
 
 `conversations` (one per agency + contact), `messages`, assignment to a member. Real-time delivery uses
 Server-Sent Events: the client sends its last event id; the server replays from `inbox_events` by cursor and then
 pushes new rows, with heartbeats every 20 s. Wake-ups come from Postgres `LISTEN/NOTIFY` carrying ids only; a 5 s
 poll of the cursor is the fallback, so a lost notification delays an event but cannot drop it.
 
-## 12. Usage ledger
+## 12. Usage ledger (planned, not built)
 
 `usage_ledger` is append-only. Entry types: `sms_outbound`, `sms_inbound`, `lookup`, `number_rental`,
 `registration_fee`, `carrier_fee`. Each row has `amount_micros`, `currency`, `cost_status` (`estimated` or
 `provider_confirmed`), `provider_mode`, and a reference to the message or number. Confirmation rows supersede
 estimates by reference rather than updating them. Analytics read only from the ledger.
 
-Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTRUCTURE.md`. They are never merged.
+Planned: telecom costs and AWS costs will be documented in two separate documents (`docs/COSTS_TELECOM.md` and `docs/COSTS_INFRASTRUCTURE.md`) and never merged. Neither document exists yet.
 
 ## 13. Cross-cutting
 
-- Logging: JSON lines with `ts`, `level`, `msg`, `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers.
+- Logging: JSON lines with `ts`, `level`, `msg`, and where known `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers. Three startup lines (`apps/web/lib/startup.ts`) and the last-resort fallback line for a failure inside the logger itself (`apps/web/lib/http.ts`) are written without `ts`.
+- Health and readiness: `GET /api/health` is static (the process is up). `GET /api/ready` pings both pools (`select 1`, 2 s) and re-checks the role posture (at most every 30 s); 200 `{"status":"ready"}` or 503 `{"status":"unavailable"}` with `Retry-After`. Point a load balancer's health check at `/api/health` and a deployment gate at `/api/ready`.
+- Database TLS: with `TT_ENV=production`, `DATABASE_URL` and `DATABASE_URL_SYSTEM` must each carry exactly one `sslmode=verify-full` or `sslmode=verify-ca`; anything else stops startup.
+- Pools: `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` (1 to 200, default 10 each) per process; keep processes times pool size below `max_connections`. A statement timeout is a 503 `database_timeout`, a lost or refused connection a 503 `service_unavailable` with `Retry-After`.
+- HTTP methods: a method a route does not implement gets a JSON 405 with `Allow` (not Next's empty 405); `OPTIONS` gets 204. Known limit: a `TRACE` request is answered 500 by the Next.js runtime before any application code runs, and no proxy matcher can select by method; drop `TRACE` at the reverse proxy.
+- Request bodies: the API reads at most 16 KiB and stops reading at the limit (413), and the proxy layer caps buffered bodies at 32 KiB. The Next.js image optimizer is disabled.
+- Shutdown: Next.js drains connections on SIGTERM or SIGINT and exits 143 or 130; `apps/web/lib/shutdown.ts` also closes both pools at that point (queries holding a connection finish first).
+- Images and static files: only `/_next/static` and `favicon.ico` bypass the proxy.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
+- Migration policy (forward-only): there are no down migrations, by decision. A change is undone by a new, higher-numbered migration that reverses it; a migration that has been applied anywhere is never edited (the runner aborts on a changed checksum) and a new migration numbered below the highest applied one is refused. Before applying migrations to a database that holds real data, take a backup or snapshot (RDS automated backups plus a manual snapshot taken immediately before the release). Restore procedure: restore the snapshot to a new instance, check the restored `schema_migrations` table against `db/migrations`, run `npm run db:migrate` to apply anything newer, point the application at it, and then re-deploy the application version that matches the restored schema. Migrations are written so the previous application version keeps working against the new schema where practical (add columns and functions first, remove them in a later release); `0013` and `0014` replace `system_revoke_sessions` and `system_create_agency` with versions that accept an extra defaulted argument for that reason.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.
 - Tests: unit (Vitest), integration against real PostgreSQL, end-to-end with Playwright (`npm run e2e`: a real browser, the production build and the test OIDC provider on a
   throwaway database). Integration tests create a throwaway database per run; the web API integration tests call
