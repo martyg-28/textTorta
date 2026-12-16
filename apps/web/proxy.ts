@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { securityHeaders } from '@texttorta/core/auth';
-import { declaresOversizeBody } from './lib/body-limit';
+import { bodyLimitFor, declaresOversizeBody } from './lib/body-limit';
 import { pathProblem } from './lib/path-check';
 
 const isApiPath = (pathname: string): boolean =>
@@ -91,7 +91,10 @@ export function proxy(request: NextRequest): NextResponse {
   if (
     isApiPath(request.nextUrl.pathname) &&
     !BODYLESS_METHODS.has(request.method) &&
-    declaresOversizeBody(request.headers.get('content-length'))
+    declaresOversizeBody(
+      request.headers.get('content-length'),
+      bodyLimitFor(request.nextUrl.pathname),
+    )
   ) {
     return refuseBody(request, headers);
   }

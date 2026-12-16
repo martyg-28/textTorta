@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Request body limits are a per-path-prefix map (`apps/web/lib/body-limit.ts`, longest prefix wins, 16 KiB default
+  for JSON API routes) read by both the proxy and `readJson`; no behaviour change for existing routes.
 - The stale-build fingerprint hashes the files `git ls-files -co --exclude-standard` lists (tracked, and untracked but
   not ignored) under the hashed directories, so a new source file counts before `git add`; if git fails, one line
   says the fallback walk is in use.
