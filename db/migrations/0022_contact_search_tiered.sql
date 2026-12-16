@@ -16,7 +16,7 @@
 --           contacts, or was not looked at.
 --
 -- The bounds, all constants that do not depend on how many contacts the agency holds or how many match:
---   part 0  one index range scan of at most p_limit + 1 rows;
+--   part 0  one index range scan, in index order, of at most p_limit + 1 rows;
 --   part 1  at most 2,000 index rows examined per call, in chunks of 250, over the four btrees. The rows
 --           examined and not returned are the ones already returned for an earlier field. When the 2,000 are
 --           used up before the page is full, the page is returned short (possibly empty) with a cursor that
@@ -24,10 +24,12 @@
 --   part 2  64 index probes (one per shard), each for at most 8 keys, stopped after 2,001 candidates, each
 --           of which is then checked against the terms themselves. A probe reads the entries of ONE shard
 --           of ONE agency for those keys: at most 1/64 of the agency's contacts that hold the key. That is
---           the one cost that still grows with the agency, by design 64 times slower than a plain scan of
---           the matches would (a bitmap index scan cannot stop early); on 320,000 contacts with 200,000
---           matches a probe reads about 3,000 entries.
--- No statement here sorts, counts or scans all matches, and none changes a planner setting.
+--           the one cost that still grows with the agency, at 1/64 of the rate at which the matches grow (a
+--           bitmap index scan cannot stop early): about 3,100 entries for a key that every one of 200,000
+--           contacts holds.
+-- No statement here sorts, counts or scans all matches. The range scans of parts 0 and 1 run in a function
+-- with three planner SET clauses, so that "in index order, stopped by the LIMIT" is not a cost-based choice
+-- (see internal_contact_search_scan); nothing sets or restores a setting by hand.
 --
 -- The result is ONE row: `items` (a JSON array of contacts, at most p_limit), `next_cursor` (NULL after the
 -- last page) and `partial`. The flags are columns of their own; nothing is read off the first contact.
@@ -113,16 +115,34 @@ RETURN jsonb_build_object(
   'created_at', to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
   'updated_at', to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
 
--- One chunk of part 1: the next p_limit live contacts of p_agency, in (key, id) order after (p_after,
--- p_after_id), whose key for field p_field (0 full name, 1 last name, 2 company, 3 email) lies in
--- [p_lo, p_hi). Each branch is one range scan of the btree of 0021 for that field: the expression, the
--- collation and the WHERE clause repeat the index definition.
+-- One chunk of part 0 or 1: the next p_limit live contacts of p_agency, in (key, id) order after (p_after,
+-- p_after_id), whose key for field p_field (-1 phone number, 0 full name, 1 last name, 2 company, 3 email)
+-- lies in [p_lo, p_hi). Each branch is one range scan of one btree, read in index order and stopped by the
+-- LIMIT: the expression, the collation and the WHERE clause repeat the index definition.
+--
+-- The three SET clauses make that plan the only one the planner considers at its real cost. Without them the
+-- choice between "walk the index in order and stop" and "collect every match with a bitmap, then sort" is
+-- made on estimated cost, and it was seen to flip to the second (work proportional to the matches) when
+-- ANOTHER agency's rows changed the table's statistics. A function's SET clause is applied and restored by
+-- PostgreSQL itself, on every exit path; nothing here sets or restores a setting by hand.
 CREATE FUNCTION internal_contact_search_scan(
   p_agency uuid, p_field integer, p_lo text, p_hi text, p_after text, p_after_id uuid, p_limit integer
 ) RETURNS TABLE (k text, c contacts)
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE
+SET enable_bitmapscan = off
+SET enable_seqscan = off
+SET enable_sort = off AS $$
 BEGIN
-  IF p_field = 0 THEN
+  IF p_field = -1 THEN
+    -- The unique index (agency_id, phone_e164 text_pattern_ops) of live contacts; p_after_id is not used.
+    RETURN QUERY
+      SELECT t.phone_e164, t
+        FROM public.contacts t
+       WHERE t.agency_id = p_agency AND t.deleted_at IS NULL
+         AND t.phone_e164 ~>=~ p_lo AND t.phone_e164 ~<~ p_hi AND t.phone_e164 ~>~ p_after
+       ORDER BY t.phone_e164 USING ~<~
+       LIMIT p_limit;
+  ELSIF p_field = 0 THEN
     RETURN QUERY
       SELECT public.contact_search_prefix(public.contact_search_name(t.first_name, t.last_name)) COLLATE "C", t
         FROM public.contacts t
@@ -312,7 +332,7 @@ BEGIN
               FROM unnest(v_terms) AS w(t)
              CROSS JOIN LATERAL generate_series(1, char_length(w.t) - 2) AS i(i)
              WHERE (i.i - 1) % 3 = 0 OR i.i = char_length(w.t) - 2
-             ORDER BY char_length(w.t) DESC, w.t, i.i
+             ORDER BY char_length(w.t) DESC, w.t COLLATE "C", i.i
              LIMIT 8) q;
   END IF;
 
@@ -357,14 +377,11 @@ BEGIN
 
   -- Part 0: the phone numbers that start with the digits, a range of the unique phone index.
   IF v_phone IS NOT NULL AND coalesce(v_seg, 0) = 0 THEN
+    -- ':' is the character after '9': the numbers that start with the digits are the range [v_phone, v_phone:).
     FOR r IN
-      SELECT c
-        FROM public.contacts c
-       WHERE c.agency_id = v_agency AND c.deleted_at IS NULL
-         AND c.phone_e164 ~>=~ v_phone AND c.phone_e164 ~<~ (v_phone || ':')
-         AND (v_after_phone IS NULL OR c.phone_e164 ~>~ v_after_phone)
-       ORDER BY c.phone_e164 USING ~<~
-       LIMIT p_limit + 1
+      SELECT s.c
+        FROM public.internal_contact_search_scan(
+               v_agency, -1, v_phone, v_phone || ':', coalesce(v_after_phone, ''), c_nil, p_limit + 1) s
     LOOP
       IF v_have = p_limit THEN
         v_more := true;
