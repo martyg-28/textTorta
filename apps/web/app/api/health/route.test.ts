@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
 // The liveness route and its 405 stubs must not need the application (or the database layer behind it): any
@@ -7,6 +8,10 @@ vi.mock('../../../lib/app', () => {
 });
 vi.mock('../../../lib/http', () => {
   throw new Error('lib/http must not be imported by the health route');
+});
+
+vi.mock('@texttorta/core', () => {
+  throw new Error('the core index (database layer) must not be imported by the health route');
 });
 
 describe('GET /api/health', () => {
@@ -23,7 +28,16 @@ describe('GET /api/health', () => {
   });
 
   it('a wrong method is a JSON 405 with Allow and a request id, with no application and no database', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const written: string[] = [];
+    const { useRefusalLogDestination } = await import('../../../lib/methods');
+    useRefusalLogDestination(
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          written.push(chunk.toString());
+          done();
+        },
+      }),
+    );
     const { PUT, POST, OPTIONS } = await import('./route');
     const res = await PUT(new Request('http://127.0.0.1/api/health', { method: 'PUT' }));
     expect(res.status).toBe(405);
@@ -36,11 +50,11 @@ describe('GET /api/health', () => {
     expect(
       (await OPTIONS(new Request('http://127.0.0.1/api/health', { method: 'OPTIONS' }))).status,
     ).toBe(204);
-    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+    expect(JSON.parse(written[0] ?? '')).toMatchObject({
       route: '/api/health',
       method: 'PUT',
       status: 405,
     });
-    warn.mockRestore();
+    useRefusalLogDestination(undefined);
   });
 });
