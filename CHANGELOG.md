@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Release audit report (`docs/audits/2026-12-16-release-audit.md`) and 310 audit tests: property-based, API
+  contract, concurrency and security attack tests, plus coverage and mutation tooling. No production code changed.
 - New look for the signed-out landing page: flat yellow, a logo component, a drawn phone with a sample message and
   four steps. Fonts (Archivo, Silkscreen) are self-hosted through `next/font/local`; no third-party requests. The
   page says plainly that the features it describes are in development: a status line under the headline, a
