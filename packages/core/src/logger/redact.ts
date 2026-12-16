@@ -8,7 +8,9 @@ const ISO_TIMESTAMP =
   '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?';
 // 13-digit epoch milliseconds (2001 to 2033), bare digits only.
 const EPOCH_MS = '(?<![\\d+])1\\d{12}(?!\\d)';
-const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().-]{5,18}\\d';
+// Separators inside a number: space, dot, brackets, hyphen, the dash-like characters U+2010 to U+2015 and U+2212
+// (minus), and slash.
+const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().\\-/\\u2010-\\u2015\\u2212]{5,18}\\d';
 
 // Alternation order matters: values that must pass through are consumed before the phone shape.
 const SCAN_RE = new RegExp(
@@ -16,9 +18,32 @@ const SCAN_RE = new RegExp(
   'g',
 );
 
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/** The ASCII digit for a Unicode decimal digit (\p{Nd}): every such block is a run of ten starting at its zero. */
+function asciiDigit(char: string): string {
+  let start = char.codePointAt(0) as number;
+  const code = start;
+  while (start > 0 && /^\p{Nd}$/u.test(String.fromCodePoint(start - 1))) {
+    start -= 1;
+  }
+  return String((code - start) % 10);
+}
+
+/**
+ * What the matcher reads: NFKC, zero-width characters (U+200B to U+200D, U+2060, U+FEFF) removed so they cannot
+ * split a number, and every Unicode decimal digit (Arabic-Indic, Devanagari, ...) turned into its ASCII digit.
+ */
+function canonical(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH, '')
+    .replace(/\p{Nd}/gu, (d) => (/^[0-9]$/.test(d) ? d : asciiDigit(d)));
+}
+
 /** Mask a phone number to its last 4 digits: "+14155550123" -> "***0123". */
 export function maskPhone(value: string): string {
-  value = value.normalize('NFKC');
+  value = canonical(value);
   if (/^\*{3}\d{4}$/.test(value)) return value; // already masked: keep redaction idempotent
   const digits = value.replace(/\D/g, '');
   if (digits.length <= 4) return '***';
@@ -34,7 +59,7 @@ export function maskPhone(value: string): string {
 export function redactPhones(text: string): string {
   // NFKC first: full-width digits, circled and superscript digits and the like become the ASCII digits the
   // pattern knows, so a number cannot be hidden from it by its typography (P2-003).
-  return text.normalize('NFKC').replace(SCAN_RE, (match, ...rest: unknown[]) => {
+  return canonical(text).replace(SCAN_RE, (match, ...rest: unknown[]) => {
     const groups = rest[rest.length - 1] as Record<string, string | undefined>;
     if (groups.phone === undefined) return match;
     const digitCount = match.replace(/\D/g, '').length - (/^%2[Bb]/.test(match) ? 1 : 0);
