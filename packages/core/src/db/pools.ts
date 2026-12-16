@@ -161,8 +161,18 @@ export interface Database {
     fn: (client: TenantClient) => Promise<T>,
     options?: TenantTimeouts,
   ): Promise<T>;
+  /**
+   * Readiness probe: `select 1` on both pools, and the role posture of both logins re-checked (at most once
+   * per `POSTURE_RECHECK_MS`, so a burst of probes does no extra work). Rejects (a PostureError, or the
+   * connection error, or a timeout) when the database cannot be used. `timeoutMs` bounds the whole call.
+   */
+  ping(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
 }
+
+/** How long a passed posture check is trusted by `Database.ping`. */
+export const POSTURE_RECHECK_MS = 30_000;
+export const DEFAULT_PING_TIMEOUT_MS = 2_000;
 
 function makePool(connectionString: string, options: PoolOptions): pg.Pool {
   const connectionTimeoutMillis = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
@@ -396,6 +406,7 @@ export async function createDatabase(
     await Promise.allSettled([app.end(), systemPool.end()]);
     throw error;
   }
+  let lastPosture = Date.now();
   return {
     app,
     systemPool,
@@ -420,6 +431,33 @@ export async function createDatabase(
     },
     withTenantNoActor: (agencyId, fn, opts) =>
       withTenantOn(app, agencyId, null, fn, resolveTenantTimeouts(defaults, opts)),
+    async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DatabaseUnavailableError()), timeoutMs);
+      });
+      const work = (async () => {
+        await Promise.all([app.query('select 1'), systemPool.query('select 1')]);
+        if (Date.now() - lastPosture >= POSTURE_RECHECK_MS) {
+          const [a, s] = await Promise.all([readPosture(app), readPosture(systemPool)]);
+          const problems = [
+            ...evaluatePosture(a, groups.app, 'tt_app'),
+            ...evaluatePosture(s, groups.system, 'tt_system'),
+          ];
+          if (a.user === s.user)
+            problems.push('the app and system pools must connect as different users');
+          if (problems.length > 0) throw new PostureError(problems);
+          lastPosture = Date.now();
+        }
+      })();
+      // The losing promise must not become an unhandled rejection.
+      work.catch(() => undefined);
+      try {
+        await Promise.race([work, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async close() {
       await Promise.all([app.end(), systemPool.end()]);
     },
