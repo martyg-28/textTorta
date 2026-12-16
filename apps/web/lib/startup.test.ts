@@ -17,8 +17,8 @@ function runStartup(env: Record<string, string>) {
 
 const good = {
   TT_ENV: 'production',
-  DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta',
-  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
+  DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
+  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
   AUTH_ISSUER: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz',
   AUTH_CLIENT_ID: 'client',
   AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',
@@ -31,6 +31,16 @@ describe('B2: startup refuses invalid configuration', () => {
     const r = runStartup(good);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('STARTED');
+  });
+
+  it('P1-06: exits 1 in production when a database URL has no sslmode=verify-full, naming the variable only', () => {
+    const r = runStartup({
+      ...good,
+      DATABASE_URL: 'postgres://tt_app_login:s3cret@127.0.0.1:5432/texttorta',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('DATABASE_URL: invalid (must carry exactly one sslmode=');
+    expect(r.stderr).not.toContain('s3cret');
   });
 
   it('exits 1 in production with a non-Cognito issuer, naming the variable and not the value', () => {

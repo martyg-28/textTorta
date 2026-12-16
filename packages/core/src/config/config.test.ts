@@ -15,6 +15,64 @@ const valid = {
   DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@localhost:5432/db',
 };
 
+const validProduction = {
+  TT_ENV: 'production',
+  DATABASE_URL: 'postgres://tt_app_login:p@db.internal:5432/db?sslmode=verify-full',
+  DATABASE_URL_SYSTEM: 'postgres://tt_system_login:p@db.internal:5432/db?sslmode=verify-ca',
+};
+
+describe('P1-06 / SEC-08: production requires a verified TLS database connection', () => {
+  it('accepts verify-full and verify-ca on both URLs', () => {
+    expect(() => loadRuntimeConfig(validProduction)).not.toThrow();
+  });
+
+  it.each([
+    ['no sslmode', ''],
+    ['sslmode=disable', '?sslmode=disable'],
+    ['sslmode=prefer', '?sslmode=prefer'],
+    ['sslmode=require (encrypts, does not verify the server)', '?sslmode=require'],
+    ['sslmode=no-verify', '?sslmode=no-verify'],
+    ['an empty sslmode', '?sslmode='],
+    ['upper-case key (the client library ignores it)', '?SSLMODE=verify-full'],
+    ['upper-case value', '?sslmode=VERIFY-FULL'],
+    ['a weak value first, a strong one after', '?sslmode=disable&sslmode=verify-full'],
+    ['a strong value first, a weak one after', '?sslmode=verify-full&sslmode=disable'],
+    ['the same strong value twice', '?sslmode=verify-full&sslmode=verify-full'],
+    ['only sslrootcert', '?sslrootcert=%2Fetc%2Fca.pem'],
+  ])('refuses production when %s', (_label, query) => {
+    for (const key of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+      const url = `postgres://tt_app_login:s3cret@db.internal:5432/db${query}`;
+      let message = '';
+      try {
+        loadRuntimeConfig({ ...validProduction, [key]: url });
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message, key).toMatch(
+        new RegExp(`${key}: invalid \\(must carry exactly one sslmode=`),
+      );
+      expect(message).toContain('sslmode=verify-full or sslmode=verify-ca');
+      expect(message).not.toContain('s3cret');
+    }
+  });
+
+  it('reports both URLs in one pass', () => {
+    const plain = 'postgres://u:p@db.internal:5432/db';
+    expect(() =>
+      loadRuntimeConfig({ ...validProduction, DATABASE_URL: plain, DATABASE_URL_SYSTEM: plain }),
+    ).toThrow(/DATABASE_URL: invalid[\s\S]*DATABASE_URL_SYSTEM: invalid/);
+  });
+
+  it.each(['development', 'test'])('still allows a plain URL in %s', (TT_ENV) => {
+    for (const query of ['', '?sslmode=disable', '?sslmode=require']) {
+      const url = `postgres://u:p@localhost:5432/db${query}`;
+      expect(() =>
+        loadRuntimeConfig({ TT_ENV, DATABASE_URL: url, DATABASE_URL_SYSTEM: url }),
+      ).not.toThrow();
+    }
+  });
+});
+
 describe('config', () => {
   it('parses a valid environment and applies the LOG_LEVEL default', () => {
     expect(loadRuntimeConfig(valid)).toEqual({
@@ -37,9 +95,10 @@ describe('config', () => {
   });
 
   it('accepts each TT_ENV value', () => {
-    for (const TT_ENV of ['development', 'test', 'production']) {
+    for (const TT_ENV of ['development', 'test']) {
       expect(loadRuntimeConfig({ ...valid, TT_ENV }).TT_ENV).toBe(TT_ENV);
     }
+    expect(loadRuntimeConfig({ ...validProduction }).TT_ENV).toBe('production');
   });
 
   it('fails fast listing every missing variable by name', () => {
@@ -129,16 +188,14 @@ describe('admin config', () => {
   describe('runtime URL guard (any TT_ENV)', () => {
     const ok = 'postgres://tt_app_login:p@localhost:5432/db';
 
-    it.each(['development', 'test', 'production'])('accepts a plain URL in %s', (TT_ENV) => {
+    it.each(['development', 'test'])('accepts a plain URL in %s', (TT_ENV) => {
       expect(loadRuntimeConfig({ ...valid, TT_ENV }).DATABASE_URL).toBe(valid.DATABASE_URL);
     });
 
     it('no longer judges by user name: the database-side posture check does that', () => {
       for (const user of ['tt_owner', 'postgres', 'anything']) {
-        const url = `postgres://${user}:p@localhost:5432/db`;
-        expect(
-          loadRuntimeConfig({ ...valid, TT_ENV: 'production', DATABASE_URL: url }).DATABASE_URL,
-        ).toBe(url);
+        const url = `postgres://${user}:p@localhost:5432/db?sslmode=verify-full`;
+        expect(loadRuntimeConfig({ ...validProduction, DATABASE_URL: url }).DATABASE_URL).toBe(url);
       }
     });
 

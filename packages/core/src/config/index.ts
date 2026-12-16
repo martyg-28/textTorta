@@ -71,6 +71,29 @@ export function runtimeUrlProblems(url: string): string[] {
   return problems;
 }
 
+/** The `sslmode` values that verify the server certificate. Anything weaker lets a network attacker read or alter the traffic. */
+export const VERIFYING_SSL_MODES = ['verify-full', 'verify-ca'] as const;
+
+/**
+ * Why a connection string is unacceptable for production (TT_ENV=production), or null: it must carry
+ * exactly one `sslmode` parameter, written in lower case (the client library reads that exact name), with a
+ * value that verifies the server certificate. Never echoes any part of the URL.
+ */
+export function tlsProblem(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null; // reported by the URL rules
+  }
+  const modes = parsed.searchParams.getAll('sslmode');
+  const ok =
+    modes.length === 1 && (VERIFYING_SSL_MODES as readonly string[]).includes(modes[0] as string);
+  return ok
+    ? null
+    : `must carry exactly one sslmode=${VERIFYING_SSL_MODES.join(' or sslmode=')} parameter when TT_ENV=production (the database connection must be encrypted and the server certificate verified)`;
+}
+
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
   for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
 });
@@ -82,14 +105,24 @@ const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
  * of exactly their group role is not decided by their names but by the database, when each pool is
  * created (see createDatabase), in every environment.
  */
-export const runtimeConfigSchema = z.object({
-  TT_ENV: z.enum(TT_ENVS),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  DATABASE_URL: runtimePostgresUrl,
-  DATABASE_URL_SYSTEM: runtimePostgresUrl,
-  /** How long a request waits for a pooled database connection before failing with a retryable 503. */
-  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
-});
+export const runtimeConfigSchema = z
+  .object({
+    TT_ENV: z.enum(TT_ENVS),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+    DATABASE_URL: runtimePostgresUrl,
+    DATABASE_URL_SYSTEM: runtimePostgresUrl,
+    /** How long a request waits for a pooled database connection before failing with a retryable 503. */
+    DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+  })
+  .superRefine((env, ctx) => {
+    // Plain-text database connections are for development and tests only: in production the credentials and
+    // every tenant's data would cross the network in clear.
+    if (env.TT_ENV !== 'production') return;
+    for (const name of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+      const problem = tlsProblem(env[name]);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+  });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI: the owner connection to the application database. */

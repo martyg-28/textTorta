@@ -213,8 +213,9 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
         HOSTNAME: '127.0.0.1',
         LOG_LEVEL: 'info',
         // Never connected to: the request below touches no route that needs the database.
-        DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta',
-        DATABASE_URL_SYSTEM: 'postgres://tt_system_login:x@127.0.0.1:5432/texttorta',
+        DATABASE_URL: 'postgres://tt_app_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
+        DATABASE_URL_SYSTEM:
+          'postgres://tt_system_login:x@127.0.0.1:5432/texttorta?sslmode=verify-full',
         AUTH_ISSUER: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz',
         AUTH_CLIENT_ID: 'client',
         AUTH_REDIRECT_URI: 'https://app.example.com/api/auth/callback',

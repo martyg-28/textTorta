@@ -19,11 +19,22 @@ export function parseCognitoIssuer(issuer: string): { region: string; userPoolId
 
 export const isCognitoIssuer = (issuer: string): boolean => parseCognitoIssuer(issuer) !== null;
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+/**
+ * True for a host name that can only mean this machine: `localhost`, an address in 127.0.0.0/8 or `::1`.
+ * `hostname` is the already normalised `URL.hostname` (the URL parser turns 127.1, 2130706433 and 0x7f.1 into
+ * 127.0.0.1, and writes IPv6 in brackets). Anything else is refused, including `localhost.` and look-alikes
+ * such as `127.0.0.1.example.com`, because a name that merely resolves to loopback in one place can resolve
+ * elsewhere in another.
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]') return true;
+  const parts = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  return parts !== null && parts.slice(1).every((octet) => Number(octet) <= 255);
+}
 
-/** True for http://localhost and http://127.0.0.1 (any port): the only plain-http origins ever allowed. */
+/** True for http on a loopback host (any port): the only plain-http origins ever allowed. */
 export function isLoopbackHttp(url: URL): boolean {
-  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
+  return url.protocol === 'http:' && isLoopbackHost(url.hostname);
 }
 
 export const SESSION_SECRET_MIN_BYTES = 32;
@@ -98,18 +109,25 @@ export const CALLBACK_PATH = '/api/auth/callback';
 
 const urlString = z.string().min(1);
 
+/** The two settings that ask for the test-issuer exemption of a production build (see productionRules). */
+const exemptionRequested = (env: Env): boolean =>
+  env.NODE_ENV === 'production' && env.TT_ENV === 'test' && env.TT_ALLOW_TEST_ISSUER === '1';
+
 /**
  * Whether this process must hold itself to the production rules: https everywhere, no loopback http, an Amazon
  * Cognito issuer. That is the case when `TT_ENV=production`, and also for ANY production build
  * (`NODE_ENV=production`, which `next start` and the standalone server set) except one that has been told
- * twice, explicitly, that it is a test stack: `TT_ENV=test` AND `TT_ALLOW_TEST_ISSUER=1`. A mislabelled or
- * missing `TT_ENV` therefore cannot switch the rules off for a production build, and `TT_ENV=production`
- * can never be relaxed.
+ * twice, explicitly, that it is a test stack: `TT_ENV=test` AND `TT_ALLOW_TEST_ISSUER=1`, and whose issuer is on a
+ * loopback host (localhost, 127.0.0.0/8, ::1). A mislabelled or missing `TT_ENV` therefore cannot switch the
+ * rules off for a production build, `TT_ENV=production` can never be relaxed, and a non-loopback issuer
+ * refuses to start even with both settings.
  */
 export function productionRules(env: Env): { strict: boolean; testIssuerAllowed: boolean } {
   const productionBuild = env.NODE_ENV === 'production';
+  // The issuer must also be on a loopback host: the exemption exists for a test identity provider on this
+  // machine, so a reachable deployment cannot be switched into it with two environment variables (P1-05).
   const testIssuerAllowed =
-    productionBuild && env.TT_ENV === 'test' && env.TT_ALLOW_TEST_ISSUER === '1';
+    exemptionRequested(env) && isLoopbackHost(tryUrl(env.AUTH_ISSUER ?? '')?.hostname ?? '');
   const strict = env.TT_ENV === 'production' || (productionBuild && !testIssuerAllowed);
   return { strict, testIssuerAllowed };
 }
@@ -169,7 +187,7 @@ export const authConfigSchema = z
       if (base.protocol !== 'https:' && !httpOk) {
         fail(
           'APP_BASE_URL',
-          'must be https (http only for localhost or 127.0.0.1 outside production)',
+          'must be https (http only for localhost or a loopback address outside production)',
         );
       }
       if (base.pathname !== '/' || base.search !== '' || base.hash !== '' || base.username !== '') {
@@ -190,7 +208,7 @@ export const authConfigSchema = z
     } else if (issuer.protocol !== 'https:' && !(!production && isLoopbackHttp(issuer))) {
       fail(
         'AUTH_ISSUER',
-        'must be https (http only for localhost or 127.0.0.1 outside production)',
+        'must be https (http only for localhost or a loopback address outside production)',
       );
     }
     if (env.AUTH_LOGOUT_URL !== undefined && env.AUTH_LOGOUT_URL !== '') {
@@ -200,11 +218,21 @@ export const authConfigSchema = z
       } else if (logout.protocol !== 'https:' && !(!production && isLoopbackHttp(logout))) {
         fail(
           'AUTH_LOGOUT_URL',
-          'must be https (http only for localhost or 127.0.0.1 outside production)',
+          'must be https (http only for localhost or a loopback address outside production)',
         );
       } else if (logout.username !== '' || logout.password !== '' || logout.hash !== '') {
         fail('AUTH_LOGOUT_URL', 'must not contain credentials or a fragment');
       }
+    }
+    if (
+      exemptionRequested(env) &&
+      !productionRules(env).testIssuerAllowed &&
+      parseCognitoIssuer(env.AUTH_ISSUER) === null
+    ) {
+      fail(
+        'TT_ALLOW_TEST_ISSUER',
+        'the test issuer exemption needs AUTH_ISSUER on a loopback host (localhost, 127.0.0.0/8 or ::1)',
+      );
     }
     if (production) {
       if (parseCognitoIssuer(env.AUTH_ISSUER) === null) {
