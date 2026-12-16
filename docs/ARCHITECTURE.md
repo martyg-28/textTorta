@@ -273,7 +273,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 
 ## 6. Contacts, import, research (planned, not built)
 
-- `contacts` (M2a, migrations `0015` to `0017`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
+- `contacts` (M2a, migrations `0016` to `0022`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
   `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
   again). Name, email, company, region (a US state or territory code) and `source` (`manual`, `import`,
   `research_promotion` or `inbound`, passed by the calling service to `app_contact_create` and restricted to that list; the
@@ -310,62 +310,85 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   applies; what was typed never appears in a URL, so not in access logs, history or referrers). `GET .../contacts` is the
   plain listing, newest first, with `cursor` and `limit` only; it refuses `q` and any unknown or repeated parameter with a
   message that says what is wrong. The page size is at most 100 and there is no total count (it would not scale).
-  What a query means (decided in SQL by `app_contact_search`, migration `0017`):
-  - a query of digits and phone punctuation with at least 3 digits (after one leading country code 1) is a **phone
-    prefix**: a btree range scan on `(agency_id, phone_e164 text_pattern_ops)`, the same index as the uniqueness check;
-    with fewer than 7 digits the digits also match the text fields (a company "2024 Roofing"), after the phone matches;
-  - a query containing `@` is an **email** query: addresses that start with it first (btree on
-    `(agency_id, email text_pattern_ops, id)`), then addresses that contain it;
-  - anything else is **text**: the query is case-folded, split at spaces into at most five terms, and every term must occur
-    as a substring of the contact's search document (first name, last name, full name, company, email local part and
-    domain). A text query needs at least 2 characters in all, spaces not counted; shorter is `query_too_short`, shown in the
-    page. At most 100 characters, and no control or hidden characters.
-  Text matches are ordered: tier 0 (the whole query is exactly a field), tier 1 (it starts a field), tier 2 (every term
-  starts a word), tier 3 (any other substring); then trigram word similarity (tiers 0 to 2); then newest first; then `id`.
-  That is a total order, so the keyset cursor (the sort key of the last row, built by the function) names exactly where the
-  next page starts, even for 1,000 rows with the same `created_at`. Ranking needs the matches in hand, so at most 10,000
-  text matches are ranked: they are chosen by `(tier, created_at DESC, id)` BEFORE the cap, the response says
-  `truncated: true`, and the page shows "refine your search". Phone and email prefix matches have no cap.
-  Case folding is done once, in SQL (`contact_fold`: Unicode NFD, lower case, combining marks removed, and `ł ø đ ı ß æ œ`
-  spelled out), for the stored document and the query alike, so `İsmail`, `Müller`, `Łuk` and `Straße` are found by their
-  lower-case, upper-case, typed and unaccented forms; JavaScript never lower-cases a query (its `toLowerCase` and
-  PostgreSQL's differ for `İ`). `%`, `_` and `\` in a query are escaped and match literally.
-  The cursor is opaque base64url of `{v, f, k}` (a fingerprint of the query and the key), validated strictly in TypeScript
-  and again in SQL, and bound to its query; it is not signed, because the function derives the agency from the session.
-- **Why a SECURITY DEFINER function (a deviation from the first plan, which used prefix range scans).** Under row-level
-  security the planner may use a condition to drive an index only if its operator is `LEAKPROOF`. `LIKE`, `pg_trgm` and
-  `lower()` are not, only a superuser may mark a function so, and the migration owner is not one: as `tt_app`, a trigram GIN
-  index is never used. So `app_contact_search(q, after, limit)` runs as the owner: `STABLE SECURITY DEFINER`, `search_path`
-  pinned to `pg_catalog, public, pg_temp`, `EXECUTE` for `tt_app` only. It takes no agency or user argument: the agency is
+  The answer is `{ items, next_cursor, partial }` for both (`partial` is always false for the listing). A search page can
+  hold fewer contacts than `limit`, even none, and still have a `next_cursor`.
+  What a search returns is decided in SQL by `app_contact_search` (migrations `0020` to `0022`, which replace the designs
+  of `0018` and `0019`), in three parts, in this order:
+  - **Part 0, phone prefix (complete).** A query of digits and phone punctuation with at least 3 digits (after one
+    leading country code 1; full-width digits and brackets count) returns the numbers that start with it, in number
+    order: a range of the unique index `(agency_id, phone_e164 text_pattern_ops)`. With fewer than 7 digits the digits are
+    also searched as text (parts 1 and 2), after the numbers.
+  - **Part 1, a field starts with the whole query (complete).** The folded query is compared with the folded full name,
+    then the last name, then the company, then the email address. Each is a range of a btree index
+    `(agency_id, left(folded value, 64) COLLATE "C", id)` on live rows, read in index order, so inside a field the exact
+    value comes first, then longer values, then `id`. A contact that matches in two fields is returned once, in the first.
+    Every such contact is returned, page after page, however many there are.
+  - **Part 2, every word occurs somewhere (best effort).** The query is split at spaces into at most five distinct words
+    (repeats are removed first, then counted); a contact matches when every word occurs in its name, company or email and
+    it is not already in parts 0 and 1; newest first, then `id`. The search looks at no more than **2,000 candidates**. If
+    there are more, or if no word has the 3 characters the index needs (`49`, `- -`, `ex ex`), the answer has
+    `partial: true` and the page shows "Showing the best matches. Narrow your search to see more." `partial` describes
+    the whole result and reads the same on every page. It is true when more than 2,000 contacts hold every 3-character
+    key the search asks for, which includes contacts already returned by part 1: "ann" among 30,000 contacts named Ann is
+    `partial` although every one of them is returned, because what else holds "ann" inside a word was not all looked at.
+  A text query needs at least 2 characters in all, spaces not counted (`query_too_short`, also for a single letter), at
+  most 100, and no control or hidden characters. There is no relevance ranking and no cap on parts 0 and 1.
+  Folding is done once, in SQL (`contact_search_fold`: compatibility decomposition, lower case, combining marks removed,
+  `ł ø đ ı ß æ œ` spelled out, and the apostrophes `'` U+2018 U+2019 U+02BC U+FF07 removed), for the indexes and the
+  query alike: `İsmail`, `Müller`, `Straße` and `ＳＭＩＴＨ` are found by their plain forms, and "obrien", "o'brien" and
+  "o’brien" find one another. JavaScript never lower-cases a query. `%`, `_` and `\` are ordinary characters (no `LIKE`
+  is used). The cursor is opaque base64url of `{v, f, k}` (a fingerprint of the query and the position), validated in
+  TypeScript and again in SQL, and bound to its query; it is not signed, because the function derives the agency from the
+  session.
+- **Why a SECURITY DEFINER function.** Under row-level security the planner may use a condition to drive an index only if
+  its operator is `LEAKPROOF`; text functions and array containment are not, only a superuser may mark a function so, and
+  the migration owner is not one: as `tt_app`, none of the search indexes would be used. So
+  `app_contact_search(q, after, limit)` runs as the owner: `STABLE SECURITY DEFINER`, `search_path` pinned to
+  `pg_catalog, public, pg_temp`, `EXECUTE` for `tt_app` only. It takes no agency or user argument: the agency is
   `app.agency_id` of the transaction, and the caller must pass `internal_actor_access()` (an active member, or the explicit
-  read-only system actor; anyone else gets `forbidden`). Every statement filters `agency_id` and `deleted_at IS NULL`
-  itself, it returns only values from columns `tt_app` can already read (never the search document), it contains no write,
-  and it builds no SQL from its input. The search document is one generated column, `search_doc`; `search_key` (migration
-  `0018`) is the same text with field marks as spaces and every other non-alphanumeric removed, because `pg_trgm` treats all
-  punctuation as a word boundary, which made "starts a word" no more selective than a substring. The GIN index is
-  `(agency_id, search_key gin_trgm_ops)` (`btree_gin` for the agency column) and `search_doc` is what every match is finally
-  checked against. A malformed `app.user_id` or `app.agency_id` is `forbidden` (`internal_actor_access` answers NULL).
-- **Bounded text search (migration `0018`).** The first design tiered and sorted every match before the 10,000 cap, on every
-  page: 214 ms in CI for a term in every row. Now each tier is fetched on its own, in tier order, and fetching stops when
-  the cap is filled. A sample of the newest 1,000 contacts decides how: a tier that holds one row in ten or whose trigram
-  condition passes one in ten is walked newest first on `contacts_agency_created_id_idx` and stopped at the first rows
-  needed; any other is looked up through the trigram index (at most 30,000 verified rows, then a walk). The planner is not
-  trusted for this choice (its LIKE estimate ignores how common a term is); the decision changes speed, never the result.
-  Similarity is computed only for the 10,000 kept rows of tiers 0 to 2 and rows of tiers before the cursor's are not scored.
-  `tenancy-contacts-oracle` compares the whole paged output with a brute-force query.
-  Folding also applies NFKC (fullwidth `ＳＭＩＴＨ` is `smith`) and maps the apostrophes U+2018, U+2019, U+02BC and U+FF07 to
-  `'`, for the document and the query alike; "obrien" does not find "O'Brien" (accepted). A search has its own statement
-  timeout (`SEARCH_STATEMENT_TIMEOUT_MS`, 2 s); SQLSTATE 57014 becomes `search_timeout`, HTTP 503 with `Retry-After`. More than
-  five words is `too_many_terms`.
-- Measured on 200,000 contacts in one agency (plus 5,000 in another), function execution time as `EXPLAIN ANALYZE` (median
-  of 5), first page and a page 1,000 matches deep: phone or email prefix 3 to 19 ms; "com" (in every row) 72 / 71 ms; "ann"
-  103 / 96; "omp" 48 / 51; "company 49" 138 / 134; "example.test" 35 / 35; "company 4999" 36 / 34; "ex ex ex ex ex" 36 / 34;
-  "e x a m p" 29 / 32; "exa" 33 / 35; "ar" 42 / 46; ". . . . ." 102 / 105 (budget 200 ms; the 100 ms goal is missed by "ann",
-  "company 49" and ". . . . ." where the last tier must read every row of the agency; see `DEVELOPMENT_STATUS.md`).
-  `tenancy-contacts-scale` shows index use two ways: the building blocks are inlined `LANGUAGE sql` functions, so
-  `EXPLAIN` of them as the owner is the plan the function runs, and through the real function, as `tt_app`, the
-  transaction's scan counters (`pg_stat_get_xact_numscans`) show no sequential scan of `contacts`. The plain listing is
-  planned as `tt_app`: every node on `contacts` must be an index or bitmap scan and the keyset comparison an Index Cond.
+  read-only system actor; anyone else, or a malformed setting, gets `forbidden`). Every statement filters the agency and
+  `deleted_at IS NULL` itself (the indexes hold live rows only, and part 2 checks both again on each candidate), it
+  returns only columns `tt_app` can already read, it contains no write, and it builds no SQL from its input. It returns one
+  row: `items` (JSON), `next_cursor`, `partial`.
+- **Bounded work.** Every path of a search does an amount of work fixed by constants, not by the size of the agency or
+  the number of matches. Part 0: one range scan of at most `limit + 1` rows. Part 1: at most 2,000 index rows per call,
+  in chunks of 250 (the rows read and not returned are those already returned for an earlier field; when the 2,000 are
+  used up the page is returned short with a cursor that continues the scan). Part 2: the candidates come from a GIN index
+  over an array of keys, one per 3 characters of the folded text, each key prefixed with the agency id and one of 64
+  shards (the low bits of the contact id). A search probes the shards one after another and stops at 2,001 candidates;
+  each candidate is then checked against the words themselves. The one cost that still grows with the agency is the
+  probe: a bitmap index scan cannot stop early, so it reads one shard's entries for a key, that is 1/64 of the agency's
+  contacts that hold it (about 3,100 entries for a key in every one of 200,000 contacts). The range scans of parts 0 and
+  1 run in a function with `SET enable_bitmapscan/enable_seqscan/enable_sort = off`, so that "in index order, stopped by
+  the LIMIT" is not a cost-based choice: without it the planner was seen to switch to "collect every match, then sort"
+  when another agency's rows changed the table's statistics. PostgreSQL applies and restores a function's `SET` clause
+  itself.
+- **Tenant separation of the indexes.** All five search indexes are per agency: the btrees lead with `agency_id`, and
+  every key of the GIN index starts with the agency id, so no posting list is shared between agencies (a trigram index
+  `(agency_id, text gin_trgm_ops)` was rejected for this reason: its trigram lists are shared). The test "cross-tenant"
+  shows that a search of one agency fetches the same number of contacts, reads the same number of index entries and
+  touches the same number of buffers before and after another agency receives 50,000 matching contacts.
+- **Migration and locks.** `0020` creates the inlinable folding functions (no lock on `contacts`). `0021` builds the five
+  indexes with `CREATE INDEX CONCURRENTLY`, outside a transaction, one statement per `-- migrate:statement` part (the
+  runner sends each part alone; a failed file is run again and drops what an interrupted build left invalid). `0022`
+  switches the function and drops the generated columns `search_doc` and `search_key`, the trigram index, two btrees the
+  new design makes redundant and the old helper functions: catalog changes only. Measured on 206,000 contacts upgraded
+  from `0019`: `0021` about 17 s (15 s of it the key index) without blocking writes; `0022` 0.1 s, the only time
+  `ACCESS EXCLUSIVE` is held on `contacts`. Write cost of the new indexes, measured on 10,000-row inserts: about 100
+  microseconds a row more than a table without any search index (the trigram index of `0019` cost about 40).
+- **Measured** on 200,000 contacts in one agency (120,000 ordinary, 80,000 skewed: one first name, 50 companies, 70,000
+  sharing one `created_at`), 20 runs a query, as `tt_app` through the function, on the development machine. Parts 0 and
+  1 (`roofingco`, `roofing`, `ann`, `com`, `smith`, `company 49`, a phone or email prefix): p50 3 to 10 ms, max 14 ms.
+  Queries answered by part 2 over the budget (`example`, `example.test`, `oofingco`, `smith ann`, a 100-character query):
+  p50 41 to 50 ms, p95 44 to 60 ms, max 62 ms. Queries with no 3-character word (`49`, `- -`, `. . . . .`, `a b`,
+  `ex ex ex ex ex`): 2 to 3 ms. No match: 4 to 10 ms. The tests assert p95 under 200 ms per query, no sequential scan, at
+  most 4,300 contacts fetched, 12,000 index entries read and 9,000 buffers touched per call, for the first page and for
+  deep pages. 50 concurrent broad searches on a pool of 10 connections: about 0.25 s in total. A search has its own
+  statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`, 2 s): when the search statement itself is cancelled the answer is 503
+  `search_timeout`, without `Retry-After` (the same search would meet the same limit); a timeout of any other statement
+  stays `database_timeout`. `tenancy-contacts-oracle` compares the whole paged output of 240 generated queries on 5,000
+  contacts with a naive reference written in TypeScript. The plain listing is planned as `tt_app`: every node on
+  `contacts` must be an index scan and the keyset comparison an Index Cond.
 - Import: presigned upload to S3 -> `import_jobs` row + outbox -> worker streams the file, `COPY`s into a
   staging table, then `INSERT ... ON CONFLICT DO NOTHING`. The job records total, inserted, duplicate and invalid counts
   and keeps rejected rows with reasons. Storage is behind a `BlobStore` port (S3 in production, filesystem in tests).

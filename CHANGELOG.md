@@ -9,17 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Contacts (issue #8, M2a). Migrations `0015` and `0016`: the `contacts` table with forced row-level security and
+- Contacts (issue #8, M2a). Migrations `0016` and `0017`: the `contacts` table with forced row-level security and
   the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
   The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
   `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
   `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
-  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migration `0017`) is the
-  `SECURITY DEFINER` function `app_contact_search` over a generated search document with a trigram GIN index: substring and
-  mid-word matching, case folding in SQL, exact matches first, a total order with a keyset cursor, `query_too_short` under
-  2 characters, `truncated` past 10,000 text matches; phone and email prefixes use btree indexes. It is `POST
-.../contacts/search`, so what was typed never appears in a URL; `GET .../contacts` refuses `q`. Tested on 200,000 rows
-  (first page of the worst case about 160 ms). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migrations `0018` to `0022`) is the
+  `SECURITY DEFINER` function `app_contact_search`: phone, name, company and email matches that START with the query are
+  complete and served by btree indexes led by the agency; matches inside a word are best effort under a fixed budget of
+  2,000 candidates from a per-agency key index, and the answer says `partial` when that was not everything. Case and
+  accent folding in SQL, a keyset cursor, `query_too_short` under 2 characters. It is `POST .../contacts/search`, so what
+  was typed never appears in a URL; `GET .../contacts` refuses `q`. Both answer `{ items, next_cursor, partial }`. Tested
+  on 200,000 rows (worst query p95 about 60 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
   that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
@@ -177,7 +178,22 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
 
 ### Fixed
 
-- Fix round (F1-F8). Migration `0018`: the text search no longer ranks every match before the cap (the CI timing failure,
+- Contact search, tiered (migrations `0020` to `0022`). The search of the fix round below missed its budget on skewed
+  data and was not bounded (up to 600 ms for a term in 100,000 rows; 50 concurrent broad searches over 6 s). It is
+  replaced: exact and prefix matches are complete, substring matches are best effort within 2,000 candidates, and the
+  response has `partial` instead of `truncated` (the notice reads "Showing the best matches. Narrow your search to see
+  more."). Also: the flags come from the function's own columns, not from the first contact; indexes are built with
+  `CREATE INDEX CONCURRENTLY` (the migration runner now runs a no-transaction file one `-- migrate:statement` part at a
+  time) and the switch holds `ACCESS EXCLUSIVE` for about 0.1 s on 206,000 contacts, where `0019` rewrote the table for
+  about 35 s; the generated search columns, the trigram index and two redundant btrees are dropped; the fold helpers are
+  inlinable (no `SET` clause) and every prefix comparison and index is `COLLATE "C"`; `too_many_terms` counts distinct
+  words; apostrophes are dropped by the fold, so "obrien" finds "O'Brien"; full-width digits are a phone search;
+  `search_timeout` is only for the search statement and has no `Retry-After`; `dropped_fields` of a request line counts
+  what `logFields` dropped (it reported 1); a log message is checked for `@` and 7 digits before it is cut to 200
+  characters; the contacts routes answer other methods with the JSON 405. Breaking for API clients: `contacts`,
+  `hasMore`, `nextCursor`, `truncated` become `items`, `next_cursor`, `partial`.
+
+- Fix round (F1-F8). Migration `0019` (its search design is replaced by the entry above): the text search no longer ranks every match before the cap (the CI timing failure,
   214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
   recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
   `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed

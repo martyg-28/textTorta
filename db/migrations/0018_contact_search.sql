@@ -1,3 +1,7 @@
+-- SUPERSEDED: the search function and its helpers defined here are replaced by 0020 to 0022 (tiered search:
+-- complete prefix matches, best-effort substring matches, `partial`). This file is kept as applied history;
+-- what it says about ranking, tiers and the 10,000 cap describes this version only.
+--
 -- Contact search: ONE function the application role may call to search contacts, and the owner-only
 -- functions it is built from.
 --

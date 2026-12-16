@@ -1,3 +1,9 @@
+-- SUPERSEDED in part: the search design of this file (tiers fetched in order, a sample of the newest rows, the
+-- generated columns search_doc and search_key, the planner settings it switched by hand) is replaced by 0020
+-- to 0022, which also drop those columns. Its claim that work no longer grows with the matches did not hold on
+-- skewed data. What remains in force from this file: internal_actor_access() answering NULL for a malformed
+-- setting, and the error code too_many_terms.
+--
 -- Contact search, bounded: the work a text search does no longer grows with the number of matches, a
 -- malformed actor setting is `forbidden` instead of a cast error, search folds compatibility forms and
 -- typographic apostrophes, and a query of too many terms has its own error code.
