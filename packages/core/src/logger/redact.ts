@@ -8,13 +8,18 @@ const ISO_TIMESTAMP =
   '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?';
 // 13-digit epoch milliseconds (2001 to 2033), bare digits only.
 const EPOCH_MS = '(?<![\\d+])1\\d{12}(?!\\d)';
-// Separators inside a number: space, dot, brackets, hyphen, the dash-like characters U+2010 to U+2015 and U+2212
-// (minus), and slash.
-const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().\\-/\\u2010-\\u2015\\u2212]{5,18}\\d';
+// Separators inside a number: space, dot, brackets, hyphen, and the dash-like characters U+2010 to U+2015 and
+// U+2212 (minus). Not the slash: it separates dates (2026/12/16), CIDR blocks and path segments, and is not how
+// phone numbers are written.
+const PHONE = '(?:%2[Bb]|\\+)?\\(?\\d[\\d\\s().\\-\\u2010-\\u2015\\u2212]{5,18}\\d';
+// A dotted IPv4 address (octets 0 to 255), with an optional /prefix length (CIDR): 12 digits and dots would
+// otherwise read as a phone number.
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const IPV4 = `(?<![\\d.])${OCTET}(?:\\.${OCTET}){3}(?:/(?:3[0-2]|[12]?\\d))?(?![\\d.])`;
 
 // Alternation order matters: values that must pass through are consumed before the phone shape.
 const SCAN_RE = new RegExp(
-  `(?<uuid>${UUID})|(?<iso>${ISO_TIMESTAMP})|(?<epoch>${EPOCH_MS})|(?<phone>${PHONE})`,
+  `(?<uuid>${UUID})|(?<iso>${ISO_TIMESTAMP})|(?<epoch>${EPOCH_MS})|(?<ipv4>${IPV4})|(?<phone>${PHONE})`,
   'g',
 );
 

@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Log redaction no longer treats `/` as a phone separator, so slash dates with times, CIDR blocks and numeric paths
+  are not masked; a dotted IPv4 address (with or without a `/prefix`) is left alone too. Phone numbers written with
+  dashes, dots, spaces, brackets and the Unicode dash characters are still masked.
 - The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) refuse a database host that is not
   loopback while `TT_ENV` is unset, unless the URL passes the production TLS rule or `TT_ENV` is set explicitly to
   `development` or `test`.
