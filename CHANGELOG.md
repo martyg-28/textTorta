@@ -24,6 +24,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
 - `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+- Release audit report (`docs/audits/2026-12-16-release-audit.md`) and 310 audit tests: property-based, API
+  contract, concurrency and security attack tests, plus coverage and mutation tooling. No production code changed.
+- New look for the signed-out landing page: flat yellow, a logo component, a drawn phone with a sample message and
+  four steps. Fonts (Archivo, Silkscreen) are self-hosted through `next/font/local`; no third-party requests. The
+  page says plainly that the features it describes are in development: a status line under the headline, a
+  "How it will work - in development" label and a "Planned - in development" label on the costs section. Contact
+  upload, screening, sending, the shared inbox and the usage ledger are not built; live messaging is off, and no
+  price is stated ("Pricing is not set."). No other page is restyled.
 
 ### Changed
 
@@ -54,6 +62,12 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
   logger emits one `dropped_fields` per line and replaces a message that holds an `@` or 7 digits with `message_redacted`.
   `texttorta/no-console` and `texttorta/no-raw-output` also catch `globalThis.console`, aliases of `process` and
   `import { stdout } from 'node:process'`. New oracle test comparing the paged search with a brute-force query.
+- Landing page `?error=` handling: only the four known sign-in error codes produce a message. `__proto__`,
+  `constructor`, `toString`, `hasOwnProperty` and repeated `?error=a&error=b` no longer return a 500 or an empty alert
+  (own-property lookup instead of the prototype chain).
+- Landing page layout: the two-column hero switches on a container width measured in `em`, so enlarged text falls
+  back to the stacked layout instead of overlapping; the headline stays within its column; the phone's header line no
+  longer wraps at 320 px.
 - Review round 4 (H1-H6). A request path that cannot be percent-decoded (`/api/agencies/%zz`, `%ED%A0%80`,
   `/invite/%zz`, user and invite ids) is answered 400 by the proxy, with the security headers, instead of Next.js's
   bare 500; JSON body under `/api`, a plain page elsewhere, one structured log line.

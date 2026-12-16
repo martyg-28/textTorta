@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "stryker.vitest.config.ts"
+  },
+  "mutate": [
+    "packages/core/src/rbac/index.ts",
+    "packages/core/src/auth/session.ts",
+    "packages/core/src/auth/redirect.ts",
+    "packages/core/src/auth/csrf.ts",
+    "packages/core/src/auth/sealed.ts",
+    "packages/core/src/text.ts",
+    "apps/web/lib/path-check.ts",
+    "apps/web/lib/slug.ts"
+  ],
+  "reporters": ["clear-text", "json"],
+  "jsonReporter": {
+    "fileName": "node_modules/.stryker-report/report.json"
+  },
+  "tempDirName": ".stryker-tmp",
+  "coverageAnalysis": "off",
+  "concurrency": 4,
+  "timeoutMS": 20000,
+  "ignorePatterns": ["playwright-report", "test-results", "legacy", ".next", "**/.next/**"]
+}
