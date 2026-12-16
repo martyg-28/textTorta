@@ -44,8 +44,7 @@ async function walkList(team: Team, limit: number): Promise<Contact[][]> {
       ...(cursor === undefined ? {} : { cursor }),
       limit,
     });
-    pages.push(page.contacts);
-    expect(page.hasMore).toBe(page.nextCursor !== null);
+    pages.push(page.items);
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
   return pages;
@@ -61,8 +60,7 @@ async function walk(team: Team, q: string, limit: number): Promise<Contact[][]> 
       ...(cursor === undefined ? {} : { cursor }),
       limit,
     });
-    pages.push(page.contacts);
-    expect(page.hasMore).toBe(page.nextCursor !== null);
+    pages.push(page.items);
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
   return pages;
@@ -70,7 +68,7 @@ async function walk(team: Team, q: string, limit: number): Promise<Contact[][]> 
 
 const ids = (pages: Contact[][]): string[] => pages.flat().map((c) => c.id);
 const first = async (team: Team, q: string, limit = 50): Promise<Contact[]> =>
-  (await searchContacts(db, owner(team), { q, limit })).contacts;
+  (await searchContacts(db, owner(team), { q, limit })).items;
 const phones = async (team: Team, q: string): Promise<string[]> =>
   (await first(team, q)).map((c) => c.phone);
 
@@ -158,13 +156,13 @@ afterAll(async () => {
 });
 
 describe('M2a: listing and keyset pagination', () => {
-  it('lists newest first, 50 by default, with hasMore and no total', async () => {
+  it('lists newest first, 50 by default, with a cursor and no total', async () => {
     const page = await listContacts(db, owner(A));
-    expect(page.contacts).toHaveLength(50);
-    expect(page.hasMore).toBe(true);
+    expect(page.items).toHaveLength(50);
     expect(page.nextCursor).toEqual(expect.any(String));
-    expect(Object.keys(page).sort()).toEqual(['contacts', 'hasMore', 'nextCursor', 'truncated']);
-    const times = page.contacts.map((c) => c.createdAt.getTime());
+    expect(page.partial).toBe(false);
+    expect(Object.keys(page).sort()).toEqual(['items', 'nextCursor', 'partial']);
+    const times = page.items.map((c) => c.createdAt.getTime());
     expect(times).toEqual([...times].sort((a, b) => b - a));
   });
 
@@ -183,14 +181,13 @@ describe('M2a: listing and keyset pagination', () => {
       limit: 100,
       ...(last.nextCursor === null ? {} : { cursor: last.nextCursor }),
     });
-    expect(second.contacts).toHaveLength(20);
-    expect(second).toMatchObject({ hasMore: false, nextCursor: null });
+    expect(second.items).toHaveLength(20);
+    expect(second).toMatchObject({ nextCursor: null, partial: false });
     const empty = await makeTeam(db, t.ownerUrl, 'search-empty');
     expect(await listContacts(db, owner(empty))).toEqual({
-      contacts: [],
-      hasMore: false,
+      items: [],
       nextCursor: null,
-      truncated: false,
+      partial: false,
     });
   });
 
@@ -202,16 +199,16 @@ describe('M2a: listing and keyset pagination', () => {
     }
     const first = await listContacts(db, owner(x), { limit: 5 });
     const added = await createContact(db, owner(x), { phone: '+12125559999' });
-    const gone = first.contacts[0] as Contact;
+    const gone = first.items[0] as Contact;
     await deleteContact(db, owner(x), gone.id);
     const rest: Contact[] = [];
     let cursor = first.nextCursor;
     while (cursor !== null) {
       const page = await listContacts(db, owner(x), { limit: 5, cursor });
-      rest.push(...page.contacts);
+      rest.push(...page.items);
       cursor = page.nextCursor;
     }
-    const seen = [...first.contacts, ...rest].map((c) => c.id);
+    const seen = [...first.items, ...rest].map((c) => c.id);
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).not.toContain(added.id);
     expect(new Set(seen)).toEqual(new Set(made.map((c) => c.id)));
@@ -222,13 +219,13 @@ describe('M2a: listing and keyset pagination', () => {
     const a = await listContacts(db, owner(A), { limit: 10 });
     const ownIds = new Set((await walkList(A, 100)).flat().map((c) => c.id));
     const b = await listContacts(db, owner(B), { limit: 100 });
-    expect(b.contacts.every((c) => !ownIds.has(c.id))).toBe(true);
+    expect(b.items.every((c) => !ownIds.has(c.id))).toBe(true);
     // A's cursor, presented by B: structurally valid, and it only moves B around among B's own rows.
     const crossed = await listContacts(db, owner(B), {
       limit: 100,
       cursor: a.nextCursor as string,
     });
-    expect(crossed.contacts.every((c) => !ownIds.has(c.id))).toBe(true);
+    expect(crossed.items.every((c) => !ownIds.has(c.id))).toBe(true);
   });
 });
 
@@ -423,10 +420,18 @@ describe('K1: text search', () => {
       { phone: '+12125550405', company: 'backslash Inc' },
       { phone: '+12125550406', company: 'Plain Co' },
     ]);
-    expect(await phones(u, '0% pu')).toEqual(['+12125550401']);
+    expect(await phones(u, '00% pu')).toEqual(['+12125550401']);
+    // No word of 3 characters: only what STARTS with the query is searched, and the answer says so.
+    expect(await searchContacts(db, owner(u), { q: '0% pu' })).toEqual({
+      items: [],
+      nextCursor: null,
+      partial: true,
+    });
+    expect(await phones(u, '100% pu')).toEqual(['+12125550401']);
     expect(await phones(u, '%%')).toEqual([]);
     expect(await phones(u, 'a_b')).toEqual(['+12125550402']);
-    expect(await phones(u, '_b')).toEqual(['+12125550402']);
+    expect(await phones(u, '_b sup')).toEqual(['+12125550402']);
+    expect(await phones(u, 'a_')).toEqual(['+12125550402']);
     expect(await phones(u, 'k\\s')).toEqual(['+12125550404']);
   });
 });
@@ -525,9 +530,11 @@ describe('K1: ranking and complete paging', () => {
       ),
     );
     const page = await searchContacts(db, owner(x), { q: 'ann', limit: 10 });
-    expect(page.contacts[0]?.phone).toBe('+13105550100');
-    expect(page.truncated).toBe(false);
-    expect(page.hasMore).toBe(true);
+    expect(page.items[0]?.phone).toBe('+13105550100');
+    // More than 2,000 contacts hold "ann", so the part that looks inside words was cut short and says so; the
+    // contacts that START with it are all there (next test).
+    expect(page.partial).toBe(true);
+    expect(page.nextCursor).not.toBeNull();
   }, 60_000);
 
   it('pages a 7,000-row result: every row exactly once, in a stable order', async () => {
@@ -541,26 +548,44 @@ describe('K1: ranking and complete paging', () => {
     expect(ids(await walk(x, 'pagename', 37))).toEqual(all);
   }, 120_000);
 
-  it('truncated: the best 10,000 (ordered before the cap) are paged, and it says so', async () => {
+  it('partial: every contact that starts with the query is paged however many there are; inside words the search stops at 2,000 candidates and says so', async () => {
     const x = await makeTeam(db, t.ownerUrl, 'search-cap');
     await fill(x, 10_050, 'Capname');
     const firstPage = await searchContacts(db, owner(x), { q: 'capname', limit: 100 });
-    expect(firstPage.truncated).toBe(true);
+    expect(firstPage.partial).toBe(true);
+    // Complete: all 10,050 start with "capname" and every one is returned exactly once.
     const all = ids(await walk(x, 'capname', 100));
-    expect(all).toHaveLength(10_000);
-    expect(new Set(all).size).toBe(10_000);
-    // The 50 oldest contacts (n = 10,001 ... 10,050) are the ones left out.
-    const left = await withClient(t.ownerUrl, (c) =>
-      c.query<{ id: string }>(
-        `select id from contacts where agency_id = $1 order by created_at asc, id limit 50`,
-        [x.agencyId],
-      ),
-    );
-    const inList = new Set(all);
-    expect(left.rows.every((r) => !inList.has(r.id))).toBe(true);
-    // A search under the cap is not truncated.
-    expect((await searchContacts(db, owner(x), { q: 'capname1', limit: 100 })).truncated).toBe(
-      false,
+    expect(all).toHaveLength(10_050);
+    expect(new Set(all).size).toBe(10_050);
+    // Under the budget (1 + 10 + 100 + 1,000 + 51 contacts hold "capname1"): complete and not partial.
+    const under = await searchContacts(db, owner(x), { q: 'capname1', limit: 100 });
+    expect(under.partial).toBe(false);
+    expect(ids(await walk(x, 'capname1', 100))).toHaveLength(1162);
+    // Inside a word, over the budget: at most 2,000 are looked at, every one returned does match, none
+    // twice, newest first, and every page says partial.
+    const inside: Contact[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await searchContacts(db, owner(x), {
+        q: 'apname',
+        limit: 100,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      expect(page.partial).toBe(true);
+      inside.push(...page.items);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    expect(inside.length).toBeGreaterThan(0);
+    expect(inside.length).toBeLessThanOrEqual(2001);
+    expect(new Set(inside.map((c) => c.id)).size).toBe(inside.length);
+    expect(inside.every((c) => c.firstName?.toLowerCase().includes('apname'))).toBe(true);
+    const times = inside.map((c) => c.createdAt.getTime());
+    expect(times).toEqual([...times].sort((p, q) => q - p));
+    // Inside a word, under the budget: complete.
+    const few = await searchContacts(db, owner(x), { q: 'apname1004', limit: 100 });
+    expect(few.partial).toBe(false);
+    expect(few.items.map((c) => c.firstName).sort()).toEqual(
+      ['Capname1004', ...Array.from({ length: 10 }, (_, i) => `Capname1004${i}`)].sort(),
     );
   }, 240_000);
 
@@ -581,7 +606,18 @@ describe('K1: ranking and complete paging', () => {
 
 describe('K1: the search function and who may call it', () => {
   const call = (c: import('pg').Client, q = 'filler') =>
-    c.query('select * from app_contact_search($1, null, 50)', [q]);
+    c.query<{ items: { id: string }[]; next_cursor: unknown; partial: boolean }>(
+      'select * from app_contact_search($1, null, 50)',
+      [q],
+    );
+  /** The contacts of the first page of a direct call. */
+  const itemsOf = async (c: import('pg').Client, q: string, limit: number) =>
+    (
+      await c.query<{ items: { id: string }[] }>(
+        'select items from app_contact_search($1, null, $2)',
+        [q, limit],
+      )
+    ).rows[0]?.items ?? [];
 
   it('has the required shape: STABLE, SECURITY DEFINER, pinned search_path, EXECUTE for tt_app only', async () => {
     await withClient(t.ownerUrl, async (c) => {
@@ -636,7 +672,11 @@ describe('K1: the search function and who may call it', () => {
     const outsider = B.owner.userId;
     const stranger = '00000000-0000-4000-8000-000000000000';
     await inTxAs(t.appUrl, A.agencyId, A.agent.userId, async (c) => {
-      expect((await call(c)).rowCount).toBe(50);
+      const result = await call(c);
+      // One row whatever is found: the page and the two facts about the whole result.
+      expect(result.rows).toHaveLength(1);
+      expect(Object.keys(result.rows[0] ?? {})).toEqual(['items', 'next_cursor', 'partial']);
+      expect(result.rows[0]?.items).toHaveLength(50);
     });
     for (const user of [gone.userId, outsider, stranger]) {
       await inTxAs(t.appUrl, A.agencyId, user, async (c) => {
@@ -663,10 +703,7 @@ describe('K1: the search function and who may call it', () => {
 
   it('cannot read another agency: B’s member in B sees only B, and a cursor naming A’s row leads nowhere', async () => {
     await inTxAs(t.appUrl, B.agencyId, B.owner.userId, async (c) => {
-      const { rows } = await c.query<{ id: string }>(
-        'select * from app_contact_search($1, null, 100)',
-        ['filler'],
-      );
+      const rows = await itemsOf(c, 'filler', 100);
       expect(rows).toHaveLength(30);
       const aIds = new Set(ids(await walkList(A, 100)));
       expect(rows.some((r) => aIds.has(r.id))).toBe(false);
@@ -689,19 +726,13 @@ describe('K1: the search function and who may call it', () => {
         await fn(c);
       });
     await sys(A.agencyId, async (c) => {
-      const { rows } = await c.query<{ id: string }>(
-        'select * from app_contact_search($1, null, 100)',
-        ['filler'],
-      );
+      const rows = await itemsOf(c, 'filler', 100);
       expect(rows).toHaveLength(100);
       const aIds = new Set(ids(await walkList(A, 100)));
       expect(rows.every((r) => aIds.has(r.id))).toBe(true);
     });
     await sys(B.agencyId, async (c) => {
-      const { rows } = await c.query<{ id: string }>(
-        'select * from app_contact_search($1, null, 100)',
-        ['filler'],
-      );
+      const rows = await itemsOf(c, 'filler', 100);
       expect(rows).toHaveLength(30);
     });
     // No writes: the marker grants read access only.
@@ -725,19 +756,17 @@ describe('K1: the search function and who may call it', () => {
     });
   });
 
-  it('the application role cannot read the search document directly', async () => {
+  it('the application role cannot call the internal search functions', async () => {
     await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
-      expect(await pgError(c.query('select search_doc from contacts limit 1'))).toMatchObject({
-        code: '42501',
-      });
-    });
-  });
-
-  it('the application role cannot read the search key directly either', async () => {
-    await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
-      expect(await pgError(c.query('select search_key from contacts limit 1'))).toMatchObject({
-        code: '42501',
-      });
+      for (const sql of [
+        `select * from internal_contact_search_scan('${A.agencyId}', 0, 'a', 'b', 'a', '${A.agencyId}', 10)`,
+        `select * from internal_contact_search_substring('${A.agencyId}', array['fil'], array['fil'], 'fil', null, null, null, 10, 10)`,
+        `select internal_contact_search_keys('${A.agencyId}', 0, array['fil'])`,
+      ]) {
+        await c.query('savepoint s');
+        expect(await pgError(c.query(sql)), sql).toMatchObject({ code: '42501' });
+        await c.query('rollback to savepoint s');
+      }
     });
   });
 
@@ -750,27 +779,47 @@ describe('K1: the search function and who may call it', () => {
       for (const gone of ['search_name', 'first_lc', 'last_lc', 'company_lc']) {
         expect(names, gone).not.toContain(gone);
       }
-      expect(names).toContain('search_doc');
-      expect(names).toContain('search_key');
+      // The generated search columns of the earlier designs are gone too: the indexes are on expressions.
+      expect(names).not.toContain('search_doc');
+      expect(names).not.toContain('search_key');
       const idx = await c.query<{ indexname: string; indexdef: string }>(
         `select indexname, indexdef from pg_indexes where tablename = 'contacts' order by 1`,
       );
       const byName = new Map(idx.rows.map((r) => [r.indexname, r.indexdef]));
       expect([...byName.keys()].sort()).toEqual(
         [
-          'contacts_agency_created_id_idx',
           'contacts_agency_created_idx',
           'contacts_agency_id_idx',
           'contacts_agency_phone_key',
           'contacts_created_by_idx',
           'contacts_deleted_at_idx',
-          'contacts_email_idx',
           'contacts_pkey',
-          'contacts_search_idx',
+          'contacts_search_company_idx',
+          'contacts_search_email_idx',
+          'contacts_search_grams_idx',
+          'contacts_search_last_idx',
+          'contacts_search_name_idx',
         ].sort(),
       );
       expect(byName.get('contacts_agency_phone_key')).toMatch(/text_pattern_ops/);
-      expect(byName.get('contacts_search_idx')).toMatch(/gin .*gin_trgm_ops/);
+      // Fix 8 and the tenant rule: every search btree leads with the agency, compares in the "C" collation
+      // and holds live rows only; the substring index is a GIN whose every key carries the agency.
+      for (const name of ['name', 'last', 'company', 'email']) {
+        const def = byName.get(`contacts_search_${name}_idx`) ?? '';
+        expect(def, name).toMatch(
+          /USING btree \(agency_id, .*COLLATE "C".*, id\) WHERE \(*deleted_at IS NULL/,
+        );
+      }
+      const grams = byName.get('contacts_search_grams_idx') ?? '';
+      expect(grams).toMatch(
+        /USING gin \(.*contact_search_tag\(agency_id, contact_search_shard\(id\)\).*COLLATE "C"/,
+      );
+      expect(grams).toMatch(/WHERE \(deleted_at IS NULL\)/);
+      expect(grams).not.toMatch(/gin_trgm_ops/);
+      const valid = await c.query<{ n: number }>(
+        `select count(*)::int as n from pg_index where indrelid = 'contacts'::regclass and not indisvalid`,
+      );
+      expect(valid.rows[0]?.n).toBe(0);
     });
   });
 });

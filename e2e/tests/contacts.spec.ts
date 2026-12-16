@@ -80,6 +80,16 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   await expect(owner.getByTestId('contact-row')).toHaveCount(1);
   await expect(owner.getByTestId('contact-row')).toContainText('Grace');
   expect(owner.url()).not.toContain('opper');
+  await expect(owner.getByTestId('contacts-partial')).toHaveCount(0);
+  // Two letters: the names that start with them are found, the search inside words is skipped, and the page
+  // says so in plain words.
+  await owner.getByLabel('Search by name, phone or email').fill('gr');
+  await owner.getByRole('button', { name: 'Search' }).click();
+  await expect(owner.getByTestId('contact-row')).toHaveCount(1);
+  await expect(owner.getByTestId('contact-row')).toContainText('Grace');
+  await expect(owner.getByTestId('contacts-partial')).toHaveText(
+    'Showing the best matches. Narrow your search to see more.',
+  );
   // One character is too short: the message is shown.
   await owner.getByLabel('Search by name, phone or email').fill('g');
   await owner.getByRole('button', { name: 'Search' }).click();

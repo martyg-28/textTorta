@@ -1,5 +1,11 @@
 import { deleteContact, getContact, updateContact } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../../lib/http';
 import { contactJson } from '../../../../../../lib/contacts';
 import { updateContactSchema } from '../../../../../../lib/schemas';
 
@@ -47,3 +53,6 @@ export const DELETE = authedRoute<Params>(
     return new Response(null, { status: 204 });
   },
 );
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, HEAD, OPTIONS } = unsupportedMethods(ROUTE, ['GET', 'PATCH', 'DELETE']);

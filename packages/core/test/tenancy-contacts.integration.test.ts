@@ -302,9 +302,9 @@ describe('M2a: contacts are isolated between agencies (C1)', () => {
 describe('M2a: only owners and admins may write contacts (C2)', () => {
   it('an agent can read and search but not create, update or delete: refused by the service and by the SQL functions', async () => {
     const a = agent(A);
-    expect((await listContacts(db, a)).contacts.length).toBeGreaterThan(0);
+    expect((await listContacts(db, a)).items.length).toBeGreaterThan(0);
     expect((await getContact(db, a, aContact)).phone).toBe(PHONE_A);
-    expect((await searchContacts(db, a, { q: 'lovelace' })).contacts.map((c) => c.id)).toEqual([
+    expect((await searchContacts(db, a, { q: 'lovelace' })).items.map((c) => c.id)).toEqual([
       aContact,
     ]);
     expect(await code(createContact(db, a, { phone: '+12125550160' }))).toBe('forbidden');
@@ -368,8 +368,8 @@ describe('M2a: only owners and admins may write contacts (C2)', () => {
     expect(await code(updateContact(db, who, bContact, { firstName: 'x' }))).toBe('not_found');
     expect(await code(deleteContact(db, who, bContact))).toBe('not_found');
     expect((await getContact(db, owner(B), bContact)).firstName).toBe('Bob');
-    expect((await searchContacts(db, who, { q: PHONE_B })).contacts).toEqual([]);
-    expect((await searchContacts(db, who, { q: 'bob' })).contacts).toEqual([]);
+    expect((await searchContacts(db, who, { q: PHONE_B })).items).toEqual([]);
+    expect((await searchContacts(db, who, { q: 'bob' })).items).toEqual([]);
   });
 });
 
@@ -432,11 +432,11 @@ describe('M2a: phone numbers are unique per agency (C5)', () => {
     await deleteContact(db, owner(A), first.id);
     expect(await code(deleteContact(db, owner(A), first.id))).toBe('not_found');
     expect(await code(updateContact(db, owner(A), first.id, { firstName: 'x' }))).toBe('not_found');
-    expect((await searchContacts(db, owner(A), { q: phone })).contacts).toEqual([]);
+    expect((await searchContacts(db, owner(A), { q: phone })).items).toEqual([]);
     const again = await createContact(db, owner(A), { phone, firstName: 'New' });
     expect(again.id).not.toBe(first.id);
     expect(
-      (await searchContacts(db, owner(A), { q: phone })).contacts.map((c) => c.firstName),
+      (await searchContacts(db, owner(A), { q: phone })).items.map((c) => c.firstName),
     ).toEqual(['New']);
     const row = await withClient(t.ownerUrl, (c) =>
       c.query(
@@ -710,8 +710,6 @@ describe('M2a: audit and shape', () => {
       'created_at',
       'updated_at',
       'deleted_at',
-      'search_doc',
-      'search_key',
     ]);
     expect(
       cols.filter((n) => /consent|opt|messag|subscri|status|eligib|dnc|suppress/i.test(n)),
@@ -730,23 +728,26 @@ describe('M2a: audit and shape', () => {
     );
     const defs = Object.fromEntries(idx.map((i) => [i.indexname, i.indexdef.replace(/\s+/g, ' ')]));
     expect(Object.keys(defs).sort()).toEqual([
-      'contacts_agency_created_id_idx',
       'contacts_agency_created_idx',
       'contacts_agency_id_idx',
       'contacts_agency_phone_key',
       'contacts_created_by_idx',
       'contacts_deleted_at_idx',
-      'contacts_email_idx',
       'contacts_pkey',
-      'contacts_search_idx',
+      'contacts_search_company_idx',
+      'contacts_search_email_idx',
+      'contacts_search_grams_idx',
+      'contacts_search_last_idx',
+      'contacts_search_name_idx',
     ]);
     expect(defs.contacts_agency_phone_key).toMatch(
       /UNIQUE INDEX .*\(agency_id, phone_e164 text_pattern_ops\) WHERE \(deleted_at IS NULL\)/,
     );
-    expect(defs.contacts_email_idx).toMatch(/\(agency_id, email text_pattern_ops, id\)/);
+    expect(defs.contacts_search_email_idx).toMatch(
+      /\(agency_id, \(*contact_search_prefix\(email\) COLLATE "C"\)*, id\) WHERE \(\(deleted_at IS NULL\) AND \(email IS NOT NULL\)\)/,
+    );
     expect(defs.contacts_agency_created_idx).toMatch(/\(agency_id, created_at DESC, id DESC\)/);
-    expect(defs.contacts_search_idx).toMatch(/USING gin \(agency_id, search_key gin_trgm_ops\)/);
-    expect(defs.contacts_agency_created_id_idx).toMatch(/\(agency_id, created_at DESC, id\)/);
+    expect(defs.contacts_search_grams_idx).toMatch(/USING gin \(.*contact_search_grams\(/);
   });
 });
 

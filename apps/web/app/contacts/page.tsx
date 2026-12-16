@@ -39,10 +39,9 @@ export default async function ContactsPage() {
         canWrite={can(active.role, 'contact.write')}
         regions={[...US_REGIONS]}
         initial={{
-          contacts: page.contacts.map(contactJson),
-          hasMore: page.hasMore,
-          nextCursor: page.nextCursor,
-          truncated: page.truncated,
+          items: page.items.map(contactJson),
+          next_cursor: page.nextCursor,
+          partial: page.partial,
         }}
       />
     </Shell>

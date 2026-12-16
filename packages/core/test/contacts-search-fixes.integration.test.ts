@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDatabase, DomainError, searchContacts, type Database } from '../src';
+import { StatementTimeoutError } from '../src/db/errors';
 import { migrate } from '../src/migrate';
 import {
   cleanupTestResources,
@@ -60,7 +61,7 @@ async function seed(
 }
 
 const found = async (team: Team, q: string): Promise<string[]> =>
-  (await searchContacts(db, owner(team), { q })).contacts.map((c) => c.phone);
+  (await searchContacts(db, owner(team), { q })).items.map((c) => c.phone);
 
 describe('F2: a search that runs past its own short timeout', () => {
   it('F2: a cancelled search is DomainError search_timeout, with no partial data', async () => {
@@ -76,7 +77,9 @@ describe('F2: a search that runs past its own short timeout', () => {
     );
     let failure: unknown;
     try {
-      await searchContacts(db, owner(team), { q: 'zed' }, { statementTimeoutMs: 1 });
+      // 5 ms: the statements that open the transaction take a fraction of a millisecond, the search of
+      // 30,000 matches some tens (it checks 2,000 candidates), so it is the search that is cancelled.
+      await searchContacts(db, owner(team), { q: 'zed' }, { statementTimeoutMs: 5 });
     } catch (error) {
       failure = error;
     }
@@ -84,11 +87,23 @@ describe('F2: a search that runs past its own short timeout', () => {
     expect((failure as DomainError).code).toBe('search_timeout');
     // The same search with the default budget works and the pool is still usable.
     const page = await searchContacts(db, owner(team), { q: 'zed', limit: 5 });
-    expect(page.contacts).toHaveLength(5);
+    expect(page.items).toHaveLength(5);
   });
 
   it('F2: other failures of a search are not turned into search_timeout', async () => {
     expect(await code(searchContacts(db, owner(A), { q: 'x' }))).toBe('query_too_short');
+  });
+
+  it('fix 3: a timeout of another statement of the transaction stays database_timeout, not search_timeout', async () => {
+    // The transaction itself (its set-up statements, its COMMIT) reports the timeout: the search did not.
+    const timedOutElsewhere = {
+      withTenantRetry: () => Promise.reject(new StatementTimeoutError()),
+    } as unknown as Database;
+    const failure: unknown = await searchContacts(timedOutElsewhere, owner(A), {
+      q: 'smith',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(StatementTimeoutError);
+    expect(failure).not.toBeInstanceOf(DomainError);
   });
 });
 
@@ -100,6 +115,17 @@ describe('F8: more than five words', () => {
     expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee' }))).toBe('ok');
     // Repeated words count once, as before.
     expect(await code(searchContacts(db, owner(A), { q: 'aa aa aa aa aa' }))).toBe('ok');
+  });
+
+  it('fix 4: the limit of five applies to the DISTINCT words, so repeats beyond five are accepted', async () => {
+    expect(await code(searchContacts(db, owner(A), { q: 'aa aa aa aa aa aa aa' }))).toBe('ok');
+    expect(await code(searchContacts(db, owner(A), { q: 'ex ex ex ex ex ex bb cc dd ee' }))).toBe(
+      'ok',
+    );
+    expect(await code(searchContacts(db, owner(A), { q: '. . . . . . .' }))).toBe('ok');
+    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee aa ff' }))).toBe(
+      'too_many_terms',
+    );
   });
 });
 
@@ -149,7 +175,7 @@ describe('F7: a malformed context is forbidden, never a raw cast error', () => {
       A.agencyId,
       async (c) => {
         const r = await c.query('select * from app_contact_search($1, null, 10)', ['smith']);
-        expect(r.rows).toEqual([]);
+        expect(r.rows).toEqual([{ items: [], next_cursor: null, partial: false }]);
       },
       A.owner.userId,
     );
@@ -157,12 +183,17 @@ describe('F7: a malformed context is forbidden, never a raw cast error', () => {
 });
 
 describe('F6: typographic apostrophes and full-width letters fold', () => {
-  it('F6: the fold function maps each apostrophe to ASCII, applies NFKC and keeps the old folds', async () => {
+  it('F6: the fold function drops every apostrophe, applies the compatibility forms and keeps the old folds', async () => {
     const cases: [string, string][] = [
-      ['O’Brien', "o'brien"],
-      ['O‘Brien', "o'brien"],
-      ['OʼBrien', "o'brien"],
-      ['O＇Brien', "o'brien"],
+      ['O’Brien', 'obrien'],
+      ['O‘Brien', 'obrien'],
+      ['OʼBrien', 'obrien'],
+      ['O＇Brien', 'obrien'],
+      ["O'Brien", 'obrien'],
+      ['OBrien', 'obrien'],
+      ['Œuvre Æther', 'oeuvre aether'],
+      ['ﬁnch', 'finch'],
+      ['Zoë Ångström', 'zoe angstrom'],
       ['ＳＭＩＴＨ', 'smith'],
       ['İstanbul', 'istanbul'],
       ['ırmak', 'irmak'],
@@ -172,13 +203,13 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     ];
     await withClient(t.ownerUrl, async (c) => {
       for (const [input, want] of cases) {
-        const r = await c.query<{ f: string }>('select contact_fold($1) as f', [input]);
+        const r = await c.query<{ f: string }>('select contact_search_fold($1) as f', [input]);
         expect(r.rows[0]?.f, JSON.stringify(input)).toBe(want);
       }
     });
   });
 
-  it("F6: a curly apostrophe finds a straight one and the reverse; obrien does not find O'Brien (accepted)", async () => {
+  it('F6: a curly apostrophe finds a straight one and the reverse, and so does no apostrophe at all (fix 9)', async () => {
     const team = await makeTeam(db, t.ownerUrl, 'fixes-fold');
     await seed(team, [
       { phone: '+12125550101', last: 'O’Hara' },
@@ -191,22 +222,62 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
     expect(await found(team, 'o＇neil')).toEqual(['+12125550102']);
     expect((await found(team, 'smith')).sort()).toEqual(['+12125550103', '+12125550104']);
     expect((await found(team, 'ＳＭＩＴＨ')).sort()).toEqual(['+12125550103', '+12125550104']);
-    // Accepted limit: the apostrophe is not dropped, so "ohara" is not a prefix of "o'hara".
-    expect(await found(team, 'ohara')).toEqual([]);
+    // Fix 9: the apostrophe is dropped on both sides, so every spelling finds every other.
+    expect(await found(team, 'ohara')).toEqual(['+12125550101']);
+    expect(await found(team, 'OHARA')).toEqual(['+12125550101']);
+    await seed(team, [
+      { phone: '+12125550105', last: 'OBrien' },
+      { phone: '+12125550106', last: "O'Brien" },
+      { phone: '+12125550107', last: 'O’Brien' },
+    ]);
+    const all = ['+12125550105', '+12125550106', '+12125550107'];
+    for (const q of ['obrien', "o'brien", 'o’brien', 'O＇BRIEN', "o'bri", 'obri']) {
+      expect((await found(team, q)).sort(), q).toEqual(all);
+    }
+    // Inside a word too (the best-effort part): "brien" is in all three.
+    expect((await found(team, 'brien')).sort()).toEqual(all);
   });
 
-  it('F6: migrating 0017 to 0018 refolds rows that were already stored, so they are found', async () => {
+  it('fix 9: full-width digits and brackets are a phone search, like the ASCII ones', async () => {
+    const team = await makeTeam(db, t.ownerUrl, 'fixes-fullwidth');
+    await seed(team, [
+      { phone: '+12125550111', last: 'Digits' },
+      { phone: '+12125550112', company: 'Unit 212555' },
+      { phone: '+14155550113', last: 'Other' },
+    ]);
+    for (const q of [
+      '212555',
+      '２１２５５５',
+      '（２１２）５５５',
+      '(212) 555',
+      '+1 212 555',
+      '＋１　２１２　５５５',
+    ]) {
+      // The two numbers that start with it, in number order; the company that holds the digits is one of them.
+      expect(await found(team, q), q).toEqual(['+12125550111', '+12125550112']);
+    }
+    expect(await found(team, '２１２５５５０１１１')).toEqual(['+12125550111']);
+    // Fewer than 7 digits also search the text: "212555" inside a company of a contact with another number.
+    await seed(team, [{ phone: '+14155550114', company: 'Suite ２１２５５５' }]);
+    expect(await found(team, '２１２５５５')).toEqual([
+      '+12125550111',
+      '+12125550112',
+      '+14155550114',
+    ]);
+  });
+
+  it('upgrade: migrating a populated database from the bounded search to the tiered search keeps every contact findable', async () => {
     const src = path.resolve(__dirname, '../../../db/migrations');
     const dir = await mkdtemp(path.join(tmpdir(), 'tt-mig15-'));
     dirs.push(dir);
     await mkdir(dir, { recursive: true });
-    for (const f of (await readdir(src)).filter((n) => n < '0018')) {
+    for (const f of (await readdir(src)).filter((n) => n < '0019')) {
       await copyFile(path.join(src, f), path.join(dir, f));
     }
     const mig = await createTestDatabase();
     dbs.push(mig);
     const first = await migrate({ databaseUrl: mig.url, dir });
-    expect(first.applied.at(-1)).toBe('0017_contact_search.sql');
+    expect(first.applied.at(-1)).toBe('0018_contact_search_bounded.sql');
     const ids = await withClient(mig.url, async (c) => {
       const u = await c.query<{ id: string }>(
         `insert into users (auth_subject, email) values ('sub-f6', 'f6@example.test') returning id`,
@@ -239,9 +310,14 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
       await c.query('rollback');
       return r.rowCount;
     }).catch(() => -1);
-    expect(before).toBe(1);
+    // The search before the upgrade (one row per contact) finds both spellings.
+    expect(before).toBe(2);
     const second = await migrate({ databaseUrl: mig.url, dir: src });
-    expect(second.applied).toEqual(['0018_contact_search_bounded.sql']);
+    expect(second.applied).toEqual([
+      '0019_contact_search_keys.sql',
+      '0020_contact_search_indexes.sql',
+      '0021_contact_search_tiered.sql',
+    ]);
     const after = await withClient(mig.url, async (c) => {
       await c.query('begin');
       await c.query(
@@ -249,13 +325,36 @@ describe('F6: typographic apostrophes and full-width letters fold', () => {
         [ids.agency, ids.user],
       );
       const out: Record<string, number> = {};
-      for (const q of ["o'hara", 'smith']) {
-        const r = await c.query('select * from app_contact_search($1, null, 10)', [q]);
-        out[q] = r.rowCount ?? 0;
+      for (const q of ["o'hara", 'ohara', 'smith', 'mit', '212555']) {
+        const r = await c.query<{ n: number }>(
+          'select jsonb_array_length(items) as n from app_contact_search($1, null, 10)',
+          [q],
+        );
+        out[q] = r.rows[0]?.n ?? -1;
       }
       await c.query('rollback');
       return out;
     });
-    expect(after).toEqual({ "o'hara": 1, smith: 2 });
+    expect(after).toEqual({ "o'hara": 1, ohara: 1, smith: 2, mit: 2, '212555': 3 });
+    // A contact written after the upgrade is indexed by the new indexes and found by prefix and by substring.
+    const fresh = await withClient(mig.url, async (c) => {
+      await c.query(
+        `insert into contacts (agency_id, phone_e164, last_name, source, created_by)
+         values ($1, '+12125550209', 'Smithers', 'manual', $2)`,
+        [ids.agency, ids.user],
+      );
+      await c.query('begin');
+      await c.query(
+        "select set_config('app.agency_id', $1, true), set_config('app.user_id', $2, true)",
+        [ids.agency, ids.user],
+      );
+      const r = await c.query<{ a: number; b: number }>(
+        `select (select jsonb_array_length(items) from app_contact_search('smith', null, 10)) as a,
+                (select jsonb_array_length(items) from app_contact_search('ithers', null, 10)) as b`,
+      );
+      await c.query('rollback');
+      return r.rows[0];
+    });
+    expect(fresh).toEqual({ a: 3, b: 1 });
   });
 });

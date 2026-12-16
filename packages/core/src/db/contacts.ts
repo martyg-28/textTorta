@@ -37,6 +37,12 @@ interface ContactDbRow {
   created_key: string;
 }
 
+/** A contact inside the `items` JSON of app_contact_search: timestamps are text (UTC, microseconds). */
+type SearchItemRow = Omit<ContactDbRow, 'created_at' | 'updated_at' | 'created_key'> & {
+  created_at: string;
+  updated_at: string;
+};
+
 const COLUMNS = `c.id, c.phone_e164, c.first_name, c.last_name, c.email, c.company, c.region, c.source,
   c.created_by, c.created_at, c.updated_at,
   to_char(c.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_key`;
@@ -110,12 +116,12 @@ export const contacts = {
     const last = page.at(-1);
     const nextCursor =
       hasMore && last !== undefined ? encodeListCursor(last.created_key, last.id) : null;
-    return { contacts: page.map(toContact), hasMore, nextCursor, truncated: false };
+    return { items: page.map(toContact), nextCursor, partial: false };
   },
 
   /**
    * One page of a search, through app_contact_search (which derives the agency from the session and does
-   * the matching and ranking; docs/ARCHITECTURE.md section 6). `q` is passed as it was typed.
+   * the matching and ordering; docs/ARCHITECTURE.md section 6). `q` is passed as it was typed.
    */
   async search(
     client: TenantClient,
@@ -124,19 +130,30 @@ export const contacts = {
     limit: number,
   ): Promise<ContactPage> {
     const after = cursor === undefined ? null : JSON.stringify(decodeCursor(q, cursor));
-    const { rows } = await client.query<ContactDbRow & { key: unknown; truncated: boolean }>(
-      'select * from app_contact_search($1, $2::jsonb, $3)',
-      [q, after, limit + 1],
-    );
-    const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit);
-    const last = page.at(-1);
-    const nextCursor = hasMore && last !== undefined ? encodeCursor(q, last.key) : null;
+    // The function answers with ONE row: the page, the cursor of the next one and the flag, each a column
+    // of its own, so nothing about the whole result is read off a contact.
+    const { rows } = await client.query<{
+      items: SearchItemRow[];
+      next_cursor: unknown;
+      partial: boolean;
+    }>('select items, next_cursor, partial from app_contact_search($1, $2::jsonb, $3)', [
+      q,
+      after,
+      limit,
+    ]);
+    const result = rows[0];
+    if (result === undefined) throw new Error('app_contact_search returned no row');
     return {
-      contacts: page.map(toContact),
-      hasMore,
-      nextCursor,
-      truncated: rows[0]?.truncated ?? false,
+      items: result.items.map((r) =>
+        toContact({
+          ...r,
+          created_at: new Date(r.created_at),
+          updated_at: new Date(r.updated_at),
+          created_key: r.created_at,
+        }),
+      ),
+      nextCursor: result.next_cursor === null ? null : encodeCursor(q, result.next_cursor),
+      partial: result.partial,
     };
   },
 

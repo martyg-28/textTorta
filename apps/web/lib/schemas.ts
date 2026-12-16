@@ -130,7 +130,7 @@ export function parseListQuery(url: string): z.output<typeof listContactsQuerySc
   throw bad(
     field === 'limit'
       ? 'limit must be a whole number from 1 to 100.'
-      : 'cursor is not valid: use the nextCursor of the previous page.',
+      : 'cursor is not valid: use the next_cursor of the previous page.',
   );
 }
 

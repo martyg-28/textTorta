@@ -1,5 +1,11 @@
 import { searchContacts } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../../lib/http';
 import { contactJson } from '../../../../../../lib/contacts';
 import { searchContactsSchema } from '../../../../../../lib/schemas';
 
@@ -19,10 +25,15 @@ export const POST = authedRoute<{ agencyId: string }>(
       statementTimeoutMs: app.runtime.SEARCH_STATEMENT_TIMEOUT_MS,
     });
     return json({
-      contacts: page.contacts.map(contactJson),
-      hasMore: page.hasMore,
-      nextCursor: page.nextCursor,
-      truncated: page.truncated,
+      items: page.items.map(contactJson),
+      next_cursor: page.nextCursor,
+      partial: page.partial,
     });
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { GET, PUT, PATCH, DELETE, HEAD, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/contacts/search',
+  ['POST'],
 );

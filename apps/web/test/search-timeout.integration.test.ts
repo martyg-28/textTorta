@@ -8,7 +8,7 @@ let h: ApiHarness;
 let team: Team;
 
 beforeAll(async () => {
-  h = await startHarness({ env: { SEARCH_STATEMENT_TIMEOUT_MS: '1' } });
+  h = await startHarness({ env: { SEARCH_STATEMENT_TIMEOUT_MS: '5' } });
   team = await makeTeam(h.db, h.t.ownerUrl, 'search-timeout');
   const c = new pg.Client({ connectionString: h.t.ownerUrl });
   await c.connect();
@@ -38,12 +38,14 @@ const search = (body: unknown): Promise<CallResult> =>
   });
 
 describe('F2: a search past its timeout is an HTTP 503', () => {
-  it('F2: answers 503 search_timeout with Retry-After, no data, and logs only the fixed vocabulary', async () => {
+  it('F2: answers 503 search_timeout without Retry-After, no data, and logs only the fixed vocabulary', async () => {
     const res = await search({ q: 'zed' });
     expect([res.status, errorOf(res).code]).toEqual([503, 'search_timeout']);
-    expect(res.headers.get('retry-after')).toBe('1');
+    // Fix 3: no Retry-After. The same search would run into the same limit; the message asks for a more
+    // specific one instead (as for database_timeout).
+    expect(res.headers.get('retry-after')).toBeNull();
     expect(res.text).not.toMatch(/contacts|zed|statement|timeout\b.*postgres/i);
-    expect(res.json).not.toHaveProperty('contacts');
+    expect(res.json).not.toHaveProperty('items');
     const lines = h.logs.filter((l) => l.error_code === 'search_timeout');
     expect(lines.length).toBeGreaterThan(0);
     expect(JSON.stringify(lines)).not.toMatch(/zed/i);

@@ -1,5 +1,11 @@
 import { createContact, listContacts } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../lib/http';
 import { contactJson } from '../../../../../lib/contacts';
 import { createContactSchema, parseListQuery } from '../../../../../lib/schemas';
 
@@ -14,10 +20,9 @@ export const GET = authedRoute<{ agencyId: string }>(
     const query = parseListQuery(request.url);
     const page = await listContacts(app.db, { userId: user.userId, agencyId }, query);
     return json({
-      contacts: page.contacts.map(contactJson),
-      hasMore: page.hasMore,
-      nextCursor: page.nextCursor,
-      truncated: page.truncated,
+      items: page.items.map(contactJson),
+      next_cursor: page.nextCursor,
+      partial: page.partial,
     });
   },
 );
@@ -32,4 +37,10 @@ export const POST = authedRoute<{ agencyId: string }>(
     const created = await createContact(app.db, { userId: user.userId, agencyId }, body);
     return json(contactJson(created), { status: 201 });
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { PUT, PATCH, DELETE, HEAD, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/contacts',
+  ['GET', 'POST'],
 );

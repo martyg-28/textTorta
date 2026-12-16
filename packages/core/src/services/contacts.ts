@@ -6,6 +6,7 @@ import {
   type ContactPage,
 } from '../contacts';
 import { DomainError, contacts, isUuid } from '../db';
+import { isStatementTimeout } from '../db/errors';
 import type { ContactFields, Database, TenantClient } from '../db';
 import { normalizePhone } from '../phone';
 import { can, type Action } from '../rbac';
@@ -129,24 +130,28 @@ export async function searchContacts(
     throw new DomainError('invalid_input');
   }
   if (!hasNoHiddenCharacters(q)) throw new DomainError('invalid_input');
-  try {
-    return await db.withTenantRetry(
-      agencyId,
-      userId,
-      async (client) => {
-        requireContactAction(client, 'contact.read');
-        return contacts.search(client, q, cursor, limit);
-      },
-      { statementTimeoutMs: options.statementTimeoutMs ?? SEARCH_STATEMENT_TIMEOUT_MS },
-    );
-  } catch (error) {
-    // SQLSTATE 57014: the search ran past its own short timeout and was cancelled; the transaction rolled
-    // back, so nothing partial is returned.
-    if (error instanceof Error && (error as { code?: unknown }).code === '57014') {
-      throw new DomainError('search_timeout', { cause: error });
-    }
-    throw error;
-  }
+  return db.withTenantRetry(
+    agencyId,
+    userId,
+    async (client) => {
+      requireContactAction(client, 'contact.read');
+      try {
+        return await contacts.search(client, q, cursor, limit);
+      } catch (error) {
+        // SQLSTATE 57014 from THIS statement: the search ran past its own short timeout and was cancelled
+        // (the transaction rolls back, so nothing half-done is returned). Only here is it `search_timeout`;
+        // a timeout of any other statement of the transaction keeps its own meaning (`database_timeout`).
+        if (
+          isStatementTimeout(error) ||
+          (error instanceof Error && (error as { code?: unknown }).code === '57014')
+        ) {
+          throw new DomainError('search_timeout', { cause: error });
+        }
+        throw error;
+      }
+    },
+    { statementTimeoutMs: options.statementTimeoutMs ?? SEARCH_STATEMENT_TIMEOUT_MS },
+  );
 }
 
 /** One contact of the agency; DomainError('not_found') for an unknown, deleted or other agency's id. */

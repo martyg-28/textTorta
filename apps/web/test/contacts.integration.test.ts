@@ -129,11 +129,11 @@ describe('contacts API: owner and admin write, an agent reads', () => {
     const id = idOf(made);
     const listed = await list(t, t.agent);
     expect(listed.status).toBe(200);
-    expect((listed.json as { contacts: ContactJson[] }).contacts.map((x) => x.id)).toEqual([id]);
+    expect((listed.json as { items: ContactJson[] }).items.map((x) => x.id)).toEqual([id]);
     const byName = await search(t, t.agent, { q: 'grace' });
-    expect((byName.json as { contacts: unknown[] }).contacts).toHaveLength(1);
+    expect((byName.json as { items: unknown[] }).items).toHaveLength(1);
     const byPhone = await search(t, t.agent, { q: '415-555' });
-    expect((byPhone.json as { contacts: unknown[] }).contacts).toHaveLength(1);
+    expect((byPhone.json as { items: unknown[] }).items).toHaveLength(1);
 
     const denied = [
       await create(t, t.agent, { phone: '4155550144' }),
@@ -146,7 +146,7 @@ describe('contacts API: owner and admin write, an agent reads', () => {
     }
     const after = await one(oneGet, t, t.owner, id, 'GET');
     expect(after.json).toMatchObject({ firstName: 'Grace' });
-    expect((await list(t, t.owner)).json).toMatchObject({ hasMore: false });
+    expect((await list(t, t.owner)).json).toMatchObject({ next_cursor: null, partial: false });
   });
 
   it('refuses a removed member on every contacts route', async () => {
@@ -339,31 +339,30 @@ describe('contacts API: validation', () => {
     }
     const seen: string[] = [];
     let cursor: string | null = null;
-    let first: { nextCursor: string | null } | undefined;
+    let first: { next_cursor: string | null } | undefined;
     for (let guard = 0; guard < 10; guard += 1) {
       const qs: string = `?limit=2${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
       const r = await list(t, t.owner, qs);
       expect(r.status).toBe(200);
       const page = r.json as {
-        contacts: ContactJson[];
-        hasMore: boolean;
-        nextCursor: string | null;
+        items: ContactJson[];
+        next_cursor: string | null;
+        partial: boolean;
       };
+      expect(Object.keys(page).sort()).toEqual(['items', 'next_cursor', 'partial']);
+      expect(page.partial).toBe(false);
       first ??= page;
-      seen.push(...page.contacts.map((x) => x.id));
-      if (!page.hasMore) {
-        expect(page.nextCursor).toBeNull();
-        break;
-      }
-      cursor = page.nextCursor;
+      seen.push(...page.items.map((x) => x.id));
+      if (page.next_cursor === null) break;
+      cursor = page.next_cursor;
     }
     expect(seen).toHaveLength(5);
     expect(new Set(seen).size).toBe(5);
     // The cursor of a plain listing is refused for a search, and a search cursor for another query.
-    const reuse = await search(t, t.owner, { q: 'pat', cursor: first?.nextCursor ?? '' });
+    const reuse = await search(t, t.owner, { q: 'pat', cursor: first?.next_cursor ?? '' });
     expect(reuse.status).toBe(400);
     const made = await search(t, t.owner, { q: 'pat', limit: 2 });
-    const cursor2 = (made.json as { nextCursor: string }).nextCursor;
+    const cursor2 = (made.json as { next_cursor: string }).next_cursor;
     expect((await search(t, t.owner, { q: 'pat', limit: 2, cursor: cursor2 })).status).toBe(200);
     expect((await search(t, t.owner, { q: 'pata', limit: 2, cursor: cursor2 })).status).toBe(400);
     expect((await list(t, t.owner, `?cursor=${encodeURIComponent(cursor2)}`)).status).toBe(400);
@@ -402,11 +401,10 @@ describe('K1: POST /contacts/search', () => {
     await create(t, t.owner, { phone: '4155550151', firstName: 'Jo', email: 'jo@sunrise.test' });
     const mid = await search(t, t.agent, { q: 'gutters' });
     expect(mid.status).toBe(200);
-    expect(mid.json).toMatchObject({ hasMore: false, nextCursor: null, truncated: false });
-    expect((mid.json as { contacts: ContactJson[] }).contacts).toHaveLength(1);
+    expect(mid.json).toMatchObject({ next_cursor: null, partial: false });
+    expect((mid.json as { items: ContactJson[] }).items).toHaveLength(1);
     expect(
-      ((await search(t, t.agent, { q: '@sunrise' })).json as { contacts: unknown[] }).contacts
-        .length,
+      ((await search(t, t.agent, { q: '@sunrise' })).json as { items: unknown[] }).items.length,
     ).toBe(1);
     const short = await search(t, t.agent, { q: 'a' });
     expect(short.status).toBe(400);
@@ -453,7 +451,7 @@ describe('K1: POST /contacts/search', () => {
     expect(r.status).toBe(403);
     expect(JSON.stringify(r.json)).not.toContain('Secretive');
     expect(
-      ((await search(b, b.owner, { q: 'secretive' })).json as { contacts: unknown[] }).contacts,
+      ((await search(b, b.owner, { q: 'secretive' })).json as { items: unknown[] }).items,
     ).toEqual([]);
   });
 });

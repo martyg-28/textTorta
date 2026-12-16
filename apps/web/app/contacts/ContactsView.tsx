@@ -18,11 +18,11 @@ export interface ContactRow {
 }
 
 export interface ContactPageData {
-  contacts: ContactRow[];
-  hasMore: boolean;
-  nextCursor: string | null;
-  /** A search matched more contacts than can be ranked and paged: the best are shown. */
-  truncated: boolean;
+  items: ContactRow[];
+  /** null when no page follows. */
+  next_cursor: string | null;
+  /** A search could not look at everything that may match: the best matches are shown. */
+  partial: boolean;
 }
 
 interface Props {
@@ -329,7 +329,7 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
 
       <section aria-labelledby="contacts-heading" className="card">
         <h2 id="contacts-heading">{query === '' ? 'All contacts' : `Results for "${query}"`}</h2>
-        {page.contacts.length === 0 ? (
+        {page.items.length === 0 ? (
           <p className="muted" data-testid="contacts-empty">
             {query === ''
               ? canWrite
@@ -355,7 +355,7 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
               </tr>
             </thead>
             <tbody>
-              {page.contacts.map((c) => (
+              {page.items.map((c) => (
                 <tr key={c.id} data-testid="contact-row">
                   <td>{name(c)}</td>
                   <td>{c.phoneDisplay}</td>
@@ -417,10 +417,9 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
             </tbody>
           </table>
         )}
-        {page.truncated ? (
-          <p className="muted" data-testid="contacts-truncated">
-            This search matches more than 10,000 contacts, so only the best 10,000 are listed.
-            Refine your search (add another word or more of the phone number) to narrow it.
+        {page.partial ? (
+          <p className="muted" data-testid="contacts-partial">
+            Showing the best matches. Narrow your search to see more.
           </p>
         ) : null}
         <nav className="actions pager" aria-label="Pages">
@@ -439,10 +438,10 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
           <button
             type="button"
             className="secondary"
-            disabled={busy || !page.hasMore || page.nextCursor === null}
+            disabled={busy || page.next_cursor === null}
             onClick={() => {
-              if (page.nextCursor !== null)
-                void load(query, page.nextCursor, [...stack, page.nextCursor]);
+              if (page.next_cursor !== null)
+                void load(query, page.next_cursor, [...stack, page.next_cursor]);
             }}
           >
             Next

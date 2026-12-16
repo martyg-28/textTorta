@@ -74,8 +74,11 @@ export const MAX_QUERY_LENGTH = 100;
  * and is judged by the database). The database enforces it too and answers `query_too_short`.
  */
 export const MIN_QUERY_LENGTH = 2;
-/** The most text matches the database ranks and pages; a search that matches more is `truncated`. */
-export const MAX_SEARCH_MATCHES = 10_000;
+/**
+ * The most candidates the best-effort (substring) part of a search looks at; a search with more is
+ * `partial`. The database owns the number (app_contact_search); this copy is for tests and documentation.
+ */
+export const SEARCH_CANDIDATE_BUDGET = 2_000;
 
 /** A fingerprint of the search a cursor belongs to, so a cursor cannot be replayed against another search. */
 function fingerprint(q: string): string {
@@ -158,14 +161,21 @@ export interface Contact {
 }
 
 export interface ContactPage {
-  contacts: Contact[];
-  /** Whether another page follows. There is no total: counting every row on each request does not scale. */
-  hasMore: boolean;
-  /** Pass as `cursor` to get the next page; null on the last page. */
+  /**
+   * The contacts of this page. A search page can hold fewer than `limit`, even none, and still have a
+   * `nextCursor`: the search stops after a fixed amount of work and the next page continues from there.
+   */
+  items: Contact[];
+  /**
+   * Pass as `cursor` to get the next page; null when there is none. There is no total: counting every row on
+   * each request does not scale.
+   */
   nextCursor: string | null;
   /**
-   * A text search matched more than MAX_SEARCH_MATCHES contacts: the best of them (ordered before the cut)
-   * are paged and the rest are not reachable. Always false for the plain listing, phone and email searches.
+   * Only a search sets it. The contacts whose phone, name, company or email STARTS with what was typed are
+   * all there, page after page. The others (the query occurs inside a word) are best effort: `partial` is
+   * true when that part was cut short at SEARCH_CANDIDATE_BUDGET candidates, or skipped because no word of
+   * the query has 3 characters. It reads the same on every page of one search.
    */
-  truncated: boolean;
+  partial: boolean;
 }
