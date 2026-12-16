@@ -9,4 +9,6 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const { checkStartupConfig } = await import('./lib/startup');
   checkStartupConfig();
+  const { installShutdownHooks } = await import('./lib/shutdown');
+  installShutdownHooks();
 }
