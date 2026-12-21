@@ -1,0 +1,92 @@
+name: Deploy
+
+# Manual only. Needs a GitHub environment per stage (staging, production) holding the variables below; see
+# docs/DEPLOYMENT.md. No AWS keys are stored: the job assumes a role through GitHub OIDC.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage to deploy
+        required: true
+        type: choice
+        options: [staging, production]
+      rollback_image_tag:
+        description: >-
+          Roll back only: a commit SHA whose images were already pushed. Redeploys the services with them; no
+          build, no platform change, no migration.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.stage }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.stage }}
+    # Production is deployed from main only.
+    if: inputs.stage != 'production' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.stage }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      STAGE: ${{ inputs.stage }}
+      ROLLBACK_TAG: ${{ inputs.rollback_image_tag }}
+      DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+      CERTIFICATE_ARN: ${{ vars.CERTIFICATE_ARN }}
+      HOSTED_ZONE_ID: ${{ vars.HOSTED_ZONE_ID }}
+      HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
+      ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check the settings
+        run: |
+          test -n "$DOMAIN_NAME" || { echo "variable DOMAIN_NAME is not set"; exit 1; }
+          test -n "$CERTIFICATE_ARN" || { echo "variable CERTIFICATE_ARN is not set"; exit 1; }
+          if [ -n "$ROLLBACK_TAG" ]; then
+            [[ "$ROLLBACK_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo "rollback_image_tag must be a full commit SHA"; exit 1; }
+          fi
+          echo "IMAGE_TAG=${ROLLBACK_TAG:-$GITHUB_SHA}" >> "$GITHUB_ENV"
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deploy the image repositories
+        if: env.ROLLBACK_TAG == ''
+        run: infra/scripts/cdk-deploy.sh Registry
+      - name: Build and push the images
+        if: env.ROLLBACK_TAG == ''
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          registry="${account}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          for app in web worker; do
+            repository="texttorta-${STAGE}/${app}"
+            # Tags are immutable: a second run for the same commit reuses the image.
+            if aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=${IMAGE_TAG}" >/dev/null 2>&1; then
+              echo "$repository:$IMAGE_TAG already exists"
+              continue
+            fi
+            docker build -f "infra/docker/${app}.Dockerfile" -t "${registry}/${repository}:${IMAGE_TAG}" .
+            docker push "${registry}/${repository}:${IMAGE_TAG}"
+          done
+      - name: Deploy the platform (network, database, identity, migration task)
+        if: env.ROLLBACK_TAG == ''
+        run: infra/scripts/cdk-deploy.sh Platform
+      # Always before the services: new code may need the new schema (docs/ARCHITECTURE.md, deploy order).
+      - name: Run the database migrations
+        if: env.ROLLBACK_TAG == ''
+        run: infra/scripts/run-migration.sh "$STAGE"
+      - name: Deploy the services
+        run: infra/scripts/cdk-deploy.sh Service
