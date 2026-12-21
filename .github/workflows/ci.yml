@@ -198,7 +198,9 @@ jobs:
         run: |
           for app in web worker; do
             docker build -f "infra/docker/${app}.Dockerfile" -t "texttorta-${app}:ci" .
-            test "$(docker run --rm "texttorta-${app}:ci" id -u)" != "0"
+            # Assigned on its own line, so that a container that fails to run fails the step.
+            uid="$(docker run --rm "texttorta-${app}:ci" id -u)"
+            test "$uid" != "0"
           done
 
   audit:
