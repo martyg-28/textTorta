@@ -9,9 +9,10 @@ Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md). Honest per-requirement status:
 [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md).
 
 **Status.** Built: OIDC sign-in, sealed sessions, agency registration, invites and role enforcement on
-PostgreSQL with row-level security, a JSON API and four pages (`/`, `/onboarding`, `/team`, `/invite/[token]`).
-Not built: contact upload, screening, campaigns, sending, the shared inbox, the usage ledger, billing, invite
-email delivery, and any infrastructure code. The worker is a stub (config, logging, clean shutdown, no queues).
+PostgreSQL with row-level security, a JSON API, and a messaging core (number ordering, two-way inbox, opt-out
+handling, outbox relayed by the worker, usage ledger). The Telnyx adapter is implemented, not verified against the
+live API - blocked on account/API key and 10DLC brand/campaign approval. Not built: contact upload, screening,
+campaigns, billing, invite email delivery, and any infrastructure code.
 Live messaging is off. The repository carries no release-ready product.
 
 ## Layout
@@ -19,7 +20,7 @@ Live messaging is off. The repository carries no release-ready product.
 ```
 apps/web            Next.js App Router (standalone build): pages, JSON API routes (health, ready, auth, me,
                     agencies, invites, session), proxy (security headers, CSRF origin check), instrumentation
-apps/worker         Long-running Node process (config, logging, clean SIGTERM; no queues yet)
+apps/worker         Long-running Node process (outbox relay when a messaging provider is configured; no queues yet)
 packages/core       Config validation, OIDC and session handling, database pools and tenancy (withTenant),
                     RBAC, domain services, logger, migration runner, test helpers
 db/migrations       Numbered, forward-only SQL migrations

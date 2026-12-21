@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Messaging core (migrations `0030` to `0032`; `0017` to `0029` are left for other work): agency phone numbers,
+  conversations, messages, suppressions, transactional outbox relayed by the worker, usage ledger, all with forced
+  row-level security; STOP/START/HELP handling; `/inbox` with live updates and `/numbers`; the messaging API and
+  `POST /api/webhooks/telnyx`.
+- Live-send gate, off by default: `LIVE_SENDING_ENABLED=true` and the agency's `sending_approved`; otherwise messages
+  are stored as `held`.
+- Telnyx adapter: implemented, not verified against the live API - blocked on account/API key and 10DLC
+  brand/campaign approval. A sandbox provider for tests and development, refused when `TT_ENV=production`.
+- The proxy's request body buffer is 320 KiB (was 32 KiB), for the 256 KiB webhook limit; other API routes still
+  accept 16 KiB.
 - Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
   connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
   naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).
