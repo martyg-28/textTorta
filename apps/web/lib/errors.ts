@@ -1,6 +1,8 @@
 import {
+  RETRYABLE_CODES,
   isAuthError,
   isDatabaseUnavailable,
+  isStatementTimeout,
   isDomainError,
   type DomainErrorCode,
 } from '@texttorta/core';
@@ -13,6 +15,8 @@ export const ERROR_CODES = [
   'payload_too_large',
   'internal_error',
   'service_unavailable',
+  'database_timeout',
+  'method_not_allowed',
   'auth_failed',
 ] as const;
 export type HttpErrorCode = DomainErrorCode | (typeof ERROR_CODES)[number];
@@ -23,6 +27,8 @@ export interface HttpErrorInfo {
   message: string;
   /** Seconds for a Retry-After header. */
   retryAfter?: number;
+  /** The value of an Allow header (a 405 names the methods the route does support). */
+  allow?: string;
 }
 
 /** A failure the API raises itself (not a domain rule). */
@@ -91,11 +97,7 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
   lock_timeout: { status: 503, message: 'The service is busy. Try again.' },
 };
 
-const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set([
-  'serialization_failure',
-  'deadlock_detected',
-  'lock_timeout',
-]);
+const RETRYABLE: ReadonlySet<DomainErrorCode> = new Set<DomainErrorCode>(RETRYABLE_CODES);
 
 /** "about 12 minutes" / "less than a minute", rounded up so the person is never told too short a wait. */
 function waitText(seconds: number): string {
@@ -126,6 +128,14 @@ export function describeError(error: unknown): HttpErrorInfo {
       retryAfter: 1,
     };
   }
+  if (isStatementTimeout(error)) {
+    // No Retry-After: the same request would very likely run into the same limit.
+    return {
+      status: 503,
+      code: 'database_timeout',
+      message: 'The request took too long. Try again later.',
+    };
+  }
   if (error instanceof ZodError) {
     return { status: 400, code: 'invalid_input', message: 'The request is invalid.' };
   }
@@ -151,6 +161,7 @@ export function errorBody(info: HttpErrorInfo): { error: { code: string; message
 export function errorResponse(info: HttpErrorInfo, extra?: HeadersInit): Response {
   const headers = new Headers(extra);
   if (info.retryAfter !== undefined) headers.set('Retry-After', String(info.retryAfter));
+  if (info.allow !== undefined) headers.set('Allow', info.allow);
   headers.set('Cache-Control', 'no-store');
   return Response.json(errorBody(info), { status: info.status, headers });
 }

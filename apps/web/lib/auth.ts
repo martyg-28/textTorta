@@ -19,6 +19,14 @@ export interface SessionUser {
   emailVerified: boolean;
 }
 
+/**
+ * Sessions are issued on the database clock and read on this server's, so the sealed issue time may be ahead of
+ * this server's clock by the difference between the two clocks. 10 minutes is far above what NTP leaves and far
+ * below anything that matters for an 8-hour session; /api/ready warns from 30 seconds and goes 503 from 9 minutes, so
+ * that a difference close to this limit is fixed rather than tolerated. An issue time further ahead than this is refused (see readSession).
+ */
+export const SESSION_ISSUE_SKEW_SECONDS = 10 * 60;
+
 const namesOf = (app: App) => cookieNames(app.auth.secureCookies);
 
 /**
@@ -35,7 +43,12 @@ export async function authenticate(
 ): Promise<SessionUser | null> {
   const jar = parseCookies(cookieHeader);
   if (jar.hasDuplicate()) return null;
-  const session = readSession(jar.get(namesOf(app).session), verificationSecrets(app.auth));
+  const session = readSession(
+    jar.get(namesOf(app).session),
+    verificationSecrets(app.auth),
+    new Date(),
+    SESSION_ISSUE_SKEW_SECONDS,
+  );
   if (session === null) return null;
   const user = await app.db.system.getUser(session.userId);
   if (user === null) return null;

@@ -40,6 +40,10 @@ const REAL_MIGRATIONS = [
   '0010_session_revocation.sql',
   '0011_agency_name_bidi.sql',
   '0012_quota_error_codes.sql',
+  '0013_revoke_sessions_not_before.sql',
+  '0014_create_agency_dedupe.sql',
+  '0015_revoke_sessions_db_clock.sql',
+  '0016_revoke_sessions_bounded_issue_time.sql',
 ];
 
 const FIXTURE = {

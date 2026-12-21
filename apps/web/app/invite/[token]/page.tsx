@@ -1,7 +1,7 @@
 import { DomainError, hashInviteToken, type DomainErrorCode } from '@texttorta/core';
 import { notFound } from 'next/navigation';
 import { Shell } from '../../_components/Shell';
-import { getApp } from '../../../lib/app';
+import { getApp, withInFlight } from '../../../lib/app';
 import { describeError } from '../../../lib/errors';
 import { getViewer } from '../../../lib/viewer';
 import { AcceptInviteButton } from './AcceptInviteButton';
@@ -15,9 +15,12 @@ const ROLE_LABEL = { owner: 'an owner', admin: 'an admin', agent: 'an agent' } a
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const viewer = await getViewer();
-  const app = viewer?.app ?? (await getApp());
   if (token.length === 0 || token.length > 256) notFound();
-  const invite = await app.db.system.lookupInvite(hashInviteToken(token));
+  // Counted as in flight, so a shutdown drain does not close the pools under the lookup.
+  const invite = await withInFlight(async () => {
+    const app = viewer?.app ?? (await getApp());
+    return app.db.system.lookupInvite(hashInviteToken(token));
+  });
   if (invite === null) notFound();
 
   const heading = (

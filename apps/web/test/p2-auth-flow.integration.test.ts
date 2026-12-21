@@ -159,6 +159,16 @@ describe('P2: GET /api/auth/callback error paths (every failure is a fixed redir
     }
   });
 
+  it('D3: the sign-in failed log line carries the request id of the response', async () => {
+    const { flow, state } = await start();
+    h.logs.length = 0;
+    const r = await callback(`code=unknown&state=${encodeURIComponent(state)}`, flow);
+    const line = h.logs.find((l) => l.msg === 'sign-in failed');
+    expect(line).toBeDefined();
+    expect(line?.request_id).toBe(r.headers.get('x-request-id'));
+    expect(line?.request_id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
   it('a code minted for another nonce is refused (token replay across flows)', async () => {
     const a = await start();
     const b = await start();

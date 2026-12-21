@@ -1,12 +1,14 @@
 {
   "name": "@texttorta/core",
-  "version": "0.6.0-dev.0",
+  "version": "0.7.0-dev.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing/index.ts",
-    "./auth": "./src/auth/index.ts"
+    "./auth": "./src/auth/index.ts",
+    "./domain": "./src/domain.ts",
+    "./logger": "./src/logger/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
@@ -14,6 +16,7 @@
   "dependencies": {
     "jose": "^6.3.1",
     "pg": "^8.23.1",
+    "pg-connection-string": "^2.14.1",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
   }

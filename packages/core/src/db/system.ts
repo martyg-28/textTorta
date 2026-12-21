@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type { Role } from '../rbac';
 import { DatabaseUnavailableError, mapPgError } from './errors';
+import { timedQuery } from './query-config';
 
 /** Per-transaction limits for system calls, applied with SET LOCAL semantics like the tenant ones. */
 export interface SystemTimeouts {
@@ -49,10 +50,36 @@ export interface SystemApi {
     emailVerified: boolean;
     sessionsValidAfterMs: number;
   } | null>;
-  /** Revoke every session of the user issued before now (sign-out everywhere). False when no such user. */
-  revokeSessions(userId: string): Promise<boolean>;
+  /**
+   * Revoke every session of the user issued before now (sign-out everywhere). False when no such user. The
+   * cut-off is the later of the old cut-off, the database clock and the presented session issue time capped at
+   * the database clock plus 10 minutes (so a validly sealed cookie issued slightly ahead of the database clock
+   * is revoked too, and no hostile value can push the cut-off further). A NULL, NaN, infinite or absurd
+   * `sessionIssuedAtMs` is ignored.
+   */
+  revokeSessions(userId: string, sessionIssuedAtMs?: number): Promise<boolean>;
+  /**
+   * The database clock in Unix milliseconds: the one clock session issue times and sign-out cut-offs share.
+   * `queryTimeoutMs` is a client-side limit on each statement of the call (for the readiness probe), so a
+   * black-holed connection is abandoned instead of waited on.
+   */
+  databaseTimeMs(queryTimeoutMs?: number): Promise<number>;
+  /**
+   * The issue time (Unix ms) for a new session of this user: the database clock, or one millisecond past the
+   * user's sign-out cut-off when that is later, so a sign-in right after a sign-out is never behind the cut-off.
+   */
+  sessionIssueTimeMs(userId: string): Promise<number>;
   listMemberships(userId: string): Promise<MembershipSummary[]>;
-  createAgency(input: { userId: string; name: string; slug: string }): Promise<string>;
+  /**
+   * Create an agency with the user as owner. With `dedupeSeconds` above zero, an agency this user created with
+   * the same normalised name within that many seconds is returned instead (a double submit).
+   */
+  createAgency(input: {
+    userId: string;
+    name: string;
+    slug: string;
+    dedupeSeconds?: number;
+  }): Promise<string>;
   lookupInvite(tokenHash: Buffer): Promise<InviteLookup | null>;
   acceptInvite(tokenHash: Buffer, userId: string): Promise<{ agencyId: string; role: Role }>;
 }
@@ -69,7 +96,17 @@ async function call<R extends pg.QueryResultRow>(
   timeouts: SystemTimeouts,
   text: string,
   values: readonly unknown[],
+  queryTimeoutMs?: number,
 ): Promise<R[]> {
+  // With a client-side limit every statement of the call carries it (a black-holed connection must end the call).
+  const q = <T extends pg.QueryResultRow = pg.QueryResultRow>(
+    c: pg.PoolClient,
+    sql: string,
+    params?: unknown[],
+  ): Promise<pg.QueryResult<T>> =>
+    queryTimeoutMs === undefined
+      ? c.query<T>(sql, params)
+      : c.query<T>(timedQuery(sql, queryTimeoutMs, params));
   let client: pg.PoolClient;
   try {
     client = await pool.connect();
@@ -82,9 +119,10 @@ async function call<R extends pg.QueryResultRow>(
   };
   client.on('error', onClientError);
   try {
-    await client.query('BEGIN');
+    await q(client, 'BEGIN');
     try {
-      await client.query(
+      await q(
+        client,
         `select set_config('lock_timeout', $1, true),
                 set_config('idle_in_transaction_session_timeout', $2, true),
                 set_config('statement_timeout', $3, true)`,
@@ -94,8 +132,8 @@ async function call<R extends pg.QueryResultRow>(
           String(timeouts.statementTimeoutMs),
         ],
       );
-      const result = await client.query<R>(text, [...values]);
-      const committed = await client.query('COMMIT');
+      const result = await q<R>(client, text, [...values]);
+      const committed = await q(client, 'COMMIT');
       if (committed.command !== 'COMMIT') {
         throw new Error(
           'a system function ran but its transaction was rolled back by the database',
@@ -105,7 +143,7 @@ async function call<R extends pg.QueryResultRow>(
     } catch (error) {
       if (broken === undefined) {
         try {
-          await client.query('ROLLBACK');
+          await q(client, 'ROLLBACK');
         } catch (rollbackError) {
           broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
         }
@@ -156,14 +194,43 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       };
     },
 
-    async revokeSessions(userId) {
+    async revokeSessions(userId, sessionIssuedAtMs) {
+      const notBefore =
+        sessionIssuedAtMs !== undefined && Number.isFinite(sessionIssuedAtMs)
+          ? sessionIssuedAtMs
+          : null;
       const rows = await call<{ revoked: boolean }>(
         pool,
         timeouts,
-        'select system_revoke_sessions($1) as revoked',
-        [userId],
+        'select system_revoke_sessions($1, $2::float8) as revoked',
+        [userId, notBefore],
       );
       return rows[0]?.revoked === true;
+    },
+
+    async databaseTimeMs(queryTimeoutMs) {
+      const rows = await call<{ ms: number | string }>(
+        pool,
+        timeouts,
+        'select (extract(epoch from clock_timestamp()) * 1000)::float8 as ms',
+        [],
+        queryTimeoutMs,
+      );
+      const ms = Number(rows[0]?.ms);
+      if (!Number.isFinite(ms)) throw new Error('the database returned no time');
+      return ms;
+    },
+
+    async sessionIssueTimeMs(userId) {
+      const rows = await call<{ ms: number | string }>(
+        pool,
+        timeouts,
+        'select system_session_issue_time_ms($1) as ms',
+        [userId],
+      );
+      const ms = Number(rows[0]?.ms);
+      if (!Number.isFinite(ms)) throw new Error('the database returned no time');
+      return ms;
     },
 
     async listMemberships(userId) {
@@ -180,12 +247,12 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       }));
     },
 
-    async createAgency({ userId, name, slug }) {
+    async createAgency({ userId, name, slug, dedupeSeconds = 0 }) {
       const rows = await call<{ id: string }>(
         pool,
         timeouts,
-        'select system_create_agency($1, $2, $3) as id',
-        [userId, name, slug],
+        'select system_create_agency($1, $2, $3, $4::int) as id',
+        [userId, name, slug, dedupeSeconds],
       );
       const row = rows[0];
       if (!row) throw new Error('system_create_agency returned no row');

@@ -1,7 +1,21 @@
+import { parse as parseConnectionString } from 'pg-connection-string';
 import { z } from 'zod';
 
 export const TT_ENVS = ['development', 'test', 'production'] as const;
 export type TtEnv = (typeof TT_ENVS)[number];
+
+/**
+ * True for a host name that can only mean this machine: `localhost`, an address in 127.0.0.0/8 or `::1`.
+ * `hostname` is the already normalised `URL.hostname` (the URL parser turns 127.1, 2130706433 and 0x7f.1 into
+ * 127.0.0.1, and writes IPv6 in brackets). Anything else is refused, including `localhost.` and look-alikes
+ * such as `127.0.0.1.example.com`, because a name that merely resolves to loopback in one place can resolve
+ * elsewhere in another.
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]') return true;
+  const parts = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  return parts !== null && parts.slice(1).every((octet) => Number(octet) <= 255);
+}
 
 /** A postgres:// URL that names a host and a database. */
 const postgresUrl = z
@@ -71,6 +85,117 @@ export function runtimeUrlProblems(url: string): string[] {
   return problems;
 }
 
+/** The only `sslmode` production accepts: encrypted, certificate chain AND host name verified. */
+export const VERIFYING_SSL_MODES = ['verify-full'] as const;
+
+const TLS_MESSAGE =
+  'must carry exactly one sslmode=verify-full parameter when TT_ENV=production (the database connection must be encrypted and the server certificate and host name verified)';
+
+// White space and control characters: the client library re-encodes a URL that holds a space, and in doing so
+// reads a parameter name such as `ssl<TAB>mode` differently from the WHATWG URL parser (which drops the tab).
+// A URL with either is refused outright instead of being interpreted twice.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_URL_CHARACTERS = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * Why a connection string is unacceptable for production (TT_ENV=production), or null. It must hold no white
+ * space or control character, carry exactly one `sslmode` parameter written in lower case with the value
+ * `verify-full`, and the connection settings the client library (`pg`, through `pg-connection-string`, the very
+ * parser it uses) derives from it must really turn TLS on with certificate verification (an `ssl` object whose
+ * `rejectUnauthorized` is not `false`). Never echoes any part of the URL.
+ */
+export function tlsProblem(url: string): string | null {
+  if (UNSAFE_URL_CHARACTERS.test(url)) {
+    return 'must not contain white space or control characters (percent-encode them)';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null; // reported by the URL rules
+  }
+  const modes = parsed.searchParams.getAll('sslmode');
+  if (
+    modes.length !== 1 ||
+    !(VERIFYING_SSL_MODES as readonly string[]).includes(modes[0] as string)
+  ) {
+    return TLS_MESSAGE;
+  }
+  // The client's own reading. Certificate and key files are not read here (they say nothing about whether TLS is
+  // on), so their parameters are left out of the copy that is parsed.
+  const copy = new URL(parsed);
+  for (const name of ['sslcert', 'sslkey', 'sslrootcert']) copy.searchParams.delete(name);
+  try {
+    const config = parseConnectionString(copy.toString());
+    const ssl: unknown = config.ssl;
+    const verifying =
+      typeof ssl === 'object' &&
+      ssl !== null &&
+      (ssl as { rejectUnauthorized?: unknown }).rejectUnauthorized !== false;
+    return verifying && config.sslmode === 'verify-full' ? null : TLS_MESSAGE;
+  } catch {
+    return TLS_MESSAGE;
+  }
+}
+
+/**
+ * With TT_ENV=production every database URL a process uses (owner, admin, provisioning) must meet the same TLS
+ * rule as the runtime URLs: a migration or provisioning run sends the owner credentials and the schema.
+ */
+function requireTlsInProduction(
+  env: { TT_ENV?: string | undefined } & Record<string, string | undefined>,
+  ctx: z.RefinementCtx,
+  names: readonly string[],
+): void {
+  if (env.TT_ENV === 'production') {
+    for (const name of names) {
+      const problem = tlsProblem(env[name] as string);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+    return;
+  }
+  // The command line tools run from a shell, where TT_ENV is easy to forget. With TT_ENV unset (or not one of
+  // development, test, production) a database that is not on this machine must meet the production TLS rule, or
+  // the operator must say that this is not production by setting TT_ENV=development or TT_ENV=test explicitly.
+  if ((TT_ENVS as readonly (string | undefined)[]).includes(env.TT_ENV)) return;
+  for (const name of names) {
+    const value = env[name] as string;
+    let host: string;
+    try {
+      host = new URL(value).hostname;
+    } catch {
+      continue; // reported by the URL rules
+    }
+    if (isLoopbackHost(host) || tlsProblem(value) === null) continue;
+    ctx.addIssue({
+      code: 'custom',
+      path: [name],
+      message:
+        'names a database host that is not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test explicitly, or use a URL with sslmode=verify-full (TT_ENV=production)',
+    });
+  }
+}
+
+/**
+ * The numeric environment variables. They accept plain decimal digits only (no sign, spaces, exponent, hex or
+ * fraction: `Number(' 7 ')`, `Number('1e1')` and `Number('0x10')` would all be quietly accepted by a coercion),
+ * and when one is set to an empty or whitespace-only value that is an error, not a request for the default.
+ */
+export const NUMERIC_ENV_VARS = [
+  'DB_CONNECTION_TIMEOUT_MS',
+  'DB_POOL_MAX',
+  'DB_POOL_MAX_SYSTEM',
+] as const;
+
+function decimalInt(min: number, max: number, fallback: number) {
+  return z
+    .string()
+    .regex(/^[0-9]+$/, 'must be a plain decimal integer (digits only)')
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max))
+    .default(fallback);
+}
+
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
   for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
 });
@@ -82,40 +207,65 @@ const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
  * of exactly their group role is not decided by their names but by the database, when each pool is
  * created (see createDatabase), in every environment.
  */
-export const runtimeConfigSchema = z.object({
-  TT_ENV: z.enum(TT_ENVS),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  DATABASE_URL: runtimePostgresUrl,
-  DATABASE_URL_SYSTEM: runtimePostgresUrl,
-  /** How long a request waits for a pooled database connection before failing with a retryable 503. */
-  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
-});
+export const runtimeConfigSchema = z
+  .object({
+    TT_ENV: z.enum(TT_ENVS),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+    DATABASE_URL: runtimePostgresUrl,
+    DATABASE_URL_SYSTEM: runtimePostgresUrl,
+    /** How long a request waits for a pooled database connection before failing with a retryable 503. */
+    DB_CONNECTION_TIMEOUT_MS: decimalInt(100, 120_000, 5_000),
+    /** Largest number of connections in the `tt_app` pool (tenant work). Per process. */
+    DB_POOL_MAX: decimalInt(1, 200, 10),
+    /** Largest number of connections in the `tt_system` pool (sign-in, sessions, invites). Per process. */
+    DB_POOL_MAX_SYSTEM: decimalInt(1, 200, 10),
+  })
+  .superRefine((env, ctx) => {
+    // Plain-text database connections are for development and tests only: in production the credentials and
+    // every tenant's data would cross the network in clear.
+    if (env.TT_ENV !== 'production') return;
+    for (const name of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
+      const problem = tlsProblem(env[name]);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+  });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /** Variables for the migration CLI: the owner connection to the application database. */
-export const ownerConfigSchema = z.object({
-  DATABASE_URL_OWNER: postgresUrl,
-});
+export const ownerConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_OWNER: postgresUrl,
+  })
+  .superRefine((env, ctx) => requireTlsInProduction(env, ctx, ['DATABASE_URL_OWNER']));
 export type OwnerConfig = z.infer<typeof ownerConfigSchema>;
 
 /**
  * Variables for creating and dropping databases: the test helper and `npm run db:create`.
  * Points at a maintenance database such as /postgres on a role with CREATEDB.
  */
-export const adminConfigSchema = z.object({
-  DATABASE_URL_ADMIN: postgresUrl,
-});
+export const adminConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_ADMIN: postgresUrl,
+  })
+  .superRefine((env, ctx) => requireTlsInProduction(env, ctx, ['DATABASE_URL_ADMIN']));
 export type AdminConfig = z.infer<typeof adminConfigSchema>;
 
 /**
  * Variables for `npm run db:provision-logins`: an admin or owner connection (needs CREATEROLE) plus the
  * two runtime URLs, whose user names and passwords define the login roles to create or update.
  */
-export const provisionConfigSchema = z.object({
-  DATABASE_URL_ADMIN: postgresUrl,
-  DATABASE_URL: postgresUrl,
-  DATABASE_URL_SYSTEM: postgresUrl,
-});
+export const provisionConfigSchema = z
+  .object({
+    TT_ENV: z.string().optional(),
+    DATABASE_URL_ADMIN: postgresUrl,
+    DATABASE_URL: postgresUrl,
+    DATABASE_URL_SYSTEM: postgresUrl,
+  })
+  .superRefine((env, ctx) =>
+    requireTlsInProduction(env, ctx, ['DATABASE_URL_ADMIN', 'DATABASE_URL', 'DATABASE_URL_SYSTEM']),
+  );
 export type ProvisionConfig = z.infer<typeof provisionConfigSchema>;
 
 export class ConfigError extends Error {
@@ -135,10 +285,14 @@ export type Env = Readonly<Record<string, string | undefined>>;
  * by name. Offending values are never echoed, because they may be secrets.
  */
 export function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.output<S> {
-  // Empty strings count as unset so that `FOO=` in a .env file is reported as missing.
+  // Empty and whitespace-only strings count as unset so that `FOO=` in a .env file is reported as missing...
+  // except for the numeric variables (NUMERIC_ENV_VARS): setting one to nothing is a mistake to refuse, not a
+  // request for the default.
+  const numeric: readonly string[] = NUMERIC_ENV_VARS;
   const cleaned: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && value !== '') cleaned[key] = value;
+    if (value === undefined) continue;
+    if (value.trim() !== '' || numeric.includes(key)) cleaned[key] = value;
   }
   const result = schema.safeParse(cleaned);
   if (result.success) return result.data;

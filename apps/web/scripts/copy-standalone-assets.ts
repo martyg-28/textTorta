@@ -1,5 +1,6 @@
-import { cp, stat } from 'node:fs/promises';
+import { cp, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { BUILD_STAMP, sourceFingerprint } from '../../../scripts/source-fingerprint';
 
 /**
  * `output: 'standalone'` leaves static files and `public/` out of the standalone directory; the server
@@ -22,6 +23,12 @@ async function main(): Promise<void> {
   if (await exists(path.join(web, 'public'))) {
     await cp(path.join(web, 'public'), path.join(target, 'public'), { recursive: true });
   }
+  // Record what this build was made from, so `npm run e2e` can refuse a stale one.
+  const repoRoot = path.resolve(web, '../..');
+  await writeFile(
+    path.join(repoRoot, BUILD_STAMP),
+    `${JSON.stringify({ sourceFingerprint: await sourceFingerprint(repoRoot), builtAt: new Date().toISOString() })}\n`,
+  );
 }
 
 main().catch((error: unknown) => {

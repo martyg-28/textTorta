@@ -35,6 +35,24 @@ async function database(options: Parameters<typeof createDatabase>[1]): Promise<
   return d;
 }
 
+describe('ARC-02: pool sizes', () => {
+  it('default to 10 on both pools, and max / maxSystem set each one', async () => {
+    const d = await database({});
+    expect([d.app.options.max, d.systemPool.options.max]).toEqual([10, 10]);
+    const e = await database({ max: 4, maxSystem: 2 });
+    expect([e.app.options.max, e.systemPool.options.max]).toEqual([4, 2]);
+    const f = await database({ max: 3 });
+    expect([f.app.options.max, f.systemPool.options.max]).toEqual([3, 3]);
+  });
+
+  it('refuses a size that is not a positive integer', async () => {
+    for (const max of [0, -1, 1.5, Number.NaN]) {
+      await expect(database({ max })).rejects.toThrow(RangeError);
+      await expect(database({ maxSystem: max })).rejects.toThrow(RangeError);
+    }
+  });
+});
+
 describe('G5: connection timeout on both pools', () => {
   it('defaults to 5 seconds on the app pool and the system pool', async () => {
     const d = await database({ max: 2 });

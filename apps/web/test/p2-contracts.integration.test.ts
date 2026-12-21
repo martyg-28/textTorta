@@ -33,9 +33,14 @@ const cookie = (u: { userId: string }, now?: Date): string => h.cookieFor(u.user
 const base = (): string => `/api/agencies/${team.agencyId}`;
 
 describe('P2: route module contracts (exported HTTP methods)', () => {
+  // The methods the route really implements: not the JSON 405 / OPTIONS stubs of unsupportedMethods (P1-11).
   const methods = (m: object): string[] =>
-    Object.keys(m)
-      .filter((k) => /^[A-Z]+$/.test(k))
+    Object.entries(m)
+      .filter(
+        ([k, v]) =>
+          /^[A-Z]+$/.test(k) && (v as { isMethodNotAllowed?: boolean }).isMethodNotAllowed !== true,
+      )
+      .map(([k]) => k)
       .sort();
   it.each([
     ['/api/agencies', agenciesRoute, ['POST']],
@@ -126,9 +131,7 @@ describe('P2: POST /api/agencies  request -> response -> DB', () => {
     expect(await rows('select 1 from agencies where slug = $1', [slug])).toHaveLength(1);
   });
 
-  it('double submit WITHOUT a slug creates two distinct agencies (no server-side de-duplication) up to the quota', async () => {
-    // Documented behaviour: a double-click creates two agencies of the same name. Not a defect against the
-    // spec, but a UX hazard; the per-user cap (5) is the only bound.
+  it('P2-007: double submit WITHOUT a slug creates ONE agency (two concurrent requests, same id, one row)', async () => {
     const u = await makeUser(h.db, 'c-double2');
     const [a, b] = await Promise.all(
       [1, 2].map(() =>
@@ -140,9 +143,36 @@ describe('P2: POST /api/agencies  request -> response -> DB', () => {
       ),
     );
     expect([a?.status, b?.status]).toEqual([201, 201]);
-    expect((a?.json as { agencyId: string }).agencyId).not.toBe(
-      (b?.json as { agencyId: string }).agencyId,
+    const ids = [a, b].map((r) => (r?.json as { agencyId: string }).agencyId);
+    expect(ids[0]).toBe(ids[1]);
+    expect(await rows('select 1 from agencies where created_by = $1', [u.userId])).toHaveLength(1);
+    expect(
+      await rows("select 1 from audit_log where actor_user_id = $1 and action = 'agency.created'", [
+        u.userId,
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it('P2-007: many concurrent submits are still one agency; a different name is a second one', async () => {
+    const u = await makeUser(h.db, 'c-double3');
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        call(agenciesRoute.POST, '/api/agencies', {
+          method: 'POST',
+          cookie: cookie(u),
+          body: { name: '  Many   Twin ' },
+        }),
+      ),
     );
+    expect(results.every((r) => r.status === 201)).toBe(true);
+    expect(new Set(results.map((r) => (r.json as { agencyId: string }).agencyId)).size).toBe(1);
+    const other = await call(agenciesRoute.POST, '/api/agencies', {
+      method: 'POST',
+      cookie: cookie(u),
+      body: { name: 'Another' },
+    });
+    expect(other.status).toBe(201);
+    expect(await rows('select 1 from agencies where created_by = $1', [u.userId])).toHaveLength(2);
   });
 
   it.each([
@@ -150,7 +180,7 @@ describe('P2: POST /api/agencies  request -> response -> DB', () => {
     ['name wrong type', { name: 5 }],
     ['null name', { name: null }],
     ['name only whitespace', { name: '   ' }],
-    ['name too long', { name: 'n'.repeat(401) }],
+    ['name too long', { name: 'n'.repeat(201) }],
     ['NUL in name', { name: 'a\u0000b' }],
     ['lone surrogate', { name: '\ud800' }],
     ['RTL override', { name: 'a‮b' }],
@@ -571,12 +601,16 @@ describe('P2: session time (route level)', () => {
     ).toBe(401);
   });
 
-  it('clock skew: a session issued 30 s in the future is accepted, 5 minutes in the future is refused', async () => {
+  it('clock skew: a session issued ahead of this server clock is accepted, even 5 minutes ahead (the database clock issued it)', async () => {
     expect(
       (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(30_000)) })).status,
     ).toBe(200);
     expect(
       (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(300_000)) })).status,
+    ).toBe(200);
+    // Far beyond any clock difference: refused.
+    expect(
+      (await call(meRoute.GET, '/api/me', { cookie: cookie(team.owner, at(3_600_000)) })).status,
     ).toBe(401);
   });
 

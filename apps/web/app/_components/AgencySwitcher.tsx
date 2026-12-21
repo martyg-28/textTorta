@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { api } from './api';
+import { api, handle } from './api';
 
 export interface SwitcherAgency {
   agencyId: string;
@@ -25,12 +25,12 @@ export function AgencySwitcher({
         id="agency-switcher"
         value={activeAgencyId}
         aria-describedby={error === null ? undefined : 'agency-switcher-error'}
-        onChange={async (event) => {
+        onChange={handle(async (event) => {
           setError(null);
           const result = await api('POST', '/api/session/agency', { agencyId: event.target.value });
           if (result.ok) router.refresh();
           else setError(result.message);
-        }}
+        })}
       >
         {agencies.map((a) => (
           <option key={a.agencyId} value={a.agencyId}>

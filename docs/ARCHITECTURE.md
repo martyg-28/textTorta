@@ -2,6 +2,11 @@
 
 Status: design of record for the v0.6+ rebuild. Update this file in the same PR as any change that contradicts it.
 
+**Built or planned.** Sections 4 (tenancy), 5 (identity and access) and the parts of 13 that say so are built and
+tested; see `DEVELOPMENT_STATUS.md` for the evidence. Sections 3 and 6 to 12 and the worker, infrastructure and
+cost parts of sections 2 and 13 describe the intended design of parts that **do not exist yet**; each heading says
+"planned". Read them as a plan, not as a description of the code.
+
 ## 1. Scope and non-goals
 
 TextTorta is a multi-tenant business messaging platform for agencies: contacts, screening, campaigns,
@@ -14,18 +19,18 @@ filtering, or sending while a provider has not approved the registered use case.
 
 ```
 apps/web          Next.js (App Router): UI and HTTP API route handlers
-apps/worker       Long-running Node process: SQS consumers and scheduled jobs
+apps/worker       Long-running Node process. Today a stub (config, logging, clean SIGTERM); SQS consumers and scheduled jobs are planned
 packages/core     Domain logic, data access, migrations runner (no framework imports)
-db/migrations     Numbered SQL files: the only way schema changes
-infra             AWS CDK app (TypeScript)
+db/migrations     Numbered SQL files: the only way schema changes (forward-only, see 'Migration policy' in section 13)
+infra             Placeholder. The AWS CDK app (TypeScript) is planned, no infrastructure code exists
 legacy            v0.5 Python pilot, reference only, removed once policy tests are ported
-docs              Architecture, roadmap, cost documents, runbooks
+docs              Architecture, roadmap, audit reports. Cost documents and runbooks are planned
 ```
 
 `packages/core` must not import from `apps/*`. Provider adapters (SMS, number lookup, registration) will live in
 `packages/providers` when milestone M4 adds them; none exists yet.
 
-## 3. Runtime topology (AWS)
+## 3. Runtime topology (AWS) (planned, not built)
 
 - ALB -> ECS Fargate service `web` (Next.js standalone build).
 - ECS Fargate service `worker` consuming SQS queues: `import`, `send`, `webhook`, each with a DLQ.
@@ -159,15 +164,36 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     `sslmode`, `sslrootcert`, `application_name`, `connect_timeout` are rejected by config and by
     `createDatabase`: node-postgres forwards every other parameter (`options`, `statement_timeout`, `user`,
     `host`, ...) to the server or the connection.
-  - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email` and
-    `created_at` of users who have an **active** membership in the current agency (removed members are not
+  - `users` is global (no `agency_id`) but still has forced RLS: `tt_app` may read only `id`, `email`, `email_verified`
+    and `created_at` of users who have an **active** membership in the current agency (removed members are not
     visible), and nothing else. `users.email_verified` records the identity provider's assertion;
     `system_upsert_user(subject, email, email_verified)` writes the two together, and accepting an invite
     needs a verified email (`email_not_verified`). Addresses are normalised in exactly one place,
     `normalize_email()` in the database (trim, ASCII lower-case, non-ASCII refused with `email_not_ascii`).
-  - `tt_system` has no table privileges. The enumerated functions so far: `system_upsert_user`,
-    `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain codes),
-    `system_lookup_invite`, `system_accept_invite`.
+  - `tt_system` has no table privileges. The seven enumerated functions: `system_upsert_user`,
+    `system_get_user`, `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain
+    codes; replays an identical request within a window, see below), `system_lookup_invite`,
+    `system_accept_invite` and `system_revoke_sessions`. The system pool serves `GET /api/me`,
+    `POST /api/agencies`, `POST /api/invites/accept` and `POST /api/auth/logout`; agency-scoped routes use
+    `withTenant`.
+  - Sign-out cut-off (migration `0016`): `system_revoke_sessions(user, session_issued_at_ms)` sets
+    `users.sessions_valid_after` to `greatest(old cut-off, clock_timestamp(), least(presented issue time,
+    clock_timestamp() + 10 minutes))`. A presented value that is NULL, NaN, infinite, not positive or beyond the
+    year 2096 is treated as absent. So a validly sealed cookie issued up to 10 minutes ahead of the database clock
+    (a web clock ahead, a database clock stepped back or failed over, a legacy cookie) dies at its own sign-out,
+    and no hostile value can push the cut-off more than 10 minutes ahead. New sessions are issued at
+    `system_session_issue_time_ms(user)`: the database clock, or one millisecond past the user's cut-off when that
+    is later, so a sign-in right after a sign-out is never behind the cut-off (no sign-in loop). Remaining caveat:
+    the web app accepts a session issue time up to 10 minutes ahead of its own clock
+    (`SESSION_ISSUE_SKEW_SECONDS`), so a cut-off that was pushed ahead (by a presented time ahead of the database)
+    plus web-versus-database skew must stay under 10 minutes for the session issued right after to be accepted; if
+    it does not, that person's sign-ins are rejected for at most the time until the cut-off passes (never more than
+    10 minutes). `/api/ready` flags skew from 9 minutes (see Readiness). A cookie issued more than 10 minutes ahead
+    of the database clock that the web app accepts (web clock more than 10 minutes ahead) survives sign-out until its
+    own expiry; the skew gate exists to keep that case from arising.
+  - `system_create_agency` takes a dedupe window (migration `0014`): after locking the user's row it returns the
+    agency the same user created with the same name within the window instead of creating another, so a double
+    submit does not make two agencies. The route passes 10 seconds when the client chose no slug.
   - An agency keeps at least one active owner at any isolation level: the trigger on `memberships` takes the
     agency lock (a write, not only a lock) before counting. When a member is removed or demoted below admin,
     their pending invites are revoked by trigger in the same transaction (an owner demoted to admin loses
@@ -215,8 +241,11 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   session routes; the sign-in flow fails closed), because a duplicate means one copy is shadowing the other.
 - Sign-out and revocation: `users.sessions_valid_after` (default `-infinity`). Sign-out sets it to now() through
   `system_revoke_sessions`, and `authenticate()` refuses a session issued at or before it, so a copied cookie stops
-  working on every device at once. The check compares the application's clock (session issue time) with the
-  database's (cut-off time); keep both on NTP. A failed revocation makes sign-out an error rather than a silent
+  working on every device at once. Issue time and cut-off are both the database's clock. The web server's clock only
+  matters for expiry (8 hours) and for refusing an issue time more than 10 minutes ahead of it, so a database clock
+  that runs ahead or behind by minutes does not log anyone out or lock anyone out; `GET /api/ready` logs a warning with the
+  skew in seconds (at most once a minute) when the two clocks are more than 30 seconds apart, and answers 503 only when they
+  are more than 9 minutes apart (close to the 10-minute limit where new sessions would be refused). Keep both on NTP. A failed revocation makes sign-out an error rather than a silent
   success. After revoking, the browser is sent to `AUTH_LOGOUT_URL` (the Cognito hosted-UI `/logout`, with `client_id`
   and `logout_uri` = `APP_BASE_URL`, which must be a registered sign-out URL) or else to the discovery document's
   `end_session_endpoint` if it advertises one, or else stays local. Removing a member still takes effect on the next
@@ -252,7 +281,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
   through `globalThis`.
 
-## 6. Contacts, import, research
+## 6. Contacts, import, research (planned, not built)
 
 - `contacts`: phone stored as E.164, unique `(agency_id, phone_e164)`; trigram index on name, `text_pattern_ops`
   index for phone prefix search.
@@ -262,7 +291,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
 - `research_records` (market discovery output) has no foreign key into contacts or messages. Promotion to a contact is
   an explicit, audited action.
 
-## 7. Eligibility: who may be messaged
+## 7. Eligibility: who may be messaged (planned, not built)
 
 A single SQL function `contact_eligibility(agency_id, contact_id, campaign_id, at)` returns `eligible` or a
 reason code. It is used when a campaign is materialised and again inside the send transaction.
@@ -279,7 +308,7 @@ send window (default 08:00 to 21:00, stricter per state); under the per-contact 
 Unknown is never treated as pass. Consent events are append-only and carry source, disclosure text, timestamp
 and an evidence pointer; bulk consent on import needs per-row source and date plus an uploaded evidence file and a named attestation.
 
-## 8. Opt-out and inbound
+## 8. Opt-out and inbound (planned, not built)
 
 - Exact keywords STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPTOUT, and the provider's own opt-out
   flag, create a suppression immediately.
@@ -288,7 +317,7 @@ and an evidence pointer; bulk consent on import needs per-row source and date pl
 - START / UNSTOP removes a keyword suppression only; it never creates consent. HELP gets the agency's registered help text.
 - Any other reply opens or updates a conversation and changes nothing about eligibility.
 
-## 9. Sending
+## 9. Sending (planned, not built)
 
 1. Launch: in one transaction, insert `campaign_recipients` for eligible contacts, `messages` rows in `queued`,
    and `outbox` rows.
@@ -301,10 +330,10 @@ and an evidence pointer; bulk consent on import needs per-row source and date pl
    token, else query the provider's message list by to/from/time window. Found -> adopt; confirmed absent after the
    window -> `failed_unsent`. Never re-send automatically.
 
-Gate (all must hold): `TT_LIVE_SENDING=enabled` for the environment, `agencies.live_sending_enabled`,
+Planned gate (none of it exists; only the `agencies.live_sending_enabled` column, default false, does; no code sends) (all must hold): `TT_LIVE_SENDING=enabled` for the environment, `agencies.live_sending_enabled`,
 provider-reported campaign registration `approved`, sender number active. Default for every flag is off.
 
-## 10. Provider integration
+## 10. Provider integration (planned, not built)
 
 Ports in `packages/core`: `SmsProvider`, `NumberLookup`, `RegistrationProvider`, `NumberProvisioning`.
 First adapter: Twilio, one subaccount per agency. A second adapter (Telnyx) can be added without touching core.
@@ -320,27 +349,36 @@ enqueue for processing. Status moves only forward through a ranked state machine
 Every row that results from a provider call carries `provider_mode` (`live` or `stub`). The stub adapter exists only under
 test configuration, and the UI shows a persistent banner whenever the agency is not live.
 
-## 11. Inbox
+## 11. Inbox (planned, not built)
 
 `conversations` (one per agency + contact), `messages`, assignment to a member. Real-time delivery uses
 Server-Sent Events: the client sends its last event id; the server replays from `inbox_events` by cursor and then
 pushes new rows, with heartbeats every 20 s. Wake-ups come from Postgres `LISTEN/NOTIFY` carrying ids only; a 5 s
 poll of the cursor is the fallback, so a lost notification delays an event but cannot drop it.
 
-## 12. Usage ledger
+## 12. Usage ledger (planned, not built)
 
 `usage_ledger` is append-only. Entry types: `sms_outbound`, `sms_inbound`, `lookup`, `number_rental`,
 `registration_fee`, `carrier_fee`. Each row has `amount_micros`, `currency`, `cost_status` (`estimated` or
 `provider_confirmed`), `provider_mode`, and a reference to the message or number. Confirmation rows supersede
 estimates by reference rather than updating them. Analytics read only from the ledger.
 
-Telecom costs live in `docs/COSTS_TELECOM.md`; AWS costs in `docs/COSTS_INFRASTRUCTURE.md`. They are never merged.
+Planned: telecom costs and AWS costs will be documented in two separate documents (`docs/COSTS_TELECOM.md` and `docs/COSTS_INFRASTRUCTURE.md`) and never merged. Neither document exists yet.
 
 ## 13. Cross-cutting
 
-- Logging: JSON lines with `ts`, `level`, `msg`, `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers.
+- Logging: JSON lines with `ts`, `level`, `msg`, and where known `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers. Three startup lines (`apps/web/lib/startup.ts`) and the last-resort fallback line for a failure inside the logger itself (`apps/web/lib/http.ts`) are written without `ts`.
+- Health and readiness: `GET /api/health` is static (the process is up). `GET /api/ready` pings both pools (`select 1`, 2 s) and re-checks the role posture (at most every 30 s); 200 `{"status":"ready"}` or 503 `{"status":"unavailable"}` with `Retry-After`. Liveness is `/api/health`: for the container or orchestrator's restart decision only (it has no dependencies, so a database outage never restarts the process). Readiness is `/api/ready`: for traffic routing, so the load balancer's health check (target group) polls `/api/ready`, which also goes 503 the moment a drain begins, and so does the deployment gate. `/api/ready` also compares the database clock with the web server's clock (a warning that names the skew in seconds, at most once a minute, when they differ by more than 30 s; 503 only past 9 minutes), answers 503 once a shutdown has begun, and is single flight with a 1 s cache (any number of requests cost the database about one probe per second; `Database.ping` also shares one probe among concurrent callers and does not start another while an earlier one is unsettled). The probe is bounded on its own: each of its queries has a client-side `query_timeout` equal to the readiness timeout, so a `select 1` on a black-holed connection fails (and the pool discards that connection) instead of waiting for the operating system's retransmission timeout, and a probe flight older than twice the timeout is abandoned so the next request probes again on another connection. Readiness therefore recovers within a few seconds once the database is reachable on new connections (`apps/web/test/black-hole.integration.test.ts`, with a TCP proxy that stops forwarding mid-connection). It is unauthenticated and does real work, so it is for the load balancer and the deployment gate only: do not route it on the public listener.
+- Database TLS: with `TT_ENV=production`, every database URL (`DATABASE_URL`, `DATABASE_URL_SYSTEM`, and `DATABASE_URL_OWNER`, `DATABASE_URL_ADMIN` for migration and provisioning) must carry exactly one `sslmode=verify-full` and no white space or control characters, and the connection settings the client library derives from it (`pg-connection-string`, the parser `pg` itself uses) must turn TLS on with certificate verification; anything else stops startup. `verify-ca` is not accepted (it does not check the host name). The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) go one step further when `TT_ENV` is unset or unrecognised: a URL whose host is not loopback (`localhost`, 127.0.0.0/8, `::1`) is refused unless it passes the same TLS rule, or `TT_ENV=development` or `test` is set explicitly. Loopback hosts without `TT_ENV` keep working (the README flow, CI).
+- Pools: `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` (1 to 200, default 10 each) per process; keep processes times pool size below `max_connections`. A statement timeout is a 503 `database_timeout`, a lost or refused connection a 503 `service_unavailable` with `Retry-After`. The server-side `statement_timeout` cannot fire on a statement the server never receives, so every query also has a client-side `query_timeout` of the statement timeout plus 10 s (30 s + 10 s by default; none when the statement timeout is 0; per-call overrides of the statement timeout move it with them), and the pools enable TCP keepalive (first probe after 10 s). A black-holed connection is therefore abandoned within about 40 s instead of about 15 minutes; the client-side limit never pre-empts a healthy statement, because the server's limit fires first. A query abandoned this way is a 503 `service_unavailable`.
+- HTTP methods: a method a route does not implement gets a JSON 405 with `Allow` (not Next's empty 405); its log line (`request refused`, status 405) is written by the same JSON-lines logger as every other line, built from `@texttorta/core/logger` alone (no application, no database), so it has the same shape and honours `LOG_LEVEL`; `OPTIONS` gets 204. Known limit: a `TRACE` request is answered 500 by the Next.js runtime before any application code runs, and no proxy matcher can select by method; drop `TRACE` at the reverse proxy. Likewise the load balancer must enforce a request body timeout (see "Request bodies" below).
+- Request bodies: the limits live in one module, `apps/web/lib/body-limit.ts`: a map from path prefix to bytes (`BODY_LIMITS`), looked up by `bodyLimitFor(pathname)` (the longest prefix on a path-segment boundary wins; no match gives the 16 KiB default). Today the only entry is `/api`, 16 KiB, so every existing JSON route behaves as before. Upload routes and provider-webhook routes (planned, not built) will register their own limits there and their own raw-body handling: `readJson` is for JSON bodies only, a webhook signature is checked over the raw bytes, and an upload streams. The proxy layer buffers at most 32 KiB (`proxyClientMaxBodySize`), so a limit above that also needs that setting raised for the path. The JSON API reads at most 16 KiB by default and stops reading at the limit (413), and the proxy layer caps buffered bodies at 32 KiB. A body that declares a `Content-Length` over 16 KiB is refused with 413 by `proxy.ts` before it is buffered. Past 32 KiB Next.js hands a route an empty body, not the first 32 KiB, so a chunked body (no length) beyond that reaches `readJson` as an empty chunked body, which it also answers 413 (an empty chunked body is not valid JSON either way). Known limit: a client that sends a body very slowly (a slow trickle, within the size limit) is not cut off by the application. Enforce a request header and body timeout at the load balancer or reverse proxy (as with dropping `TRACE`, this is not solved in application code). The Next.js image optimizer is disabled.
+- Shutdown: Next.js stops accepting connections on SIGTERM or SIGINT, keeps serving the requests it holds, and exits 143 or 130 when they are done. `apps/web/lib/shutdown.ts` starts a drain at the signal (`beginShutdown` in `lib/app.ts`): `/api/ready` answers 503 from then on, `getApp()` never builds pools again (a request that needs them gets 503 `service_unavailable`), and both pools are closed when the last in-flight request (`run()` in `lib/http.ts`) has finished, or after a 10 s grace period at the latest. The pools are deliberately NOT closed at the signal: a request already running needs several queries and would fail on the second with "Cannot use a pool after calling end". Server-rendered pages are counted too, for their data access: `getViewer`, the team page's member and invite reads and the invite page's lookup run inside `withInFlight()` (`lib/app.ts`), so the pools are not closed between their queries. The React rendering that follows the data access is not counted; a drain that outlasts the 10 s grace period cuts whatever is still running. Tested by `apps/web/test/shutdown.integration.test.ts` and, with a real SIGTERM against the production build, `e2e/shutdown.build.test.ts`.
+- Images and static files: only `/_next/static` and `favicon.ico` bypass the proxy.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
+- Deploy order: run the migrations BEFORE deploying new application code. New code calls `system_revoke_sessions($1, $2)`, `system_create_agency($1..$4)` and `system_session_issue_time_ms($1)`, which only exist after `0013`, `0014` and `0016`; the code of the previous release keeps working against the new schema (the functions' new arguments have defaults), so migrate first, then roll the application out, and never the other way round. Rolling back the application is safe at any point; rolling back the schema is not possible (forward-only).
+- Migration policy (forward-only): there are no down migrations, by decision. A change is undone by a new, higher-numbered migration that reverses it; a migration that has been applied anywhere is never edited (the runner aborts on a changed checksum) and a new migration numbered below the highest applied one is refused. Before applying migrations to a database that holds real data, take a backup or snapshot (RDS automated backups plus a manual snapshot taken immediately before the release). Restore procedure: restore the snapshot to a new instance, check the restored `schema_migrations` table against `db/migrations`, run `npm run db:migrate` to apply anything newer, point the application at it, and then re-deploy the application version that matches the restored schema. Migrations are written so the previous application version keeps working against the new schema where practical (add columns and functions first, remove them in a later release); `0013`, `0014`, `0015` and `0016` replace `system_revoke_sessions` and `system_create_agency` with versions that accept an extra defaulted argument for that reason.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.
 - Tests: unit (Vitest), integration against real PostgreSQL, end-to-end with Playwright (`npm run e2e`: a real browser, the production build and the test OIDC provider on a
   throwaway database). Integration tests create a throwaway database per run; the web API integration tests call

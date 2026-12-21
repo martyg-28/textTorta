@@ -1,4 +1,11 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["vitest.config.ts", "vitest.global-setup.ts", "playwright.config.ts", "e2e/**/*.ts"]
+  "include": [
+    "vitest.config.ts",
+    "vitest.global-setup.ts",
+    "playwright.config.ts",
+    "stryker.vitest.config.ts",
+    "e2e/**/*.ts",
+    "scripts/**/*.ts"
+  ]
 }

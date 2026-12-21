@@ -529,11 +529,21 @@ describe('log sanitiser', () => {
     );
   });
 
-  // FINDING P2-003 (INFO, best-effort redaction): full-width digits are not recognised as a phone number.
-  it.fails('P2-003: masks a phone number written with full-width digits', () => {
+  // P2-003 (fixed): full-width digits used to slip past the pattern; the text is normalised (NFKC) first.
+  it('P2-003: masks a phone number written with full-width digits', () => {
+    const out = redactPhones('call \uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13');
+    expect(out).not.toContain('\uff10\uff11\uff12\uff13');
+    expect(out).toBe('call ***0123');
+  });
+
+  it('P2-003: also masks a +-prefixed full-width number, circled digits, and keyed full-width values', () => {
     expect(
-      redactPhones('call \uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13'),
-    ).not.toContain('\uff10\uff11\uff12\uff13');
+      redactPhones('\uff0b\uff11\uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13'),
+    ).toBe('***0123');
+    expect(redactPhones('x 415555\u2460\u2461\u2462\u2463 y')).toBe('x ***1234 y');
+    expect(
+      redactValue({ to: '\uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13' }),
+    ).toEqual({ to: '***0123' });
   });
 
   it('leaves UUIDs, ISO timestamps and 13-digit epoch milliseconds untouched', () => {

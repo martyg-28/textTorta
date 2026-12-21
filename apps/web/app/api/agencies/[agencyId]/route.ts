@@ -1,5 +1,11 @@
 import { getAgency, renameAgency } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../lib/http';
 import { renameAgencySchema } from '../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
@@ -39,3 +45,9 @@ export const PATCH = authedRoute<Params>(
     return json(view(await getAgency(app.db, actor)));
   },
 );
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { POST, PUT, DELETE, OPTIONS } = unsupportedMethods('/api/agencies/:agencyId', [
+  'GET',
+  'PATCH',
+]);

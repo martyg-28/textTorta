@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { api } from '../_components/api';
+import { AGENCY_NAME_MAX_LENGTH } from '@texttorta/core/domain';
+import { api, handle } from '../_components/api';
 
 export function CreateAgencyForm() {
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +27,7 @@ export function CreateAgencyForm() {
   }
 
   return (
-    <form onSubmit={submit} className="card" noValidate>
+    <form onSubmit={handle(submit)} className="card" noValidate>
       <div className="field">
         <label htmlFor="agency-name">Agency name</label>
         <input
@@ -35,7 +36,7 @@ export function CreateAgencyForm() {
           type="text"
           autoComplete="organization"
           required
-          maxLength={200}
+          maxLength={AGENCY_NAME_MAX_LENGTH}
           aria-invalid={error !== null}
           aria-describedby={
             error === null ? 'agency-name-hint' : 'agency-name-hint agency-name-error'

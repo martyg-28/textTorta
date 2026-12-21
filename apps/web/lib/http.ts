@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError, isAllowedOrigin, isDomainError, isUuid, type Logger } from '@texttorta/core';
 import { z } from 'zod';
-import { getApp, type App } from './app';
+import { getApp, trackRequest, type App } from './app';
 import { authenticate, type SessionUser } from './auth';
+import { bodyLimitFor, declaresOversizeBody, isSwallowedChunkedBody } from './body-limit';
 import { HttpError, describeError, errorResponse, unauthenticated } from './errors';
-
-const MAX_BODY_BYTES = 16 * 1024;
 
 export interface RouteContext<P> {
   params: Promise<P>;
@@ -52,6 +51,29 @@ export function agencyIdParam(value: string): string {
   return value.toLowerCase();
 }
 
+/**
+ * The body as text, read as a stream and abandoned as soon as it holds more than `limit` bytes: a chunked
+ * body without a Content-Length, or one that lies about its length, is cut off after at most one chunk past
+ * the limit instead of being buffered whole first (SEC-02).
+ */
+async function readCapped(request: Request, limit: number, tooLarge: () => Error): Promise<string> {
+  if (request.body === null) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+}
+
 /** The JSON body, validated: an object matching `schema` (use `.strict()` to refuse unknown keys). */
 export async function readJson<S extends z.ZodType>(
   request: Request,
@@ -65,22 +87,16 @@ export async function readJson<S extends z.ZodType>(
       message: 'The request body must be application/json.',
     });
   }
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) {
-    throw new HttpError({
+  const tooLarge = (): HttpError =>
+    new HttpError({
       status: 413,
       code: 'payload_too_large',
       message: 'The request is too large.',
     });
-  }
-  const text = await request.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
-    throw new HttpError({
-      status: 413,
-      code: 'payload_too_large',
-      message: 'The request is too large.',
-    });
-  }
+  const limit = bodyLimitFor(new URL(request.url).pathname);
+  if (declaresOversizeBody(request.headers.get('content-length'), limit)) throw tooLarge();
+  const text = await readCapped(request, limit, tooLarge);
+  if (isSwallowedChunkedBody(request.headers.get('transfer-encoding'), text)) throw tooLarge();
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -95,6 +111,8 @@ export async function readJson<S extends z.ZodType>(
 interface Spec {
   /** The route template, used in logs instead of the real path (which may hold an invite token). */
   route: string;
+  /** Skip the same-origin check (only for answers that do nothing, such as a 405). */
+  skipOriginCheck?: boolean;
 }
 
 async function run<P>(
@@ -110,10 +128,13 @@ async function run<P>(
   let app: App | undefined;
   let response: Response;
   let failure: unknown;
+  // Counted from the first line, so a shutdown drain waits for this request before it closes the pools.
+  const finished = trackRequest();
   try {
     app = await getApp();
     const origin = app.auth.appBaseUrl;
     if (
+      spec.skipOriginCheck !== true &&
       !isAllowedOrigin(
         {
           method: request.method,
@@ -150,6 +171,8 @@ async function run<P>(
   } catch (error) {
     failure = error;
     response = errorResponse(describeError(error));
+  } finally {
+    finished();
   }
   const status = response.status;
   const headers = new Headers(response.headers);
@@ -206,3 +229,5 @@ export function authedRoute<P = Record<string, never>>(
 ): (request: Request, context?: RouteContext<P>) => Promise<Response> {
   return (request, context) => run({ ...spec, authenticated: true }, request, context, handler);
 }
+
+export { ROUTE_METHODS, unsupportedMethods, type RouteMethod } from './methods';

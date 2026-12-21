@@ -1,5 +1,11 @@
 import { changeRole, removeMember } from '@texttorta/core';
-import { agencyIdParam, authedRoute, json, readJson } from '../../../../../../lib/http';
+import {
+  agencyIdParam,
+  authedRoute,
+  json,
+  readJson,
+  unsupportedMethods,
+} from '../../../../../../lib/http';
 import { changeRoleSchema } from '../../../../../../lib/schemas';
 
 export const dynamic = 'force-dynamic';
@@ -33,4 +39,10 @@ export const DELETE = authedRoute<Params>(
     await removeMember(app.db, { userId: user.userId, agencyId }, { targetUserId: params.userId });
     return new Response(null, { status: 204 });
   },
+);
+
+// Every other method: a JSON 405 with Allow, a request id and a log line (see unsupportedMethods).
+export const { GET, POST, PUT, HEAD, OPTIONS } = unsupportedMethods(
+  '/api/agencies/:agencyId/members/:userId',
+  ['PATCH', 'DELETE'],
 );

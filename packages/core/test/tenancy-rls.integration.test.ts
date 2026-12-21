@@ -856,6 +856,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'system_list_memberships',
     'system_lookup_invite',
     'system_revoke_sessions',
+    'system_session_issue_time_ms',
     'system_upsert_user',
   ];
   const APP_FUNCTIONS = [

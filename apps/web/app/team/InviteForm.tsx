@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
-import { api } from '../_components/api';
+import { api, handle } from '../_components/api';
 
 interface InviteResponse {
   invite: { email: string; role: string };
@@ -45,7 +45,7 @@ export function InviteForm({
 
   return (
     <>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={handle(submit)} noValidate>
         <div className="field">
           <label htmlFor="invite-email">Email address</label>
           <input
