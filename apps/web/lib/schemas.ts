@@ -51,4 +51,9 @@ export const changeRoleSchema = z.object({ role: roleSchema }).strict();
 export const inviteSchema = z
   .object({ email: text(1, EMAIL_INPUT_MAX_LENGTH), role: roleSchema })
   .strict();
+export const orderNumberSchema = z.object({ number: text(1, 20) }).strict();
+export const replySchema = z.object({ body: text(1, 3200) }).strict();
+export const assignSchema = z.object({ userId: text(36, 36).pipe(z.uuid()).nullable() }).strict();
+export const suppressionSchema = z.object({ phone: text(1, 40) }).strict();
+export const helpTextSchema = z.object({ helpText: text(1, 640) }).strict();
 export const acceptInviteSchema = z.object({ token: text(1, 256) }).strict();

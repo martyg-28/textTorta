@@ -1,4 +1,11 @@
-import { getAgency, isDomainError, type AgencyView, type MembershipSummary } from '@texttorta/core';
+import {
+  getAgency,
+  getGate,
+  isDomainError,
+  type AgencyView,
+  type Gate,
+  type MembershipSummary,
+} from '@texttorta/core';
 import { headers } from 'next/headers';
 import { getApp, withInFlight, type App } from './app';
 import { authenticate, selectedAgencyId, type SessionUser } from './auth';
@@ -9,6 +16,8 @@ export interface Viewer {
   memberships: MembershipSummary[];
   /** The active agency with the viewer's role and the live-sending flag, read from the database now. */
   active: AgencyView | null;
+  /** The live-send gate of the active agency; null when there is no active agency. */
+  gate: Gate | null;
   /**
    * The browser still names an agency (selected earlier) that the user cannot use now, and they have no
    * other: removed from it, or the cookie was forged. Pages then answer 403.
@@ -35,12 +44,16 @@ async function readViewer(): Promise<Viewer | null> {
   const selected = selectedAgencyId(app, cookieHeader);
   const chosen = memberships.find((m) => m.agencyId === selected) ?? memberships[0];
   let active: AgencyView | null = null;
+  let gate: Gate | null = null;
   if (chosen !== undefined) {
     try {
-      active = await getAgency(app.db, { userId: user.userId, agencyId: chosen.agencyId });
+      const actor = { userId: user.userId, agencyId: chosen.agencyId };
+      active = await getAgency(app.db, actor);
+      gate = await getGate(app.db, actor, app.messaging);
     } catch (error) {
       // Removed between the two reads: treated as no access to that agency.
       if (!(isDomainError(error) && error.code === 'forbidden')) throw error;
+      active = null;
     }
   }
   return {
@@ -48,6 +61,7 @@ async function readViewer(): Promise<Viewer | null> {
     user,
     memberships,
     active,
+    gate,
     lostAccess: active === null && selected !== null && memberships.length === 0,
   };
 }
