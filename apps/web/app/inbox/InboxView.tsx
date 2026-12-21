@@ -99,7 +99,11 @@ export function InboxView({
     if (mine !== generation.current || !detail.ok) return;
     setThread({ id: open, messages: detail.data.messages });
     if (list.data.conversations.some((c) => c.id === open && c.unreadCount > 0)) {
-      await api('POST', `${base}/${open}/read`);
+      const read = await api('POST', `${base}/${open}/read`);
+      if (mine !== generation.current || !read.ok) return;
+      setConversations(
+        list.data.conversations.map((c) => (c.id === open ? { ...c, unreadCount: 0 } : c)),
+      );
     }
   }, [base]);
 

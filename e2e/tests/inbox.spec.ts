@@ -78,6 +78,8 @@ test('inbox: order a number, receive live, assign, reply held, STOP blocks the n
   await expect(
     page.getByTestId('message').filter({ hasText: 'Automatic opt-out confirmation' }),
   ).toContainText('Held, not sent');
+  // The open conversation is marked read, including what arrived while it was open.
+  await expect(page.getByTestId('unread')).toHaveCount(0);
   await shot(page, '4-opted-out');
 
   // The server refuses it too, not only the disabled button.
