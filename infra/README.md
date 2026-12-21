@@ -1,4 +1,9 @@
 # infra
 
-Placeholder. The AWS CDK app (TypeScript) arrives in milestone M7. See `docs/ARCHITECTURE.md`
-section 3 for the runtime topology it will implement.
+AWS CDK app (TypeScript), Dockerfiles and deploy scripts. Implemented and synthesised, not deployed.
+See [`docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md).
+
+```
+npm -w infra run synth
+npm -w infra test
+```

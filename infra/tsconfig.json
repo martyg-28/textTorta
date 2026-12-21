@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    // aws-cdk-lib's own types do not satisfy this flag (concrete constructs are not assignable to their interfaces).
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["bin/**/*.ts", "lib/**/*.ts", "docker/**/*.ts", "test/**/*.ts"]
+}

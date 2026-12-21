@@ -3,8 +3,8 @@
 Status: design of record for the v0.6+ rebuild. Update this file in the same PR as any change that contradicts it.
 
 **Built or planned.** Sections 4 (tenancy), 5 (identity and access) and the parts of 13 that say so are built and
-tested; see `DEVELOPMENT_STATUS.md` for the evidence. Sections 3 and 6 to 12 and the worker, infrastructure and
-cost parts of sections 2 and 13 describe the intended design of parts that **do not exist yet**; each heading says
+tested; see `DEVELOPMENT_STATUS.md` for the evidence. Sections 6 to 12 and the worker parts of sections 2 and 13
+describe the intended design of parts that **do not exist yet**; each heading says
 "planned". Read them as a plan, not as a description of the code.
 
 ## 1. Scope and non-goals
@@ -22,21 +22,27 @@ apps/web          Next.js (App Router): UI and HTTP API route handlers
 apps/worker       Long-running Node process. Today a stub (config, logging, clean SIGTERM); SQS consumers and scheduled jobs are planned
 packages/core     Domain logic, data access, migrations runner (no framework imports)
 db/migrations     Numbered SQL files: the only way schema changes (forward-only, see 'Migration policy' in section 13)
-infra             Placeholder. The AWS CDK app (TypeScript) is planned, no infrastructure code exists
+infra             AWS CDK app (TypeScript), Dockerfiles, deploy scripts. Synthesised and tested, never deployed
 legacy            v0.5 Python pilot, reference only, removed once policy tests are ported
-docs              Architecture, roadmap, audit reports. Cost documents and runbooks are planned
+docs              Architecture, roadmap, audit reports. Deployment guide and infrastructure cost estimate; telecom costs and runbooks are planned
 ```
 
 `packages/core` must not import from `apps/*`. Provider adapters (SMS, number lookup, registration) will live in
 `packages/providers` when milestone M4 adds them; none exists yet.
 
-## 3. Runtime topology (AWS) (planned, not built)
+## 3. Runtime topology (AWS) (infrastructure implemented and synthesised, not deployed)
 
-- ALB -> ECS Fargate service `web` (Next.js standalone build).
-- ECS Fargate service `worker` consuming SQS queues: `import`, `send`, `webhook`, each with a DLQ.
-- RDS PostgreSQL 16 in private subnets. Both services connect directly with small pools.
-- Cognito user pool for identity. S3 buckets: `imports`, `evidence` (consent artefacts); both private and encrypted.
-- Secrets Manager for provider credentials and database passwords. CloudWatch logs and alarms.
+The code is in `infra/`, the procedure in `docs/DEPLOYMENT.md`. Items below that depend on application features
+(queue consumers, imports, sending) are still planned.
+
+- ALB (HTTPS only, HTTP redirects) with WAF -> ECS Fargate service `web` (Next.js standalone build).
+- ECS Fargate service `worker`. Built: one SQS `jobs` queue with a DLQ. Planned: consumers, and separate
+  `import`, `send` and `webhook` queues when they exist.
+- RDS PostgreSQL 16 in isolated subnets, `rds.force_ssl=1`, `sslmode=verify-full`. Both services connect directly.
+- Cognito user pool (public client with PKCE). S3 bucket for imports, private and encrypted. Planned: an
+  `evidence` bucket (consent artefacts).
+- Secrets Manager for database passwords, the session secret and a provider-key placeholder. CloudWatch logs and
+  alarms.
 
 Lambda is not used: CSV imports can exceed 15 minutes and Lambda-to-RDS needs a proxy; one worker
 service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
@@ -213,8 +219,8 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
       applies to every inserted row.
     - **Plaintext passwords in `CREATE ROLE` / `ALTER ROLE` can be captured by statement logging**
       (`log_statement`, `log_min_duration_statement`, `pg_stat_statements` on some setups). `db:provision-logins`
-      is for local development and CI only. Production logins come from infrastructure code (Secrets Manager
-      with IAM or generated-secret rotation), never from this command.
+      is for local development and CI only. Production logins are created by the migration task in `infra/docker/`
+      from generated Secrets Manager secrets, sending only SCRAM verifiers, never with this command.
 
 ## 5. Identity and access
 
@@ -363,7 +369,8 @@ poll of the cursor is the fallback, so a lost notification delays an event but c
 `provider_confirmed`), `provider_mode`, and a reference to the message or number. Confirmation rows supersede
 estimates by reference rather than updating them. Analytics read only from the ledger.
 
-Planned: telecom costs and AWS costs will be documented in two separate documents (`docs/COSTS_TELECOM.md` and `docs/COSTS_INFRASTRUCTURE.md`) and never merged. Neither document exists yet.
+Telecom costs and AWS costs are documented separately and never merged. The AWS estimate (unverified) is in
+`docs/costs/infrastructure.md`; the telecom document is planned.
 
 ## 13. Cross-cutting
 
