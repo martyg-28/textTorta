@@ -15,6 +15,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   one-off migration task, a manual deploy workflow using GitHub OIDC, `docs/DEPLOYMENT.md` and
   `docs/costs/infrastructure.md` (unverified estimates). A CI job runs the infrastructure tests, synthesis and
   image builds.
+- Infrastructure review fixes (still not deployed): the migration roles have fixed names and `iam:PassRole` lists
+  exactly them; web keep-alive (65 s) outlasts the load balancer's idle timeout; the deploy job may run 120
+  minutes and fails, instead of skipping, for production from a branch other than `main`; the database KMS key is
+  always retained; staging secrets have generated names and its import bucket is emptied on removal; auto scaling
+  alone sets the web task count; in staging the AWS common WAF rules only count; the RDS certificate bundle is
+  checked against a pinned SHA-256; the CI non-root check fails when the container does not run.
 - Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
   connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
   naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).

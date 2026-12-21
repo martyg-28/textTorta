@@ -110,7 +110,10 @@ and this permissions policy:
     {
       "Effect": "Allow",
       "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::<account-id>:role/TextTorta-<stage>-Platform-Migrate*",
+      "Resource": [
+        "arn:aws:iam::<account-id>:role/texttorta-<stage>-migrate-task",
+        "arn:aws:iam::<account-id>:role/texttorta-<stage>-migrate-exec"
+      ],
       "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
     },
     {
@@ -121,6 +124,10 @@ and this permissions policy:
   ]
 }
 ```
+
+`iam:PassRole` covers only the two roles of the migration task, which the workflow starts itself. The roles of
+the web and worker tasks are passed by CloudFormation, under the CDK bootstrap roles. IAM role names are global,
+so the same stage cannot be deployed to two regions of one account.
 
 The CDK bootstrap roles that the first statement allows are powerful (by default the CloudFormation execution
 role is an administrator). Protect the GitHub environments accordingly.
@@ -141,7 +148,16 @@ role is an administrator). Protect the GitHub environments accordingly.
 
 Run the **Deploy** workflow (Actions, Deploy, Run workflow) for `staging`. It deploys the Registry stack, builds
 and pushes both images tagged with the commit SHA, deploys the Platform stack, runs the migration task, then
-deploys the Service stack. Production runs only from `main`.
+deploys the Service stack. Production runs only from `main`; from any other branch the run fails.
+
+If the first **production** create fails, the rollback can leave resources behind that are retained on purpose
+and have fixed names, and the next attempt fails with "already exists". Check for them and delete them before
+retrying: the secrets `texttorta-production/*` (use
+`aws secretsmanager delete-secret --force-delete-without-recovery`, or the name stays taken for days), the log
+groups `/texttorta/production/*` and `/aws/rds/instance/texttorta-production/postgresql`, the database instance
+`texttorta-production` (turn deletion protection off first), and the `texttorta-production/*` ECR repositories
+if the Registry stack was the one that failed. Retained resources without fixed names (KMS key, import bucket,
+user pool) do not block a retry but stay until deleted. Do this only for a create that never held data.
 
 Then, if you did not set the hosted zone variables, point the host name at the `LoadBalancerDnsName` output of
 the Service stack (CNAME or alias). Check `https://<host>/api/health`, then register an account and sign in.
@@ -171,9 +187,19 @@ stack outputs.
 Run it before the services are updated, always (`docs/ARCHITECTURE.md`, deploy order). Take a manual snapshot
 before a production release that contains a migration.
 
+## Web application firewall
+
+In both stages WAF blocks `TRACE`, public requests to `/api/ready` and more than 2000 requests per 5 minutes
+from one address. The AWS common rule set blocks in production, except that the body size rule only counts. In
+staging the whole rule set only counts: read the sampled requests and metrics there for false positives. A
+change that the rule set would block in production is therefore not blocked in staging.
+
 ## Secrets
 
-All are in Secrets Manager under `texttorta-<stage>/`. No value is in the repository or in a template.
+All are in Secrets Manager. In production they are named `texttorta-production/<secret>`. In staging the names
+are generated, so that the stack can be removed and created again; the ARNs are outputs of the Platform stack
+(`AppLoginSecretArn`, `SystemLoginSecretArn`, `SessionSecretArn`, `ProviderApiKeySecretArn`). No value is in the
+repository or in a template.
 
 | Secret               | Set by                  | Notes                                                          |
 | -------------------- | ----------------------- | -------------------------------------------------------------- |
@@ -184,7 +210,8 @@ All are in Secrets Manager under `texttorta-<stage>/`. No value is in the reposi
 | `provider-api-key`   | **you**, when it exists | Placeholder. No code reads it and no task has access to it yet |
 
 ```
-aws secretsmanager put-secret-value --secret-id texttorta-<stage>/provider-api-key --secret-string file://key.txt
+# <secret-id>: texttorta-production/provider-api-key, or in staging the ProviderApiKeySecretArn output
+aws secretsmanager put-secret-value --secret-id <secret-id> --secret-string file://key.txt
 ```
 
 Changed secrets reach running tasks only when tasks are replaced
@@ -209,8 +236,11 @@ everyone out. No automatic rotation is configured.
 
 ## Removing staging
 
-`cdk destroy` of the Service, Platform and Registry stacks. A final database snapshot and the ECR repositories
-remain and cost money until deleted by hand. Production refuses deletion while protection is on.
+`cdk destroy` of the Service, Platform and Registry stacks. Uploaded imports are deleted with the bucket. A final
+database snapshot, the KMS key that encrypts it and the ECR repositories remain and cost money until deleted by
+hand; delete the key only after the snapshot. The Platform and Service stacks can be created again afterwards.
+The repository names are fixed, so either keep the Registry stack or delete the two repositories before
+deploying it again. Production refuses deletion while protection is on.
 
 ## Known limits
 
@@ -218,5 +248,6 @@ remain and cost money until deleted by hand. Production refuses deletion while p
 - No load balancer access logs, WAF logs or VPC flow logs.
 - WAF and the ALB do not cut off a slowly sent request body (see "Request bodies" in `docs/ARCHITECTURE.md`).
 - Cognito sends email with its built-in sender, which has a low daily limit. Configure SES before real use.
-- The images download the Amazon RDS certificate bundle at build time, so a build needs that host.
+- The images download the Amazon RDS certificate bundle at build time, so a build needs that host. Its SHA-256
+  is pinned in both Dockerfiles: when AWS changes the bundle, builds fail until the checksum is updated.
 - The worker is still a stub; the queue and the bucket exist but nothing uses them yet.
