@@ -4,6 +4,7 @@ import {
   isDatabaseUnavailable,
   isStatementTimeout,
   isDomainError,
+  isProviderError,
   type DomainErrorCode,
 } from '@texttorta/core';
 import { ZodError } from 'zod';
@@ -18,6 +19,9 @@ export const ERROR_CODES = [
   'database_timeout',
   'method_not_allowed',
   'auth_failed',
+  'invalid_signature',
+  'messaging_not_configured',
+  'provider_error',
 ] as const;
 export type HttpErrorCode = DomainErrorCode | (typeof ERROR_CODES)[number];
 
@@ -41,6 +45,13 @@ export class HttpError extends Error {
     this.info = info;
   }
 }
+
+export const messagingNotConfigured = (): HttpError =>
+  new HttpError({
+    status: 503,
+    code: 'messaging_not_configured',
+    message: 'No messaging provider is configured.',
+  });
 
 export const unauthenticated = (): HttpError =>
   new HttpError({ status: 401, code: 'unauthenticated', message: 'Authentication is required.' });
@@ -91,6 +102,15 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
   invite_already_accepted: { status: 409, message: 'This invitation has already been used.' },
   invite_revoked: { status: 409, message: 'This invitation was revoked.' },
   invite_expired: { status: 409, message: 'This invitation has expired.' },
+  recipient_suppressed: {
+    status: 409,
+    message: 'This number has opted out or is suppressed. Nothing was sent.',
+  },
+  number_taken: { status: 409, message: 'That number is not available.' },
+  opt_out_protected: {
+    status: 409,
+    message: 'The recipient opted out. Only they can opt back in, by texting START.',
+  },
   token_taken: { status: 409, message: 'The request conflicted with another one. Try again.' },
   serialization_failure: { status: 503, message: 'The service is busy. Try again.' },
   deadlock_detected: { status: 503, message: 'The service is busy. Try again.' },
@@ -134,6 +154,13 @@ export function describeError(error: unknown): HttpErrorInfo {
       status: 503,
       code: 'database_timeout',
       message: 'The request took too long. Try again later.',
+    };
+  }
+  if (isProviderError(error)) {
+    return {
+      status: 502,
+      code: 'provider_error',
+      message: 'The messaging provider did not complete the request.',
     };
   }
   if (error instanceof ZodError) {

@@ -401,7 +401,19 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     const found = await withClient(t.appUrl, (c) => findRlsProblems(c));
     expect(found).toEqual([]);
     const exposed = await withClient(t.appUrl, (c) => listExposedRelations(c));
-    expect(exposed).toEqual(['agencies', 'audit_log', 'invites', 'memberships', 'users']);
+    expect(exposed).toEqual([
+      'agencies',
+      'agency_messaging',
+      'audit_log',
+      'conversations',
+      'invites',
+      'memberships',
+      'messages',
+      'phone_numbers',
+      'suppressions',
+      'usage_ledger',
+      'users',
+    ]);
     // Nothing else in schema public is a table the runtime roles can reach.
     const all = await withClient(t.appUrl, async (c) =>
       (
@@ -413,10 +425,18 @@ describe('T4: catalog check that every exposed table is protected (D9)', () => {
     );
     expect(all).toEqual([
       'agencies',
+      'agency_messaging',
       'audit_log',
+      'conversations',
       'invites',
       'memberships',
+      'message_events',
+      'messages',
+      'outbox',
+      'phone_numbers',
       'schema_migrations',
+      'suppressions',
+      'usage_ledger',
       'users',
     ]);
   });
@@ -855,6 +875,12 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     'system_get_user',
     'system_list_memberships',
     'system_lookup_invite',
+    'system_messaging_ingest_inbound',
+    'system_messaging_ingest_status',
+    'system_outbox_claim',
+    'system_outbox_complete',
+    'system_outbox_fail',
+    'system_outbox_submit',
     'system_revoke_sessions',
     'system_session_issue_time_ms',
     'system_upsert_user',
@@ -862,10 +888,18 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
   const APP_FUNCTIONS = [
     'app_audit_append',
     'app_change_member_role',
+    'app_conversation_assign',
+    'app_conversation_mark_read',
     'app_invite_member',
+    'app_message_reply',
+    'app_messaging_set_help_text',
+    'app_number_complete',
+    'app_number_reserve',
     'app_remove_member',
     'app_rename_agency',
     'app_revoke_invite',
+    'app_suppression_add',
+    'app_suppression_remove',
   ];
   // Called by the row-level-security policies, which run with the querying role's privileges.
   const POLICY_HELPERS = ['internal_actor_access'];
@@ -956,6 +990,9 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
         'agencies_require_owner',
         'memberships_keep_owner',
         'memberships_revoke_invites',
+        'memberships_unassign_conversations',
+        'messages_refuse_suppressed',
+        'messages_touch_conversation',
         ...SYSTEM_FUNCTIONS,
       ].sort(),
     );
