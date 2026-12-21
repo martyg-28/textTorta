@@ -70,6 +70,8 @@ export class ServiceStack extends Stack {
         PORT: String(WEB_PORT),
         // ECS sets HOSTNAME to the container's host name, which Next.js would bind to instead of all interfaces.
         HOSTNAME: '0.0.0.0',
+        // Milliseconds. Must outlast the load balancer's 60 s idle timeout, or it reuses closed connections (502).
+        KEEP_ALIVE_TIMEOUT: '65000',
         APP_BASE_URL: platform.appBaseUrl,
         AUTH_ISSUER: platform.auth.issuer,
         AUTH_CLIENT_ID: platform.auth.clientId,
@@ -104,7 +106,7 @@ export class ServiceStack extends Stack {
       cluster: platform.cluster,
       serviceName: `${name}-web`,
       taskDefinition: webTask,
-      desiredCount: config.web.desired,
+      // No desiredCount: auto scaling owns it, and a value here would reset it on every deployment.
       securityGroups: [webSecurityGroup],
       vpcSubnets: appSubnets,
       assignPublicIp: false,
@@ -205,7 +207,7 @@ export class ServiceStack extends Stack {
         metricName: name,
         sampledRequestsEnabled: true,
       },
-      rules: webAclRules(name, config.rateLimit),
+      rules: webAclRules(name, config.rateLimit, config.commonRulesCountOnly),
     });
     new wafv2.CfnWebACLAssociation(this, 'WebAclAssociation', {
       resourceArn: alb.loadBalancerArn,

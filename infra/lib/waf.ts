@@ -8,7 +8,11 @@ const visibility = (metricName: string): wafv2.CfnWebACL.VisibilityConfigPropert
 
 const noTransform = [{ priority: 0, type: 'NONE' }];
 
-export function webAclRules(name: string, rateLimit: number): wafv2.CfnWebACL.RuleProperty[] {
+export function webAclRules(
+  name: string,
+  rateLimit: number,
+  commonRulesCountOnly: boolean,
+): wafv2.CfnWebACL.RuleProperty[] {
   return [
     {
       // Next.js answers TRACE with a 500 before any application code runs (docs/ARCHITECTURE.md, HTTP methods).
@@ -55,7 +59,7 @@ export function webAclRules(name: string, rateLimit: number): wafv2.CfnWebACL.Ru
     {
       name: 'aws-common-rules',
       priority: 3,
-      overrideAction: { none: {} },
+      overrideAction: commonRulesCountOnly ? { count: {} } : { none: {} },
       statement: {
         managedRuleGroupStatement: {
           vendorName: 'AWS',

@@ -126,7 +126,8 @@ export class PlatformStack extends Stack {
     const databaseKey = new kms.Key(this, 'DatabaseKey', {
       description: `${name} database storage`,
       enableKeyRotation: true,
-      removalPolicy: config.protect ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+      // Every stage keeps the instance or a final snapshot, and neither can be read without this key.
+      removalPolicy: RemovalPolicy.RETAIN,
     });
     const engine = rds.DatabaseInstanceEngine.postgres({
       version: rds.PostgresEngineVersion.VER_16,
@@ -169,9 +170,12 @@ export class PlatformStack extends Stack {
     this.database.node.addDependency(databaseLogs);
 
     // Secrets -----------------------------------------------------------------------------------------
+    // A deleted secret keeps its name for days, so a fixed name would stop staging from being recreated.
+    const secretName = (suffix: string): { secretName?: string } =>
+      config.protect ? { secretName: `${name}/${suffix}` } : {};
     const login = (secretId: string, username: string): secretsmanager.Secret =>
       new secretsmanager.Secret(this, secretId, {
-        secretName: `${name}/db/${username}`,
+        ...secretName(`db/${username}`),
         description: `Database login ${username} (created in PostgreSQL by the migration task)`,
         generateSecretString: {
           secretStringTemplate: JSON.stringify({ username }),
@@ -184,13 +188,13 @@ export class PlatformStack extends Stack {
     const appLogin = login('AppLogin', DB_APP_LOGIN);
     const systemLogin = login('SystemLogin', DB_SYSTEM_LOGIN);
     this.sessionSecret = new secretsmanager.Secret(this, 'SessionSecret', {
-      secretName: `${name}/session-secret`,
+      ...secretName('session-secret'),
       description: 'SESSION_SECRET of the web application',
       generateSecretString: { passwordLength: 64, excludePunctuation: true },
       removalPolicy: removal,
     });
-    new secretsmanager.Secret(this, 'ProviderApiKey', {
-      secretName: `${name}/provider-api-key`,
+    const providerApiKey = new secretsmanager.Secret(this, 'ProviderApiKey', {
+      ...secretName('provider-api-key'),
       description:
         'Placeholder for the SMS provider API key. Set by an operator; nothing reads it yet',
       removalPolicy: removal,
@@ -269,6 +273,8 @@ export class PlatformStack extends Stack {
         },
       ],
       removalPolicy: removal,
+      // Staging only: lets the stack delete a bucket that still holds uploads.
+      autoDeleteObjects: !config.protect,
     });
     this.deadLetterQueue = new sqs.Queue(this, 'JobsDeadLetter', {
       queueName: `${name}-jobs-dlq`,
@@ -285,16 +291,19 @@ export class PlatformStack extends Stack {
     });
 
     // IAM ---------------------------------------------------------------------------------------------
-    const role = (roleId: string): iam.Role =>
+    const role = (roleId: string, roleName?: string): iam.Role =>
       new iam.Role(this, roleId, {
+        ...(roleName === undefined ? {} : { roleName }),
         assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
       });
     this.webTaskRole = role('WebTaskRole');
     this.workerTaskRole = role('WorkerTaskRole');
     this.webExecutionRole = role('WebExecutionRole');
     this.workerExecutionRole = role('WorkerExecutionRole');
-    const migrateTaskRole = role('MigrateTaskRole');
-    const migrateExecutionRole = role('MigrateExecutionRole');
+    // Named, so that the deploy role's iam:PassRole can list exactly these two (docs/DEPLOYMENT.md);
+    // generated names are truncated to 64 characters and match no useful pattern.
+    const migrateTaskRole = role('MigrateTaskRole', `${name}-migrate-task`);
+    const migrateExecutionRole = role('MigrateExecutionRole', `${name}-migrate-exec`);
 
     const allow = (target: iam.Role, actions: string[], resources: string[]): void => {
       target.addToPolicy(new iam.PolicyStatement({ actions, resources }));
@@ -373,5 +382,10 @@ export class PlatformStack extends Stack {
     });
     new CfnOutput(this, 'MigrationLogGroup', { value: this.logGroups.migrate.logGroupName });
     new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+    // Staging secrets have generated names; these say which is which.
+    new CfnOutput(this, 'AppLoginSecretArn', { value: appLogin.secretArn });
+    new CfnOutput(this, 'SystemLoginSecretArn', { value: systemLogin.secretArn });
+    new CfnOutput(this, 'SessionSecretArn', { value: this.sessionSecret.secretArn });
+    new CfnOutput(this, 'ProviderApiKeySecretArn', { value: providerApiKey.secretArn });
   }
 }

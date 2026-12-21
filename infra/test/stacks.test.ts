@@ -198,10 +198,111 @@ describe.each(STAGES)('%s', (stage) => {
         }
       }
     }
+    const all = Object.values(templates(stage)).flatMap((template: Template) =>
+      Object.entries(template.toJSON().Resources as Record<string, Resource>),
+    );
+    const managed = all.filter(
+      ([, r]) => r.Type === 'AWS::IAM::Role' && r.Properties.ManagedPolicyArns !== undefined,
+    );
+    // One exception, in staging: CDK's own function that empties the import bucket on removal.
+    expect(managed.map(([id]) => id)).toEqual(
+      production ? [] : [expect.stringMatching(/^CustomS3AutoDeleteObjects.*Role/)],
+    );
+    for (const [, role] of managed) {
+      const arns = role.Properties.ManagedPolicyArns as unknown[];
+      expect(arns).toHaveLength(1);
+      expect(JSON.stringify(arns)).toContain('service-role/AWSLambdaBasicExecutionRole');
+    }
     for (const role of resources(stage, 'AWS::IAM::Role')) {
-      expect(role.Properties.ManagedPolicyArns).toBeUndefined();
       expect(role.Properties.Policies).toBeUndefined();
     }
+  });
+
+  it('names the two roles that the deploy role passes to the migration task', () => {
+    const { platform } = templates(stage);
+    for (const suffix of ['task', 'exec']) {
+      const name = `texttorta-${stage}-migrate-${suffix}`;
+      expect(name.length).toBeLessThanOrEqual(64);
+      platform.hasResourceProperties('AWS::IAM::Role', { RoleName: name });
+    }
+    const roles = platform.findResources('AWS::IAM::Role');
+    const [migrate] = Object.values(
+      platform.findResources('AWS::ECS::TaskDefinition'),
+    ) as Resource[];
+    for (const key of ['TaskRoleArn', 'ExecutionRoleArn']) {
+      const reference = migrate?.Properties[key] as { 'Fn::GetAtt': [string, string] };
+      const role = roles[reference['Fn::GetAtt'][0]] as Resource;
+      expect(role.Properties.RoleName).toMatch(new RegExp(`^texttorta-${stage}-migrate-`));
+    }
+  });
+
+  it('keeps web connections open longer than the load balancer does', () => {
+    templates(stage).service.hasResourceProperties('AWS::ECS::TaskDefinition', {
+      ContainerDefinitions: [
+        Match.objectLike({
+          Name: 'web',
+          Environment: Match.arrayWith([{ Name: 'KEEP_ALIVE_TIMEOUT', Value: '65000' }]),
+        }),
+      ],
+    });
+    templates(stage).service.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', {
+      LoadBalancerAttributes: Match.arrayWith([
+        { Key: 'idle_timeout.timeout_seconds', Value: '60' },
+      ]),
+    });
+  });
+
+  it('keeps the database key, without which a kept snapshot is unreadable', () => {
+    const { platform } = templates(stage);
+    platform.hasResource('AWS::KMS::Key', {
+      DeletionPolicy: 'Retain',
+      UpdateReplacePolicy: 'Retain',
+    });
+  });
+
+  it(`${production ? 'keeps fixed-name secrets and the bucket' : 'can be removed and created again'}`, () => {
+    const { platform } = templates(stage);
+    const secrets = Object.entries(
+      platform.findResources('AWS::SecretsManager::Secret') as Record<string, Resource>,
+    ).filter(([id]) => /^(AppLogin|SystemLogin|SessionSecret|ProviderApiKey)/.test(id));
+    expect(secrets).toHaveLength(4);
+    for (const [, secret] of secrets) {
+      expect(secret.DeletionPolicy).toBe(production ? 'Retain' : 'Delete');
+      if (production) expect(secret.Properties.Name).toMatch(/^texttorta-production\//);
+      else expect(secret.Properties.Name).toBeUndefined();
+    }
+    platform.hasResource('AWS::S3::Bucket', { DeletionPolicy: production ? 'Retain' : 'Delete' });
+    platform.resourceCountIs('Custom::S3AutoDeleteObjects', production ? 0 : 1);
+  });
+
+  it('leaves the web task count to auto scaling', () => {
+    const { service } = templates(stage);
+    const services = Object.values(
+      service.findResources('AWS::ECS::Service') as Record<string, Resource>,
+    );
+    const web = services.find((s) => s.Properties.ServiceName === `texttorta-${stage}-web`);
+    expect(web).toBeDefined();
+    expect(web?.Properties.DesiredCount).toBeUndefined();
+    service.hasResourceProperties('AWS::ApplicationAutoScaling::ScalableTarget', {
+      MinCapacity: production ? 2 : 1,
+      MaxCapacity: production ? 6 : 2,
+    });
+  });
+
+  it(`${production ? 'blocks' : 'only counts'} what the AWS common rule set matches`, () => {
+    templates(stage).service.hasResourceProperties('AWS::WAFv2::WebACL', {
+      Rules: Match.arrayWith([
+        Match.objectLike({
+          Name: 'aws-common-rules',
+          OverrideAction: production ? { None: {} } : { Count: {} },
+          Statement: {
+            ManagedRuleGroupStatement: Match.objectLike({
+              RuleActionOverrides: [{ Name: 'SizeRestrictions_BODY', ActionToUse: { Count: {} } }],
+            }),
+          },
+        }),
+      ]),
+    });
   });
 
   it('keeps tasks in private subnets and injects secrets, never values', () => {

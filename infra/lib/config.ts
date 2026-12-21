@@ -26,6 +26,8 @@ export interface StageConfig {
   containerInsights: boolean;
   /** Requests per 5 minutes from one IP address before WAF blocks it. */
   rateLimit: number;
+  /** WAF only counts what the AWS common rule set matches, to find false positives before blocking. */
+  commonRulesCountOnly: boolean;
 }
 
 export const STAGE_CONFIG: Record<Stage, StageConfig> = {
@@ -45,6 +47,7 @@ export const STAGE_CONFIG: Record<Stage, StageConfig> = {
     logRetention: logs.RetentionDays.ONE_MONTH,
     containerInsights: false,
     rateLimit: 2000,
+    commonRulesCountOnly: true,
   },
   production: {
     stage: 'production',
@@ -62,6 +65,7 @@ export const STAGE_CONFIG: Record<Stage, StageConfig> = {
     logRetention: logs.RetentionDays.THREE_MONTHS,
     containerInsights: true,
     rateLimit: 2000,
+    commonRulesCountOnly: false,
   },
 };
 
