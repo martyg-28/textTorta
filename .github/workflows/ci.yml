@@ -179,6 +179,28 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  infra:
+    name: Infrastructure (tests, synth, images)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm -w infra test
+      # No AWS credentials: the stacks use no lookups.
+      - run: npm -w infra run synth -- -c stage=staging
+      - run: npm -w infra run synth -- -c stage=production
+      - name: Build the container images and check that they do not run as root
+        run: |
+          for app in web worker; do
+            docker build -f "infra/docker/${app}.Dockerfile" -t "texttorta-${app}:ci" .
+            test "$(docker run --rm "texttorta-${app}:ci" id -u)" != "0"
+          done
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
