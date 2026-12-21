@@ -28,7 +28,9 @@ WORKDIR /app
 COPY --from=build /src/apps/web/.next/standalone ./
 COPY infra/docker/db-env.mjs ./
 # Certificate authorities of Amazon RDS, for sslmode=verify-full.
-ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+# Pinned: the build fails when AWS changes the bundle. Check the new one and update the checksum in both images.
+ADD --checksum=sha256:90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b \
+    --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
 USER 1000:1000
 EXPOSE 3000
 CMD ["node", "--import", "/app/db-env.mjs", "apps/web/server.js"]
