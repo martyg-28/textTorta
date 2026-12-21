@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Infrastructure as code, implemented and synthesised, **not deployed** (blocked on an AWS account): AWS CDK
+  stacks for staging and production (VPC, RDS PostgreSQL 16 with forced TLS, ECS Fargate, ALB with HTTPS, WAF,
+  Cognito, Secrets Manager, S3, SQS with a dead-letter queue, IAM, logs, alarms), web and worker Dockerfiles, a
+  one-off migration task, a manual deploy workflow using GitHub OIDC, `docs/DEPLOYMENT.md` and
+  `docs/costs/infrastructure.md` (unverified estimates). A CI job runs the infrastructure tests, synthesis and
+  image builds.
 - Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
   connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
   naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).
