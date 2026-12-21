@@ -1,4 +1,5 @@
-import { createLogger, loadRuntimeConfig, type Logger } from '@texttorta/core';
+import { createLogger, loadMessaging, loadRuntimeConfig, type Logger } from '@texttorta/core';
+import { startRelay } from './relay';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -42,9 +43,17 @@ function main(): void {
   const config = loadRuntimeConfig();
   const logger = createLogger({ level: config.LOG_LEVEL });
 
-  // Keeps the process alive until a signal arrives. Queue consumers arrive in later milestones.
+  const messaging = loadMessaging();
+
+  // Keeps the process alive until a signal arrives.
   const keepAlive = setInterval(() => undefined, 60_000);
-  const shutdown = createShutdown(logger, [() => clearInterval(keepAlive)], SHUTDOWN_TIMEOUT_MS);
+  const closers: Closer[] = [() => clearInterval(keepAlive)];
+  // Without a provider nothing is ever queued, so there is nothing to relay.
+  if (messaging.provider !== null) {
+    const relay = startRelay(config, messaging.provider, messaging.liveSendingEnabled, logger);
+    closers.push(() => relay.stop());
+  }
+  const shutdown = createShutdown(logger, closers, SHUTDOWN_TIMEOUT_MS);
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
   process.once('SIGINT', () => void shutdown('SIGINT'));
   // Logged last: a supervisor (or a test) that signals on seeing this line must find the handlers installed.

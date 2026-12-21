@@ -3,6 +3,7 @@ export * from './config';
 export * from './db';
 export * from './domain';
 export * from './logger';
+export * from './messaging';
 export * from './migrate';
 export * from './migrate/create-db';
 export * from './migrate/provision-logins';
