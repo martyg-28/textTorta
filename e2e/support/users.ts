@@ -23,4 +23,5 @@ export const USERS = {
   },
   logoutUser: { sub: 'l-user', email: 'user.logout@e2e.example', emailVerified: true },
   authUser: { sub: 'a-user', email: 'user.auth@e2e.example', emailVerified: true },
+  inboxOwner: { sub: 'i-owner', email: 'owner.inbox@e2e.example', emailVerified: true },
 } as const satisfies Record<string, TestOidcUser>;

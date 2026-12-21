@@ -1,4 +1,10 @@
-import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+} from 'node:crypto';
 
 /**
  * Test-only: a throwaway Ed25519 key pair and events signed the way the application assumes Telnyx signs
@@ -7,18 +13,24 @@ import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
 export interface WebhookSigner {
   /** The value for TELNYX_PUBLIC_KEY. */
   publicKey: string;
+  /** PEM, so that another process (the end-to-end tests) can sign with the same key. */
+  privateKey: string;
   headers(body: string, timestampSeconds?: number): Record<string, string>;
 }
 
-export function createWebhookSigner(): WebhookSigner {
-  const pair = generateKeyPairSync('ed25519');
+export function createWebhookSigner(privateKeyPem?: string): WebhookSigner {
+  const key =
+    privateKeyPem === undefined
+      ? generateKeyPairSync('ed25519').privateKey
+      : createPrivateKey(privateKeyPem);
   return {
-    publicKey: pair.publicKey
+    publicKey: createPublicKey(key)
       .export({ type: 'spki', format: 'der' })
       .subarray(-32)
       .toString('base64'),
+    privateKey: key.export({ type: 'pkcs8', format: 'pem' }).toString(),
     headers(body, timestampSeconds = Math.floor(Date.now() / 1000)) {
-      const signature = sign(null, Buffer.from(`${timestampSeconds}|${body}`), pair.privateKey);
+      const signature = sign(null, Buffer.from(`${timestampSeconds}|${body}`), key);
       return {
         'telnyx-signature-ed25519': signature.toString('base64'),
         'telnyx-timestamp': String(timestampSeconds),
