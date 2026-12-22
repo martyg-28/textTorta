@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   conversations, messages, suppressions, transactional outbox relayed by the worker, usage ledger, all with forced
   row-level security; STOP/START/HELP handling; `/inbox` with live updates and `/numbers`; the messaging API and
   `POST /api/webhooks/telnyx`.
+- REVOKE, OPT OUT, OPTOUT, OPT-OUT and STOP ALL opt out; the first STOP from a number the agency had already
+  suppressed is confirmed; a START that lifts an opt-out sends a short confirmation (behind the live-send gate).
+- A number still `ordering` receives messages (a STOP suppresses); nothing is sent from it.
+- A delivery report that matches no message is asked for again only for 10 minutes, then ignored with a warning.
+- The worker warns at startup with its `LIVE_SENDING_ENABLED`, which must equal the web app's; the inbox banner says
+  held messages are not sent later.
+- Fixed: `/inbox` scrolled sideways on a phone; a STOP arriving while a failed send was being requeued could roll
+  that call back.
 - Live-send gate, off by default: `LIVE_SENDING_ENABLED=true` and the agency's `sending_approved`; otherwise messages
   are stored as `held`.
 - Telnyx adapter: implemented, not verified against the live API - blocked on account/API key and 10DLC

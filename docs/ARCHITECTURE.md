@@ -322,12 +322,17 @@ Built (migrations `0030` to `0032`):
 - Staff can add a suppression; owners and admins can remove one they added. The recipient's own opt-out can only be
   lifted by the recipient.
 
-Planned, not built: REVOKE and OPTOUT, the provider's opt-out flag, and free-text revocation ("do not text me")
-creating a `pending_review` suppression.
+Opt-out words are STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPTOUT, OPT OUT and OPT-OUT; the
+whole message must be the word. The first STOP is confirmed once, also when the agency had already suppressed the
+number; a START that lifts the recipient's own opt-out is confirmed too (behind the live-send gate). A number still
+`ordering` receives messages, so a STOP to it suppresses, but nothing is sent from it.
+
+Planned, not built: the provider's opt-out flag, and free-text revocation ("do not text me") creating a
+`pending_review` suppression.
 
 ## 9. Sending
 
-Built: agent replies, the opt-out confirmation and the HELP reply.
+Built: agent replies, the opt-out and resubscribe confirmations and the HELP reply.
 
 1. In one transaction a database function inserts the `messages` row and, if the gate is open, the `outbox` row.
 2. The worker relays (no SQS yet): `system_outbox_claim` takes due rows with `FOR UPDATE SKIP LOCKED` and a lease.
@@ -341,6 +346,11 @@ The gate: `LIVE_SENDING_ENABLED=true` for the environment **and** `agency_messag
 both off by default. `sending_approved` has no API; an operator sets it as the database owner. Otherwise the message
 is stored as `held` with the reason, and it is not sent later when the gate opens. The older
 `agencies.live_sending_enabled` column is not read by the gate.
+
+**Deployment:** web and worker must be given the same `LIVE_SENDING_ENABLED`. The web process decides whether a
+message is queued or held, and the worker checks again before sending; if they differ, messages are held by one of
+them and, held messages not being sent later, are lost to the recipient. The worker logs its value in a warning at
+startup.
 
 Planned, not built: campaigns, contact eligibility (section 7), provider-reported campaign registration and sender
 status as further gate conditions.
@@ -356,7 +366,8 @@ for tests and development and startup refuses it when `TT_ENV=production`.
 Webhooks: `POST /api/webhooks/telnyx` checks the Ed25519 signature over `timestamp|raw body` and a 5-minute window,
 then applies the event in one database transaction keyed on the unique `(provider, event_id)`, so a redelivery has no
 effect. Status only moves forward. A delivery report for a message id not yet recorded is answered 503 so that the
-provider sends it again.
+provider sends it again, while the event is at most 10 minutes old (by its `occurred_at`, else the time of receipt);
+after that it is acknowledged as `ignored` and a warning names the provider message id.
 
 Planned, not built: registration (10DLC) state machine, number lookup, number release, `number_order` webhooks
 (a pending order stays `pending`), and reconciliation of an order whose outcome is unknown (`ordering`).
