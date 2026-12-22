@@ -17,9 +17,6 @@ import { HttpError } from './errors';
  * (no lone surrogate). PostgreSQL cannot store either, so without this they surfaced as HTTP 500. It also
  * refuses Unicode bidirectional control characters (U+202A to U+202E, U+2066 to U+2069), which can reorder
  * the text around them when a name is displayed; the database name normaliser strips them as a backstop.
- * Finally it refuses C0 and C1 control characters (names are single-line, so also tab and line breaks),
- * zero-width characters and Unicode noncharacters (hasNoHiddenCharacters); the contact database normalisers
- * refuse the same set.
  */
 export const text = (min: number, max: number) =>
   z
@@ -27,10 +24,17 @@ export const text = (min: number, max: number) =>
     .min(min)
     .max(max)
     .refine(isCleanText, { message: 'contains a NUL character or a lone surrogate' })
-    .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' })
-    .refine(hasNoHiddenCharacters, {
-      message: 'contains a control, zero-width or noncharacter code point',
-    });
+    .refine(hasNoBidiControls, { message: 'contains a bidirectional control character' });
+
+/**
+ * A string of a contact request: `text`, and no C0 or C1 control character (contact fields are single-line,
+ * so also no tab or line break), zero-width character or Unicode noncharacter (hasNoHiddenCharacters); the
+ * contact database normalisers refuse the same set.
+ */
+const contactLine = (min: number, max: number) =>
+  text(min, max).refine(hasNoHiddenCharacters, {
+    message: 'contains a control, zero-width or noncharacter code point',
+  });
 
 /**
  * An agency name. Checked the way the database CHECK sees it: after the same normalisation (bidi controls
@@ -63,7 +67,7 @@ export const inviteSchema = z
 export const acceptInviteSchema = z.object({ token: text(1, 256) }).strict();
 
 /** An optional contact text field: a string, or null to clear it. Length limits mirror the database. */
-const contactText = (max: number) => text(0, max).nullable();
+const contactText = (max: number) => contactLine(0, max).nullable();
 
 const contactFields = {
   firstName: contactText(100),
@@ -74,12 +78,12 @@ const contactFields = {
 };
 
 export const createContactSchema = z
-  .object({ phone: text(1, 64), ...partialOf(contactFields) })
+  .object({ phone: contactLine(1, 64), ...partialOf(contactFields) })
   .strict();
 
 /** A change names at least one field; absent keys are left alone and null clears an optional field. */
 export const updateContactSchema = z
-  .object({ phone: text(1, 64).optional(), ...partialOf(contactFields) })
+  .object({ phone: contactLine(1, 64).optional(), ...partialOf(contactFields) })
   .strict()
   .refine((value) => Object.keys(value).length > 0, { message: 'name at least one field' });
 
@@ -94,7 +98,7 @@ function partialOf<T extends Record<string, z.ZodType>>(
 /** The list query string: only cursor and limit, each at most once. Searching is a POST (searchContactsSchema). */
 export const listContactsQuerySchema = z
   .object({
-    cursor: text(1, 900).optional(),
+    cursor: contactLine(1, 900).optional(),
     limit: z
       .string()
       .regex(/^[0-9]{1,3}$/)
@@ -107,8 +111,8 @@ export const listContactsQuerySchema = z
 /** The body of a contact search: the text never appears in a URL, so not in logs or history either. */
 export const searchContactsSchema = z
   .object({
-    q: text(0, 100),
-    cursor: text(1, 900).optional(),
+    q: contactLine(0, 100),
+    cursor: contactLine(1, 900).optional(),
     limit: z.number().int().min(1).max(100).optional(),
   })
   .strict();
