@@ -19,6 +19,17 @@ import * as ready from '../app/api/ready/route';
 import * as health from '../app/api/health/route';
 import * as sessionAgency from '../app/api/session/agency/route';
 import * as accept from '../app/api/invites/accept/route';
+import * as numbers from '../app/api/agencies/[agencyId]/numbers/route';
+import * as numbersAvailable from '../app/api/agencies/[agencyId]/numbers/available/route';
+import * as conversations from '../app/api/agencies/[agencyId]/conversations/route';
+import * as conversationMessages from '../app/api/agencies/[agencyId]/conversations/[conversationId]/messages/route';
+import * as assignment from '../app/api/agencies/[agencyId]/conversations/[conversationId]/assignment/route';
+import * as conversationRead from '../app/api/agencies/[agencyId]/conversations/[conversationId]/read/route';
+import * as suppressions from '../app/api/agencies/[agencyId]/suppressions/route';
+import * as usage from '../app/api/agencies/[agencyId]/usage/route';
+import * as messaging from '../app/api/agencies/[agencyId]/messaging/route';
+import * as inboxEvents from '../app/api/agencies/[agencyId]/inbox/events/route';
+import * as telnyxWebhook from '../app/api/webhooks/telnyx/route';
 import * as contactsRoute from '../app/api/agencies/[agencyId]/contacts/route';
 import * as contactsSearch from '../app/api/agencies/[agencyId]/contacts/search/route';
 import * as contactRoute from '../app/api/agencies/[agencyId]/contacts/[contactId]/route';
@@ -98,6 +109,72 @@ const ROUTES: RouteCase[] = [
     module: accept,
     path: '/api/invites/accept',
     route: '/api/invites/accept',
+    supported: ['POST'],
+  },
+  {
+    module: numbers,
+    path: `/api/agencies/${ID}/numbers`,
+    route: '/api/agencies/:agencyId/numbers',
+    supported: ['GET', 'POST'],
+  },
+  {
+    module: numbersAvailable,
+    path: `/api/agencies/${ID}/numbers/available`,
+    route: '/api/agencies/:agencyId/numbers/available',
+    supported: ['GET'],
+  },
+  {
+    module: conversations,
+    path: `/api/agencies/${ID}/conversations`,
+    route: '/api/agencies/:agencyId/conversations',
+    supported: ['GET'],
+  },
+  {
+    module: conversationMessages,
+    path: `/api/agencies/${ID}/conversations/${ID}/messages`,
+    route: '/api/agencies/:agencyId/conversations/:conversationId/messages',
+    supported: ['GET', 'POST'],
+  },
+  {
+    module: assignment,
+    path: `/api/agencies/${ID}/conversations/${ID}/assignment`,
+    route: '/api/agencies/:agencyId/conversations/:conversationId/assignment',
+    supported: ['PATCH'],
+  },
+  {
+    module: conversationRead,
+    path: `/api/agencies/${ID}/conversations/${ID}/read`,
+    route: '/api/agencies/:agencyId/conversations/:conversationId/read',
+    supported: ['POST'],
+  },
+  {
+    module: suppressions,
+    path: `/api/agencies/${ID}/suppressions`,
+    route: '/api/agencies/:agencyId/suppressions',
+    supported: ['GET', 'POST', 'DELETE'],
+  },
+  {
+    module: usage,
+    path: `/api/agencies/${ID}/usage`,
+    route: '/api/agencies/:agencyId/usage',
+    supported: ['GET'],
+  },
+  {
+    module: messaging,
+    path: `/api/agencies/${ID}/messaging`,
+    route: '/api/agencies/:agencyId/messaging',
+    supported: ['GET', 'PATCH'],
+  },
+  {
+    module: inboxEvents,
+    path: `/api/agencies/${ID}/inbox/events`,
+    route: '/api/agencies/:agencyId/inbox/events',
+    supported: ['GET'],
+  },
+  {
+    module: telnyxWebhook,
+    path: '/api/webhooks/telnyx',
+    route: '/api/webhooks/telnyx',
     supported: ['POST'],
   },
 ];

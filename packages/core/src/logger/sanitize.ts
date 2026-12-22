@@ -48,11 +48,20 @@ const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const MASKED_PHONE_RE = /^\*{3}[0-9]{0,4}$/;
 const MASKED_EMAIL_RE = /^(?:\*{3}|[^\s@*]\*{3}@[A-Za-z0-9.-]{1,253})$/;
 
+/** The sandbox provider's message ids: a fixed prefix and a UUID, whose hex may hold a long digit run. */
+const SANDBOX_ID_PREFIX = 'sandbox-';
+
 type Check = (value: unknown) => boolean;
 
 /** A UUID, or a short token of letters, digits and `_.:-` that holds no run of 7 or more digits. */
 const isId: Check = (v) =>
   typeof v === 'string' && (UUID_RE.test(v) || (ID_RE.test(v) && !LONG_DIGITS_RE.test(v)));
+/** An id, including a sandbox provider's `sandbox-<uuid>` (a UUID alone is already an id). */
+const isProviderMessageId: Check = (v) =>
+  isId(v) ||
+  (typeof v === 'string' &&
+    v.startsWith(SANDBOX_ID_PREFIX) &&
+    UUID_RE.test(v.slice(SANDBOX_ID_PREFIX.length)));
 const isNumber =
   (max: number): Check =>
   (v) =>
@@ -72,6 +81,11 @@ const SPECS: Readonly<Record<LogFieldKey, Check>> = {
   import_id: isId,
   job_id: isId,
   message_id: isId,
+  provider_message_id: isProviderMessageId,
+  live_sending_enabled: (v) => typeof v === 'boolean',
+  claimed_count: isNumber(999_999_999),
+  sent_count: isNumber(999_999_999),
+  failed_count: isNumber(999_999_999),
   route: (v) => typeof v === 'string' && ROUTE_RE.test(v) && !LONG_DIGITS_RE.test(v),
   method: oneOf(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']),
   status: isNumber(599),

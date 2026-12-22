@@ -55,6 +55,13 @@ export class PlatformStack extends Stack {
   readonly database: rds.DatabaseInstance;
   readonly databaseAccess: DatabaseAccess;
   readonly sessionSecret: secretsmanager.Secret;
+  /** Placeholders for the Telnyx settings, keyed by the environment variable each one fills. */
+  readonly telnyxSecrets: Readonly<
+    Record<
+      'TELNYX_API_KEY' | 'TELNYX_PUBLIC_KEY' | 'TELNYX_MESSAGING_PROFILE_ID',
+      secretsmanager.Secret
+    >
+  >;
   readonly importBucket: s3.Bucket;
   readonly jobsQueue: sqs.Queue;
   readonly deadLetterQueue: sqs.Queue;
@@ -195,10 +202,28 @@ export class PlatformStack extends Stack {
     });
     const providerApiKey = new secretsmanager.Secret(this, 'ProviderApiKey', {
       ...secretName('provider-api-key'),
-      description:
-        'Placeholder for the SMS provider API key. Set by an operator; nothing reads it yet',
+      description: 'Placeholder for TELNYX_API_KEY. Set by an operator',
       removalPolicy: removal,
     });
+    const providerSetting = (secretId: string, suffix: string, variable: string) =>
+      new secretsmanager.Secret(this, secretId, {
+        ...secretName(suffix),
+        description: `Placeholder for ${variable}. Set by an operator`,
+        removalPolicy: removal,
+      });
+    this.telnyxSecrets = {
+      TELNYX_API_KEY: providerApiKey,
+      TELNYX_PUBLIC_KEY: providerSetting(
+        'TelnyxPublicKey',
+        'telnyx-public-key',
+        'TELNYX_PUBLIC_KEY',
+      ),
+      TELNYX_MESSAGING_PROFILE_ID: providerSetting(
+        'TelnyxProfileId',
+        'telnyx-messaging-profile-id',
+        'TELNYX_MESSAGING_PROFILE_ID',
+      ),
+    };
 
     const field = (secret: secretsmanager.ISecret, key: string): ecs.Secret =>
       ecs.Secret.fromSecretsManager(secret, key);
@@ -387,5 +412,11 @@ export class PlatformStack extends Stack {
     new CfnOutput(this, 'SystemLoginSecretArn', { value: systemLogin.secretArn });
     new CfnOutput(this, 'SessionSecretArn', { value: this.sessionSecret.secretArn });
     new CfnOutput(this, 'ProviderApiKeySecretArn', { value: providerApiKey.secretArn });
+    new CfnOutput(this, 'TelnyxPublicKeySecretArn', {
+      value: this.telnyxSecrets.TELNYX_PUBLIC_KEY.secretArn,
+    });
+    new CfnOutput(this, 'TelnyxProfileIdSecretArn', {
+      value: this.telnyxSecrets.TELNYX_MESSAGING_PROFILE_ID.secretArn,
+    });
   }
 }

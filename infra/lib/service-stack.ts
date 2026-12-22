@@ -16,6 +16,7 @@ import {
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { WEB_PORT, type StageConfig } from './config';
+import { messagingSettings } from './messaging';
 import { contextOrParameter } from './params';
 import type { PlatformStack } from './platform-stack';
 import type { RegistryStack } from './registry-stack';
@@ -54,6 +55,8 @@ export class ServiceStack extends Stack {
 
     const taskEnvironment = { TT_ENV: 'production', ...platform.databaseAccess.environment };
 
+    const messaging = messagingSettings(this, platform);
+
     // Web ---------------------------------------------------------------------------------------------
     const webTask = new ecs.FargateTaskDefinition(this, 'WebTask', {
       family: `${name}-web`,
@@ -66,6 +69,7 @@ export class ServiceStack extends Stack {
       image: ecs.ContainerImage.fromEcrRepository(registry.web, imageTag),
       environment: {
         ...taskEnvironment,
+        ...messaging.environment,
         LOG_LEVEL: 'info',
         PORT: String(WEB_PORT),
         // ECS sets HOSTNAME to the container's host name, which Next.js would bind to instead of all interfaces.
@@ -82,6 +86,7 @@ export class ServiceStack extends Stack {
       },
       secrets: {
         ...platform.databaseAccess.appSecrets,
+        ...messaging.secrets,
         SESSION_SECRET: ecs.Secret.fromSecretsManager(platform.sessionSecret),
       },
       readonlyRootFilesystem: true,
@@ -131,12 +136,13 @@ export class ServiceStack extends Stack {
       image: ecs.ContainerImage.fromEcrRepository(registry.worker, imageTag),
       environment: {
         ...taskEnvironment,
+        ...messaging.environment,
         LOG_LEVEL: 'info',
         IMPORT_BUCKET: platform.importBucket.bucketName,
         JOBS_QUEUE_URL: platform.jobsQueue.queueUrl,
       },
       readonlyRootFilesystem: true,
-      secrets: platform.databaseAccess.appSecrets,
+      secrets: { ...platform.databaseAccess.appSecrets, ...messaging.secrets },
       stopTimeout: Duration.seconds(30),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: 'worker',

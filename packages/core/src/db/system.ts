@@ -91,7 +91,7 @@ export interface SystemApi {
  * serialization failure (40001) or a deadlock (40P01) comes back as the retryable error; a pool that cannot
  * hand out a connection in time as DatabaseUnavailableError.
  */
-async function call<R extends pg.QueryResultRow>(
+export async function callSystem<R extends pg.QueryResultRow>(
   pool: pg.Pool,
   timeouts: SystemTimeouts,
   text: string,
@@ -160,7 +160,11 @@ async function call<R extends pg.QueryResultRow>(
 export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): SystemApi {
   return {
     async upsertUser(authSubject, email, emailVerified) {
-      const rows = await call<{ o_user_id: string; o_email: string; o_email_verified: boolean }>(
+      const rows = await callSystem<{
+        o_user_id: string;
+        o_email: string;
+        o_email_verified: boolean;
+      }>(
         pool,
         timeouts,
         'select o_user_id, o_email, o_email_verified from system_upsert_user($1, $2, $3)',
@@ -172,7 +176,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async getUser(userId) {
-      const rows = await call<{
+      const rows = await callSystem<{
         o_user_id: string;
         o_email: string;
         o_email_verified: boolean;
@@ -199,7 +203,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
         sessionIssuedAtMs !== undefined && Number.isFinite(sessionIssuedAtMs)
           ? sessionIssuedAtMs
           : null;
-      const rows = await call<{ revoked: boolean }>(
+      const rows = await callSystem<{ revoked: boolean }>(
         pool,
         timeouts,
         'select system_revoke_sessions($1, $2::float8) as revoked',
@@ -209,7 +213,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async databaseTimeMs(queryTimeoutMs) {
-      const rows = await call<{ ms: number | string }>(
+      const rows = await callSystem<{ ms: number | string }>(
         pool,
         timeouts,
         'select (extract(epoch from clock_timestamp()) * 1000)::float8 as ms',
@@ -222,7 +226,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async sessionIssueTimeMs(userId) {
-      const rows = await call<{ ms: number | string }>(
+      const rows = await callSystem<{ ms: number | string }>(
         pool,
         timeouts,
         'select system_session_issue_time_ms($1) as ms',
@@ -234,7 +238,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async listMemberships(userId) {
-      const rows = await call<{ o_agency_id: string; o_agency_name: string; o_role: Role }>(
+      const rows = await callSystem<{ o_agency_id: string; o_agency_name: string; o_role: Role }>(
         pool,
         timeouts,
         'select o_agency_id, o_agency_name, o_role from system_list_memberships($1)',
@@ -248,7 +252,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async createAgency({ userId, name, slug, dedupeSeconds = 0 }) {
-      const rows = await call<{ id: string }>(
+      const rows = await callSystem<{ id: string }>(
         pool,
         timeouts,
         'select system_create_agency($1, $2, $3, $4::int) as id',
@@ -260,7 +264,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async lookupInvite(tokenHash) {
-      const rows = await call<{
+      const rows = await callSystem<{
         o_invite_id: string;
         o_agency_id: string;
         o_agency_name: string;
@@ -283,7 +287,7 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
     },
 
     async acceptInvite(tokenHash, userId) {
-      const rows = await call<{ o_agency_id: string; o_role: Role }>(
+      const rows = await callSystem<{ o_agency_id: string; o_role: Role }>(
         pool,
         timeouts,
         'select o_agency_id, o_role from system_accept_invite($1, $2)',

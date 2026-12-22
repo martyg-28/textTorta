@@ -4,11 +4,13 @@ import {
   createDatabase,
   createLogger,
   loadAuthConfig,
+  loadMessaging,
   loadRuntimeConfig,
   type AuthConfig,
   type Database,
   type Env,
   type Logger,
+  type Messaging,
   type RuntimeConfig,
 } from '@texttorta/core';
 import { HttpError } from './errors';
@@ -19,6 +21,8 @@ export interface App {
   db: Database;
   oidc: OidcClient;
   logger: Logger;
+  /** The SMS provider, the environment half of the live-send gate and the webhook key. */
+  messaging: Messaging;
 }
 
 /**
@@ -28,6 +32,7 @@ export interface App {
 export function loadWebConfig(env: Env = process.env): {
   runtime: RuntimeConfig;
   auth: AuthConfig;
+  messaging: Messaging;
 } {
   const issues: string[] = [];
   const attempt = <T>(load: (e: Env) => T): T | undefined => {
@@ -41,11 +46,12 @@ export function loadWebConfig(env: Env = process.env): {
   };
   const runtime = attempt(loadRuntimeConfig);
   const auth = attempt(loadAuthConfig);
-  if (runtime === undefined || auth === undefined) {
+  const messaging = attempt(loadMessaging);
+  if (runtime === undefined || auth === undefined || messaging === undefined) {
     // TT_ENV is read by both schemas: report it once.
     throw new ConfigError([...new Set(issues)]);
   }
-  return { runtime, auth };
+  return { runtime, auth, messaging };
 }
 
 // Next.js bundles each route and page separately, so a module-level variable would give every route its own
@@ -81,7 +87,7 @@ const serviceUnavailable = (): HttpError =>
   });
 
 async function create(): Promise<App> {
-  const { runtime, auth } = loadWebConfig();
+  const { runtime, auth, messaging } = loadWebConfig();
   const logger = createLogger({ level: runtime.LOG_LEVEL });
   const db = await createDatabase(runtime, {
     connectionTimeoutMs: runtime.DB_CONNECTION_TIMEOUT_MS,
@@ -93,6 +99,7 @@ async function create(): Promise<App> {
     auth,
     db,
     logger,
+    messaging,
     oidc: new OidcClient({ config: auth }),
   };
 }

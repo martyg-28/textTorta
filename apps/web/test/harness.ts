@@ -6,6 +6,7 @@ import {
   createLogger,
   createSession,
   loadAuthConfig,
+  loadMessaging,
   loadRuntimeConfig,
   type Database,
   type PoolOptions,
@@ -127,7 +128,7 @@ async function assemble(
     config: auth,
     ...(idp === undefined ? {} : { fetch: idp.fetch, keyResolver: idp.keyResolver }),
   });
-  const app: App = { runtime, auth, db, logger, oidc };
+  const app: App = { runtime, auth, db, logger, oidc, messaging: loadMessaging(env) };
   installApp(app);
   const names = cookieNames(auth.secureCookies);
   return {

@@ -566,6 +566,7 @@ describe('K2: the issues vocabulary', () => {
     const { runtimeConfigSchema, ownerConfigSchema, adminConfigSchema, provisionConfigSchema } =
       await import('../config');
     const { authConfigSchema } = await import('../auth/config');
+    const { messagingConfigSchema } = await import('../messaging/config');
     const names = new Set<string>(CONFIG_VARIABLES);
     for (const schema of [
       runtimeConfigSchema,
@@ -573,6 +574,7 @@ describe('K2: the issues vocabulary', () => {
       adminConfigSchema,
       provisionConfigSchema,
       authConfigSchema,
+      messagingConfigSchema,
     ]) {
       for (const key of Object.keys(schema.shape)) expect(names.has(key), key).toBe(true);
     }
@@ -664,5 +666,24 @@ describe('N8: the slash is not a phone separator', () => {
     expect(redactPhones('ip 10.0.0.1 phone +1 415 555 0123')).toBe('ip 10.0.0.1 phone ***0123');
     // Not an address (octet over 255): still a number shaped like a phone.
     expect(redactPhones('x 415.555.012.3 y')).toBe('x ***0123 y');
+  });
+});
+
+describe('the messaging log fields', () => {
+  it('keeps provider ids, flags and counts, and drops a phone number under them', () => {
+    const uuid = '40385f64-5717-4562-b3fc-2c963f66afa6';
+    const kept = {
+      provider_message_id: `sandbox-${uuid.slice(0, 24)}000000000000`,
+      live_sending_enabled: false,
+      claimed_count: 2,
+      sent_count: 1,
+      failed_count: 1,
+    };
+    expect(sanitizeFields(kept)).toEqual(kept);
+    expect(sanitizeFields({ provider_message_id: uuid })).toEqual({ provider_message_id: uuid });
+    expect(sanitizeFields({ provider_message_id: '+14155550123' })).toEqual({
+      provider_message_id: '[dropped]',
+      dropped_fields: 1,
+    });
   });
 });

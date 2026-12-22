@@ -71,8 +71,8 @@ export default async function HomePage({
               </a>
             </div>
             <p className={styles.status}>
-              Sending, screening and the shared inbox are still in development. Live messaging is
-              off.
+              The shared inbox is built; live sending is pending provider approval. List upload,
+              screening and campaigns are still in development. Live messaging is off.
             </p>
           </div>
           <figure className={styles.figure}>
@@ -140,9 +140,10 @@ export default async function HomePage({
           <h2 id="costs-label" className={styles.costsHead}>
             What it costs
           </h2>
-          <p className={styles.label}>Planned — in development</p>
+          <p className={styles.label}>Planned — not priced yet</p>
           <p className={styles.costsText}>
-            Pricing is not set. Every message will be recorded in a usage ledger you can read.
+            Pricing is not set. The usage ledger is built: it records each message cost the SMS
+            provider reports. Nothing is billed, and live sending is pending provider approval.
           </p>
         </section>
       </main>

@@ -43,6 +43,11 @@ const resources = (stage: Stage, type?: string): Resource[] =>
     ),
   );
 
+const containers = (template: Template): Record<string, unknown>[] =>
+  Object.values(
+    template.findResources('AWS::ECS::TaskDefinition') as Record<string, Resource>,
+  ).flatMap((t) => t.Properties.ContainerDefinitions as Record<string, unknown>[]);
+
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
 describe.each(STAGES)('%s', (stage) => {
@@ -264,8 +269,12 @@ describe.each(STAGES)('%s', (stage) => {
     const { platform } = templates(stage);
     const secrets = Object.entries(
       platform.findResources('AWS::SecretsManager::Secret') as Record<string, Resource>,
-    ).filter(([id]) => /^(AppLogin|SystemLogin|SessionSecret|ProviderApiKey)/.test(id));
-    expect(secrets).toHaveLength(4);
+    ).filter(([id]) =>
+      /^(AppLogin|SystemLogin|SessionSecret|ProviderApiKey|TelnyxPublicKey|TelnyxProfileId)/.test(
+        id,
+      ),
+    );
+    expect(secrets).toHaveLength(6);
     for (const [, secret] of secrets) {
       expect(secret.DeletionPolicy).toBe(production ? 'Retain' : 'Delete');
       if (production) expect(secret.Properties.Name).toMatch(/^texttorta-production\//);
@@ -326,6 +335,42 @@ describe.each(STAGES)('%s', (stage) => {
     platform.hasResourceProperties('AWS::ECS::TaskDefinition', {
       Family: `texttorta-${stage}-migrate`,
     });
+  });
+
+  it('gives web and worker the same messaging settings, off by default and without Telnyx secrets', () => {
+    for (const definition of containers(templates(stage).service)) {
+      const environment = definition.Environment as { Name: string; Value: unknown }[];
+      expect(environment).toContainEqual({ Name: 'MESSAGING_PROVIDER', Value: 'none' });
+      expect(environment).toContainEqual({ Name: 'LIVE_SENDING_ENABLED', Value: 'false' });
+      const secrets = definition.Secrets as { Name: string }[];
+      expect(secrets.filter(({ Name }) => Name.startsWith('TELNYX_'))).toEqual([]);
+    }
+  });
+
+  it('injects the Telnyx settings as secrets, without values, when Telnyx is selected', () => {
+    const app = new App({ context: { messagingProvider: 'telnyx' } });
+    const stacks = addStage(app, stage);
+    const definitions = containers(Template.fromStack(stacks.service));
+    expect(definitions).toHaveLength(2);
+    for (const definition of definitions) {
+      const environment = definition.Environment as { Name: string; Value: unknown }[];
+      expect(environment).toContainEqual({ Name: 'MESSAGING_PROVIDER', Value: 'telnyx' });
+      expect(environment).toContainEqual({ Name: 'LIVE_SENDING_ENABLED', Value: 'false' });
+      expect(environment.filter(({ Name }) => Name.startsWith('TELNYX_'))).toEqual([]);
+      const names = (definition.Secrets as { Name: string }[]).map(({ Name }) => Name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          'TELNYX_API_KEY',
+          'TELNYX_PUBLIC_KEY',
+          'TELNYX_MESSAGING_PROFILE_ID',
+        ]),
+      );
+    }
+  });
+
+  it('refuses live sending without a provider', () => {
+    const app = new App({ context: { liveSendingEnabled: 'true' } });
+    expect(() => addStage(app, stage)).toThrow(/messagingProvider=telnyx/);
   });
 
   it('uses a public PKCE client with the callback the application expects', () => {

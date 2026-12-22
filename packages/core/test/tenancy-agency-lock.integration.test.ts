@@ -142,7 +142,7 @@ describe('F2: the agency lock does not block foreign-key inserts', () => {
           .withTenant(
             team.agencyId,
             team.agent.userId,
-            (c) => c.query('select app_audit_append($1)', ['conversation.replied']),
+            (c) => c.query('select app_audit_append($1)', ['note.added']),
             { lockTimeoutMs: 250 },
           )
           .then(

@@ -56,6 +56,8 @@ jobs:
       HOSTED_ZONE_ID: ${{ vars.HOSTED_ZONE_ID }}
       HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
       ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
+      MESSAGING_PROVIDER: ${{ vars.MESSAGING_PROVIDER }}
+      LIVE_SENDING_ENABLED: ${{ vars.LIVE_SENDING_ENABLED }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

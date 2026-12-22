@@ -61,12 +61,16 @@ export function agencyIdParam(value: string): string {
 }
 
 /**
- * The body as text, read as a stream and abandoned as soon as it holds more than `limit` bytes: a chunked
+ * The raw body bytes, read as a stream and abandoned as soon as it holds more than `limit` bytes: a chunked
  * body without a Content-Length, or one that lies about its length, is cut off after at most one chunk past
  * the limit instead of being buffered whole first (SEC-02).
  */
-async function readCapped(request: Request, limit: number, tooLarge: () => Error): Promise<string> {
-  if (request.body === null) return '';
+export async function readCapped(
+  request: Request,
+  limit: number,
+  tooLarge: () => Error,
+): Promise<Buffer> {
+  if (request.body === null) return Buffer.alloc(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -80,7 +84,7 @@ async function readCapped(request: Request, limit: number, tooLarge: () => Error
     }
     chunks.push(value);
   }
-  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+  return Buffer.concat(chunks);
 }
 
 /** The JSON body, validated: an object matching `schema` (use `.strict()` to refuse unknown keys). */
@@ -104,7 +108,7 @@ export async function readJson<S extends z.ZodType>(
     });
   const limit = bodyLimitFor(new URL(request.url).pathname);
   if (declaresOversizeBody(request.headers.get('content-length'), limit)) throw tooLarge();
-  const text = await readCapped(request, limit, tooLarge);
+  const text = new TextDecoder('utf-8').decode(await readCapped(request, limit, tooLarge));
   if (isSwallowedChunkedBody(request.headers.get('transfer-encoding'), text)) throw tooLarge();
   let parsed: unknown;
   try {

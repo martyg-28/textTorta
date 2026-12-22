@@ -5,12 +5,12 @@ import { SignOutButton } from './SignOutButton';
 
 /**
  * The frame of every signed-in page: the persistent messaging banner, the agency switcher when the user
- * has several agencies, who is signed in, and sign-out. The banner is driven by agencies.live_sending_enabled,
- * which is false for every agency until live messaging exists and is switched on deliberately.
+ * has several agencies, who is signed in, and sign-out. The banner shows while the live-send gate is closed
+ * (LIVE_SENDING_ENABLED and the agency's sending_approved, both off by default).
  */
 export function Shell({ viewer, children }: { viewer: Viewer; children: ReactNode }) {
   const { active, memberships, user } = viewer;
-  const liveOff = active === null || !active.liveSendingEnabled;
+  const liveOff = viewer.gate === null || viewer.gate.holdReason !== null;
   return (
     <>
       {liveOff ? (
@@ -24,10 +24,14 @@ export function Shell({ viewer, children }: { viewer: Viewer; children: ReactNod
         <a className="brand" href="/">
           TextTorta
         </a>
-        <nav className="nav" aria-label="Main">
-          <a href="/team">Team</a>
-          <a href="/contacts">Contacts</a>
-        </nav>
+        {active === null ? null : (
+          <nav aria-label="Main" className="nav">
+            <a href="/inbox">Inbox</a>
+            <a href="/numbers">Numbers</a>
+            <a href="/team">Team</a>
+            <a href="/contacts">Contacts</a>
+          </nav>
+        )}
         <div className="tools">
           {memberships.length > 1 && active !== null ? (
             <AgencySwitcher agencies={memberships} activeAgencyId={active.id} />

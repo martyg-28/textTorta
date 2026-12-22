@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy one stack of a stage. Usage: STAGE=staging IMAGE_TAG=<sha> DOMAIN_NAME=... CERTIFICATE_ARN=... \
 #   infra/scripts/cdk-deploy.sh <Registry|Platform|Service>
-# Optional: HOSTED_ZONE_ID and HOSTED_ZONE_NAME (creates the DNS alias), ALARM_EMAIL.
+# Optional: HOSTED_ZONE_ID and HOSTED_ZONE_NAME (creates the DNS alias), ALARM_EMAIL, MESSAGING_PROVIDER
+# (none or telnyx) and LIVE_SENDING_ENABLED (true or false); both default to off.
 set -euo pipefail
 
 stack="${1:?usage: cdk-deploy.sh <Registry|Platform|Service>}"
@@ -18,6 +19,12 @@ if [ -n "${HOSTED_ZONE_ID:-}" ] && [ -n "${HOSTED_ZONE_NAME:-}" ]; then
 fi
 if [ -n "${ALARM_EMAIL:-}" ]; then
   context+=(-c "alarmEmail=${ALARM_EMAIL}")
+fi
+if [ -n "${MESSAGING_PROVIDER:-}" ]; then
+  context+=(-c "messagingProvider=${MESSAGING_PROVIDER}")
+fi
+if [ -n "${LIVE_SENDING_ENABLED:-}" ]; then
+  context+=(-c "liveSendingEnabled=${LIVE_SENDING_ENABLED}")
 fi
 
 cd "$(dirname "$0")/.."

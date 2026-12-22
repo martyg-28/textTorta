@@ -6,13 +6,14 @@ import pg from 'pg';
 import type { TestOidcUser } from '../support/oidc-provider';
 
 /** Where run-stack.ts wrote the connection details of the stack it started. */
-export function stackInfo(): { ownerUrl: string; base: string; issuer: string } {
+export function stackInfo(): {
+  ownerUrl: string;
+  base: string;
+  issuer: string;
+  webhookKey: string;
+} {
   const file = process.env.E2E_STACK_FILE ?? path.join(tmpdir(), 'texttorta-e2e-stack.json');
-  return JSON.parse(readFileSync(file, 'utf8')) as {
-    ownerUrl: string;
-    base: string;
-    issuer: string;
-  };
+  return JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof stackInfo>;
 }
 
 /** Run SQL as the database owner: used only to arrange a state the UI cannot (an expired invite). */

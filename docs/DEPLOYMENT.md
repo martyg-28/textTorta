@@ -198,16 +198,19 @@ change that the rule set would block in production is therefore not blocked in s
 
 All are in Secrets Manager. In production they are named `texttorta-production/<secret>`. In staging the names
 are generated, so that the stack can be removed and created again; the ARNs are outputs of the Platform stack
-(`AppLoginSecretArn`, `SystemLoginSecretArn`, `SessionSecretArn`, `ProviderApiKeySecretArn`). No value is in the
+(`AppLoginSecretArn`, `SystemLoginSecretArn`, `SessionSecretArn`, `ProviderApiKeySecretArn`, `TelnyxPublicKeySecretArn`,
+`TelnyxProfileIdSecretArn`). No value is in the
 repository or in a template.
 
-| Secret               | Set by                  | Notes                                                          |
-| -------------------- | ----------------------- | -------------------------------------------------------------- |
-| Database owner (RDS) | generated               | Used only by the migration task                                |
-| `db/tt_app_login`    | generated               | Rotate: change the value, run the migration task, redeploy     |
-| `db/tt_system_login` | generated               | Same                                                           |
-| `session-secret`     | generated               | See below                                                      |
-| `provider-api-key`   | **you**, when it exists | Placeholder. No code reads it and no task has access to it yet |
+| Secret                        | Set by    | Notes                                                      |
+| ----------------------------- | --------- | ---------------------------------------------------------- |
+| Database owner (RDS)          | generated | Used only by the migration task                            |
+| `db/tt_app_login`             | generated | Rotate: change the value, run the migration task, redeploy |
+| `db/tt_system_login`          | generated | Same                                                       |
+| `session-secret`              | generated | See below                                                  |
+| `provider-api-key`            | **you**   | Placeholder for `TELNYX_API_KEY`                           |
+| `telnyx-public-key`           | **you**   | Placeholder for `TELNYX_PUBLIC_KEY`                        |
+| `telnyx-messaging-profile-id` | **you**   | Placeholder for `TELNYX_MESSAGING_PROFILE_ID`              |
 
 ```
 # <secret-id>: texttorta-production/provider-api-key, or in staging the ProviderApiKeySecretArn output
@@ -219,6 +222,18 @@ Changed secrets reach running tasks only when tasks are replaced
 Between changing a database password and replacing the tasks, new database connections fail, so do both
 together. `SESSION_SECRET_PREVIOUS` is not wired into the task definition: changing `session-secret` signs
 everyone out. No automatic rotation is configured.
+
+## Messaging
+
+Web and worker are given the same `MESSAGING_PROVIDER` and `LIVE_SENDING_ENABLED`, `none` and `false` unless
+set. The Telnyx adapter is implemented, not verified against the live API, and no account exists yet. To
+connect it, first store all three Telnyx secrets above (the placeholders hold random text, and startup refuses
+it as a public key), then set the GitHub environment variable `MESSAGING_PROVIDER=telnyx` (or pass
+`-c messagingProvider=telnyx`) and run the Deploy workflow. Only then do the tasks receive the secrets. Point
+Telnyx webhooks at `https://<domain>/api/webhooks/telnyx`. Leave `LIVE_SENDING_ENABLED` off until Telnyx and
+10DLC approval exist; each agency also needs `agency_messaging.sending_approved`.
+
+A rollback uses the same two variables, so it keeps the messaging settings.
 
 ## Rollback
 

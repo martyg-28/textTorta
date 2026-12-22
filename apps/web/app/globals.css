@@ -109,6 +109,18 @@ td {
   vertical-align: middle;
 }
 
+/* On a phone, tables get tighter padding; one that still does not fit scrolls inside its card. */
+@media (max-width: 40rem) {
+  .card {
+    overflow-x: auto;
+  }
+
+  th,
+  td {
+    padding: 0.5rem 0.2rem;
+  }
+}
+
 .actions {
   display: flex;
   gap: 0.5rem;
@@ -200,7 +212,98 @@ input.link {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+nav a {
+  font-weight: 600;
+}
+
+textarea {
+  font: inherit;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #8a8a82;
+  border-radius: 0.3rem;
+  background: #fff;
+  color: var(--fg);
+}
+
+.notice {
+  background: var(--banner-bg);
+  color: var(--banner-fg);
+  border: 1px solid var(--banner-line);
+  border-radius: 0.3rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.inbox {
+  display: grid;
+  grid-template-columns: minmax(14rem, 20rem) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 40rem) {
+  .inbox {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A nowrap preview or a long word must not widen its column. */
+.inbox > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.conversations,
+.thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+button.conversation {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  color: var(--fg);
+  margin-bottom: 0.5rem;
+}
+
+button.conversation[aria-current='true'] {
+  border-width: 2px;
+}
+
+.preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  max-width: 80%;
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.message.outbound {
+  margin-left: auto;
+}
+
+.message .body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.message .status {
+  font-size: 0.85rem;
+}
+
 .topbar .nav {
+  flex-wrap: wrap;
   display: flex;
   gap: 1rem;
 }

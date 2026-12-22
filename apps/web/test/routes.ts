@@ -24,6 +24,28 @@ import { POST as acceptPost } from '../app/api/invites/accept/route';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as sessionAgencyPost } from '../app/api/session/agency/route';
 import { POST as logoutPost } from '../app/api/auth/logout/route';
+import {
+  GET as numbersGET,
+  POST as numbersPOST,
+} from '../app/api/agencies/[agencyId]/numbers/route';
+import { GET as numbersAvailableGET } from '../app/api/agencies/[agencyId]/numbers/available/route';
+import { GET as conversationsGET } from '../app/api/agencies/[agencyId]/conversations/route';
+import {
+  GET as conversationMessagesGET,
+  POST as conversationMessagesPOST,
+} from '../app/api/agencies/[agencyId]/conversations/[conversationId]/messages/route';
+import { PATCH as assignmentPATCH } from '../app/api/agencies/[agencyId]/conversations/[conversationId]/assignment/route';
+import { POST as conversationReadPOST } from '../app/api/agencies/[agencyId]/conversations/[conversationId]/read/route';
+import {
+  GET as suppressionsGET,
+  POST as suppressionsPOST,
+  DELETE as suppressionsDELETE,
+} from '../app/api/agencies/[agencyId]/suppressions/route';
+import { GET as usageGET } from '../app/api/agencies/[agencyId]/usage/route';
+import {
+  GET as messagingGET,
+  PATCH as messagingPATCH,
+} from '../app/api/agencies/[agencyId]/messaging/route';
 
 export interface RouteCase {
   name: string;
@@ -148,6 +170,124 @@ export function authedRoutes(ids: {
       method: 'DELETE',
       path: `${base}/invites/${inviteId}`,
       params: { agencyId, inviteId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET numbers',
+      handler: numbersGET,
+      method: 'GET',
+      path: `${base}/numbers`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST numbers',
+      handler: numbersPOST,
+      method: 'POST',
+      path: `${base}/numbers`,
+      params: { agencyId },
+      body: { number: '+13125550100' },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET numbers/available',
+      handler: numbersAvailableGET,
+      method: 'GET',
+      path: `${base}/numbers/available?areaCode=312`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET conversations',
+      handler: conversationsGET,
+      method: 'GET',
+      path: `${base}/conversations`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET conversations/[conversationId]/messages',
+      handler: conversationMessagesGET,
+      method: 'GET',
+      path: `${base}/conversations/${inviteId}/messages`,
+      params: { agencyId, conversationId: inviteId },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST conversations/[conversationId]/messages',
+      handler: conversationMessagesPOST,
+      method: 'POST',
+      path: `${base}/conversations/${inviteId}/messages`,
+      params: { agencyId, conversationId: inviteId },
+      body: { body: 'hello' },
+      agencyScoped: true,
+    },
+    {
+      name: 'PATCH conversations/[conversationId]/assignment',
+      handler: assignmentPATCH,
+      method: 'PATCH',
+      path: `${base}/conversations/${inviteId}/assignment`,
+      params: { agencyId, conversationId: inviteId },
+      body: { userId: null },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST conversations/[conversationId]/read',
+      handler: conversationReadPOST,
+      method: 'POST',
+      path: `${base}/conversations/${inviteId}/read`,
+      params: { agencyId, conversationId: inviteId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET suppressions',
+      handler: suppressionsGET,
+      method: 'GET',
+      path: `${base}/suppressions`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST suppressions',
+      handler: suppressionsPOST,
+      method: 'POST',
+      path: `${base}/suppressions`,
+      params: { agencyId },
+      body: { phone: '+13125550100' },
+      agencyScoped: true,
+    },
+    {
+      name: 'DELETE suppressions',
+      handler: suppressionsDELETE,
+      method: 'DELETE',
+      path: `${base}/suppressions`,
+      params: { agencyId },
+      body: { phone: '+13125550100' },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET usage',
+      handler: usageGET,
+      method: 'GET',
+      path: `${base}/usage`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET messaging',
+      handler: messagingGET,
+      method: 'GET',
+      path: `${base}/messaging`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'PATCH messaging',
+      handler: messagingPATCH,
+      method: 'PATCH',
+      path: `${base}/messaging`,
+      params: { agencyId },
+      body: { helpText: 'Call us.' },
       agencyScoped: true,
     },
     {

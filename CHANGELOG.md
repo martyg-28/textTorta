@@ -9,6 +9,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Migration `0033`: the audit action prefixes `conversation.`, `suppression.`, `number.` and `messaging.` are
+  reserved for database functions, like `contact.`.
+- The web and worker task definitions carry `MESSAGING_PROVIDER` (`none`) and `LIVE_SENDING_ENABLED` (`false`);
+  the Telnyx secret placeholders are injected only with `-c messagingProvider=telnyx`. Not deployed.
+- Messaging log lines use the allowlisted fields (`provider_message_id`, `live_sending_enabled`, `claimed_count`,
+  `sent_count`, `failed_count`).
+- The landing page says the shared inbox and usage ledger are built and live sending is pending provider approval.
+- Messaging core (migrations `0030` to `0032`; `0017` to `0029` are left for other work): agency phone numbers,
+  conversations, messages, suppressions, transactional outbox relayed by the worker, usage ledger, all with forced
+  row-level security; STOP/START/HELP handling; `/inbox` with live updates and `/numbers`; the messaging API and
+  `POST /api/webhooks/telnyx`.
+- REVOKE, OPT OUT, OPTOUT, OPT-OUT and STOP ALL opt out; the first STOP from a number the agency had already
+  suppressed is confirmed; a START that lifts an opt-out sends a short confirmation (behind the live-send gate).
+- A number still `ordering` receives messages (a STOP suppresses); nothing is sent from it.
+- A delivery report that matches no message is asked for again only for 10 minutes, then ignored with a warning.
+- The worker warns at startup with its `LIVE_SENDING_ENABLED`, which must equal the web app's; the inbox banner says
+  held messages are not sent later.
+- Fixed: `/inbox` scrolled sideways on a phone; a STOP arriving while a failed send was being requeued could roll
+  that call back.
+- Live-send gate, off by default: `LIVE_SENDING_ENABLED=true` and the agency's `sending_approved`; otherwise messages
+  are stored as `held`.
+- Telnyx adapter: implemented, not verified against the live API - blocked on account/API key and 10DLC
+  brand/campaign approval. A sandbox provider for tests and development, refused when `TT_ENV=production`.
+- The proxy's request body buffer is 320 KiB (was 32 KiB), for the 256 KiB webhook limit; other API routes still
+  accept 16 KiB.
 - Contact search fixes from review, before release. A query of 7 or more digits now searches name, company and email as
   well as phone numbers; a query of more than five words is accepted (the `too_many_terms` error is gone); runs of white
   space in stored values are one space, as in queries; the longest query is 200 characters instead of 100. A search page

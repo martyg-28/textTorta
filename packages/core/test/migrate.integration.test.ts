@@ -51,6 +51,10 @@ const REAL_MIGRATIONS = [
   '0021_contact_search_keys.sql',
   '0022_contact_search_indexes.sql',
   '0023_contact_search_tiered.sql',
+  '0030_messaging_tables.sql',
+  '0031_messaging_functions.sql',
+  '0032_messaging_system_functions.sql',
+  '0033_messaging_audit_actions.sql',
 ];
 
 const FIXTURE = {

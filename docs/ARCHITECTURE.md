@@ -3,8 +3,9 @@
 Status: design of record for the v0.6+ rebuild. Update this file in the same PR as any change that contradicts it.
 
 **Built or planned.** Sections 4 (tenancy), 5 (identity and access) and the parts of 13 that say so are built and
-tested; see `DEVELOPMENT_STATUS.md` for the evidence. Sections 6 to 12 and the worker parts of sections 2 and 13
-describe the intended design of parts that **do not exist yet**; each heading says
+tested, and so is the messaging core described in sections 8 to 12 (its Telnyx adapter is implemented, not verified
+against the live API); see `DEVELOPMENT_STATUS.md` for the evidence. Sections 6, 7 and the unbuilt parts of 2, 3 and
+13 describe the intended design of parts that **do not exist yet**; each heading says
 "planned". Read them as a plan, not as a description of the code.
 
 ## 1. Scope and non-goals
@@ -19,7 +20,7 @@ filtering, or sending while a provider has not approved the registered use case.
 
 ```
 apps/web          Next.js (App Router): UI and HTTP API route handlers
-apps/worker       Long-running Node process. Today a stub (config, logging, clean SIGTERM); SQS consumers and scheduled jobs are planned
+apps/worker       Long-running Node process: relays the message outbox to the provider. SQS consumers and scheduled jobs are planned
 packages/core     Domain logic, data access, migrations runner (no framework imports)
 db/migrations     Numbered SQL files: the only way schema changes (forward-only, see 'Migration policy' in section 13)
 infra             AWS CDK app (TypeScript), Dockerfiles, deploy scripts. Synthesised and tested, never deployed
@@ -27,13 +28,13 @@ legacy            v0.5 Python pilot, reference only, removed once policy tests a
 docs              Architecture, roadmap, audit reports. Deployment guide and infrastructure cost estimate; telecom costs and runbooks are planned
 ```
 
-`packages/core` must not import from `apps/*`. Provider adapters (SMS, number lookup, registration) will live in
-`packages/providers` when milestone M4 adds them; none exists yet.
+`packages/core` must not import from `apps/*`. The SMS provider port and its two
+adapters live in `packages/core/src/messaging`.
 
 ## 3. Runtime topology (AWS) (infrastructure implemented and synthesised, not deployed)
 
 The code is in `infra/`, the procedure in `docs/DEPLOYMENT.md`. Items below that depend on application features
-(queue consumers, imports, sending) are still planned.
+(queue consumers, imports) are still planned.
 
 - ALB (HTTPS only, HTTP redirects) with WAF -> ECS Fargate service `web` (Next.js standalone build).
 - ECS Fargate service `worker`. Built: one SQS `jobs` queue with a DLQ. Planned: consumers, and separate
@@ -41,7 +42,7 @@ The code is in `infra/`, the procedure in `docs/DEPLOYMENT.md`. Items below that
 - RDS PostgreSQL 16 in isolated subnets, `rds.force_ssl=1`, `sslmode=verify-full`. Both services connect directly.
 - Cognito user pool (public client with PKCE). S3 bucket for imports, private and encrypted. Planned: an
   `evidence` bucket (consent artefacts).
-- Secrets Manager for database passwords, the session secret and a provider-key placeholder. CloudWatch logs and
+- Secrets Manager for database passwords, the session secret and placeholders for the three Telnyx settings. CloudWatch logs and
   alarms.
 
 Lambda is not used: CSV imports can exceed 15 minutes and Lambda-to-RDS needs a proxy; one worker
@@ -176,7 +177,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
     `system_upsert_user(subject, email, email_verified)` writes the two together, and accepting an invite
     needs a verified email (`email_not_verified`). Addresses are normalised in exactly one place,
     `normalize_email()` in the database (trim, ASCII lower-case, non-ASCII refused with `email_not_ascii`).
-  - `tt_system` has no table privileges. The seven enumerated functions: `system_upsert_user`,
+  - `tt_system` has no table privileges. The tenancy functions (the messaging ones are in sections 8 and 9): `system_upsert_user`,
     `system_get_user`, `system_list_memberships`, `system_create_agency` (validates its arguments, raises domain
     codes; replays an identical request within a window, see below), `system_lookup_invite`,
     `system_accept_invite` and `system_revoke_sessions`. The system pool serves `GET /api/me`,
@@ -441,60 +442,84 @@ send window (default 08:00 to 21:00, stricter per state); under the per-contact 
 Unknown is never treated as pass. Consent events are append-only and carry source, disclosure text, timestamp
 and an evidence pointer; bulk consent on import needs per-row source and date plus an uploaded evidence file and a named attestation.
 
-## 8. Opt-out and inbound (planned, not built)
+## 8. Opt-out and inbound
 
-- Exact keywords STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPTOUT, and the provider's own opt-out
-  flag, create a suppression immediately.
-- Free-text revocation ("leave me alone", "do not text me") creates a `pending_review` suppression that blocks all
-  outbound, including agent replies, until an agent clears it; clearing is audited.
-- START / UNSTOP removes a keyword suppression only; it never creates consent. HELP gets the agency's registered help text.
-- Any other reply opens or updates a conversation and changes nothing about eligibility.
+Built (migrations `0030` to `0032`):
 
-## 9. Sending (planned, not built)
+- The exact words STOP, STOPALL, UNSUBSCRIBE, CANCEL, END and QUIT (case, surrounding white space and trailing
+  `.`/`!` ignored) add a suppression for that agency and queue one confirmation. START and UNSTOP remove a keyword
+  suppression only; it never creates consent. HELP gets the agency's help text, unless the number is suppressed.
+- A suppressed number cannot be sent to: a trigger on `messages` refuses the row, and the relay re-checks
+  immediately before the provider call. Only the one opt-out confirmation is exempt. Writers for one recipient are
+  serialised by an advisory lock, so a STOP and a reply cannot pass each other.
+- Staff can add a suppression; owners and admins can remove one they added. The recipient's own opt-out can only be
+  lifted by the recipient.
 
-1. Launch: in one transaction, insert `campaign_recipients` for eligible contacts, `messages` rows in `queued`,
-   and `outbox` rows.
-2. Relay (worker loop, `tt_system`): `SELECT ... FOR UPDATE SKIP LOCKED` on `outbox`, publish to SQS, mark published.
-   Duplicated publishes are harmless because of step 3.
-3. Send consumer: conditional update `queued -> submitting` with a fresh `attempt_token`; commit. If zero rows
-   changed, drop the SQS message. Re-check the gate and eligibility. Call the provider with a status-callback URL
-   containing the `attempt_token`. Then record `accepted` + provider id, or `uncertain` on timeout/5xx.
-4. Reconciliation job: for `submitting`/`uncertain` older than N minutes, look for a status callback carrying the
-   token, else query the provider's message list by to/from/time window. Found -> adopt; confirmed absent after the
-   window -> `failed_unsent`. Never re-send automatically.
+Opt-out words are STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPTOUT, OPT OUT and OPT-OUT; the
+whole message must be the word. The first STOP is confirmed once, also when the agency had already suppressed the
+number; a START that lifts the recipient's own opt-out is confirmed too (behind the live-send gate). A number still
+`ordering` receives messages, so a STOP to it suppresses, but nothing is sent from it.
 
-Planned gate (none of it exists; only the `agencies.live_sending_enabled` column, default false, does; no code sends) (all must hold): `TT_LIVE_SENDING=enabled` for the environment, `agencies.live_sending_enabled`,
-provider-reported campaign registration `approved`, sender number active. Default for every flag is off.
+Planned, not built: the provider's opt-out flag, and free-text revocation ("do not text me") creating a
+`pending_review` suppression.
 
-## 10. Provider integration (planned, not built)
+## 9. Sending
 
-Ports in `packages/core`: `SmsProvider`, `NumberLookup`, `RegistrationProvider`, `NumberProvisioning`.
-First adapter: Twilio, one subaccount per agency. A second adapter (Telnyx) can be added without touching core.
+Built: agent replies, the opt-out and resubscribe confirmations and the HELP reply.
 
-Registration (10DLC) is a state machine per agency: `not_started -> profile_submitted -> brand_pending ->
-brand_approved -> campaign_pending -> campaign_approved | rejected`, advanced only by provider responses.
-The declared use case and sample messages are stored exactly as submitted.
+1. In one transaction a database function inserts the `messages` row and, if the gate is open, the `outbox` row.
+2. The worker relays (no SQS yet): `system_outbox_claim` takes due rows with `FOR UPDATE SKIP LOCKED` and a lease.
+3. `system_outbox_submit` re-checks suppression and the gate, and commits `submitting` before the provider is called.
+4. Only a failure that certainly left the message unprocessed (429, 503, connection refused) is retried, with
+   exponential backoff, at most 5 attempts, then `dead`. A refusal is `failed`. A timeout or other 5xx, or a relay
+   that died while `submitting`, is `unknown` and is **never re-sent**. A relay that died before `submitting`
+   releases the row for another claim. There is no reconciliation job yet.
 
-Webhooks: verify the provider signature using the public URL and the owning subaccount's token; store the raw event
-with a unique key (`provider`, `message_sid`, `status`) for status and (`provider`, `message_sid`) for inbound; acknowledge;
-enqueue for processing. Status moves only forward through a ranked state machine, so late or repeated callbacks are no-ops.
+The gate: `LIVE_SENDING_ENABLED=true` for the environment **and** `agency_messaging.sending_approved` for the agency,
+both off by default. `sending_approved` has no API; an operator sets it as the database owner. Otherwise the message
+is stored as `held` with the reason, and it is not sent later when the gate opens. The older
+`agencies.live_sending_enabled` column is not read by the gate.
 
-Every row that results from a provider call carries `provider_mode` (`live` or `stub`). The stub adapter exists only under
-test configuration, and the UI shows a persistent banner whenever the agency is not live.
+**Deployment:** web and worker must be given the same `LIVE_SENDING_ENABLED`. The web process decides whether a
+message is queued or held, and the worker checks again before sending; if they differ, messages are held by one of
+them and, held messages not being sent later, are lost to the recipient. The worker logs its value in a warning at
+startup.
 
-## 11. Inbox (planned, not built)
+Planned, not built: campaigns, contact eligibility (section 7), provider-reported campaign registration and sender
+status as further gate conditions.
 
-`conversations` (one per agency + contact), `messages`, assignment to a member. Real-time delivery uses
-Server-Sent Events: the client sends its last event id; the server replays from `inbox_events` by cursor and then
-pushes new rows, with heartbeats every 20 s. Wake-ups come from Postgres `LISTEN/NOTIFY` carrying ids only; a 5 s
-poll of the cursor is the fallback, so a lost notification delays an event but cannot drop it.
+## 10. Provider integration
 
-## 12. Usage ledger (planned, not built)
+`MessagingProvider` (send, search numbers, order a number) is in `packages/core/src/messaging/provider.ts`.
+`TelnyxProvider` is **implemented, not verified against the live API - blocked on account/API key and 10DLC
+brand/campaign approval**. Every assumption about Telnyx API v2 is listed (A1 to A11) and isolated in
+`packages/core/src/messaging/telnyx.ts`; its tests use fake HTTP and locally generated keys. `SandboxProvider` is
+for tests and development and startup refuses it when `TT_ENV=production`.
 
-`usage_ledger` is append-only. Entry types: `sms_outbound`, `sms_inbound`, `lookup`, `number_rental`,
-`registration_fee`, `carrier_fee`. Each row has `amount_micros`, `currency`, `cost_status` (`estimated` or
-`provider_confirmed`), `provider_mode`, and a reference to the message or number. Confirmation rows supersede
-estimates by reference rather than updating them. Analytics read only from the ledger.
+Webhooks: `POST /api/webhooks/telnyx` checks the Ed25519 signature over `timestamp|raw body` and a 5-minute window,
+then applies the event in one database transaction keyed on the unique `(provider, event_id)`, so a redelivery has no
+effect. Status only moves forward. A delivery report for a message id not yet recorded is answered 503 so that the
+provider sends it again, while the event is at most 10 minutes old (by its `occurred_at`, else the time of receipt);
+after that it is acknowledged as `ignored` and a warning names the provider message id.
+
+Planned, not built: registration (10DLC) state machine, number lookup, number release, `number_order` webhooks
+(a pending order stays `pending`), and reconciliation of an order whose outcome is unknown (`ordering`).
+
+## 11. Inbox
+
+`conversations` (one per agency number and contact), `messages`, assignment to a member, unread count. Live updates
+are Server-Sent Events carrying no content: `/api/agencies/{id}/inbox/events` polls a per-agency revision every
+1.5 s, re-authenticating each time, and the page then refetches. A stream ends after 5 minutes (the browser
+reconnects) and when a drain begins. The inbox lists the 100 most recent conversations and 500 messages of each.
+Planned: `LISTEN/NOTIFY` wake-ups and pagination.
+
+## 12. Usage ledger
+
+`usage_ledger` holds the cost the provider **reported**, in micros, for `sms_outbound` and `sms_inbound`, at most once
+per message and type. Nothing is estimated, so a message whose event carried no cost has no row.
+
+Planned, not built: `lookup`, `number_rental`, `registration_fee` and `carrier_fee` entries, estimates and their
+confirmation.
 
 Telecom costs and AWS costs are documented separately and never merged. The AWS estimate (unverified) is in
 `docs/costs/infrastructure.md`; the telecom document is planned.
@@ -531,7 +556,7 @@ Telecom costs and AWS costs are documented separately and never merged. The AWS 
 - Database TLS: with `TT_ENV=production`, every database URL (`DATABASE_URL`, `DATABASE_URL_SYSTEM`, and `DATABASE_URL_OWNER`, `DATABASE_URL_ADMIN` for migration and provisioning) must carry exactly one `sslmode=verify-full` and no white space or control characters, and the connection settings the client library derives from it (`pg-connection-string`, the parser `pg` itself uses) must turn TLS on with certificate verification; anything else stops startup. `verify-ca` is not accepted (it does not check the host name). The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) go one step further when `TT_ENV` is unset or unrecognised: a URL whose host is not loopback (`localhost`, 127.0.0.0/8, `::1`) is refused unless it passes the same TLS rule, or `TT_ENV=development` or `test` is set explicitly. Loopback hosts without `TT_ENV` keep working (the README flow, CI).
 - Pools: `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` (1 to 200, default 10 each) per process; keep processes times pool size below `max_connections`. A statement timeout is a 503 `database_timeout`, a lost or refused connection a 503 `service_unavailable` with `Retry-After`. The server-side `statement_timeout` cannot fire on a statement the server never receives, so every query also has a client-side `query_timeout` of the statement timeout plus 10 s (30 s + 10 s by default; none when the statement timeout is 0; per-call overrides of the statement timeout move it with them), and the pools enable TCP keepalive (first probe after 10 s). A black-holed connection is therefore abandoned within about 40 s instead of about 15 minutes; the client-side limit never pre-empts a healthy statement, because the server's limit fires first. A query abandoned this way is a 503 `service_unavailable`.
 - HTTP methods: a method a route does not implement gets a JSON 405 with `Allow` (not Next's empty 405); its log line (`request refused`, status 405) is written by the same JSON-lines logger as every other line, built from `@texttorta/core/logger` alone (no application, no database), so it has the same shape and honours `LOG_LEVEL`; `OPTIONS` gets 204. Known limit: a `TRACE` request is answered 500 by the Next.js runtime before any application code runs, and no proxy matcher can select by method; drop `TRACE` at the reverse proxy. Likewise the load balancer must enforce a request body timeout (see "Request bodies" below).
-- Request bodies: the limits live in one module, `apps/web/lib/body-limit.ts`: a map from path prefix to bytes (`BODY_LIMITS`), looked up by `bodyLimitFor(pathname)` (the longest prefix on a path-segment boundary wins; no match gives the 16 KiB default). Today the only entry is `/api`, 16 KiB, so every existing JSON route behaves as before. Upload routes and provider-webhook routes (planned, not built) will register their own limits there and their own raw-body handling: `readJson` is for JSON bodies only, a webhook signature is checked over the raw bytes, and an upload streams. The proxy layer buffers at most 32 KiB (`proxyClientMaxBodySize`), so a limit above that also needs that setting raised for the path. The JSON API reads at most 16 KiB by default and stops reading at the limit (413), and the proxy layer caps buffered bodies at 32 KiB. A body that declares a `Content-Length` over 16 KiB is refused with 413 by `proxy.ts` before it is buffered. Past 32 KiB Next.js hands a route an empty body, not the first 32 KiB, so a chunked body (no length) beyond that reaches `readJson` as an empty chunked body, which it also answers 413 (an empty chunked body is not valid JSON either way). Known limit: a client that sends a body very slowly (a slow trickle, within the size limit) is not cut off by the application. Enforce a request header and body timeout at the load balancer or reverse proxy (as with dropping `TRACE`, this is not solved in application code). The Next.js image optimizer is disabled.
+- Request bodies: the limits live in one module, `apps/web/lib/body-limit.ts`: a map from path prefix to bytes (`BODY_LIMITS`), looked up by `bodyLimitFor(pathname)` (the longest prefix on a path-segment boundary wins; no match gives the 16 KiB default). The entries are `/api`, 16 KiB, and `/api/webhooks/telnyx`, 256 KiB. The webhook reads the raw bytes (the signature is checked over them); `readJson` is for JSON bodies only. Upload routes (planned, not built) will register their own limit and stream. The proxy layer buffers at most 320 KiB (`proxyClientMaxBodySize`, one setting for every path), so a limit above that needs it raised. The JSON API reads at most 16 KiB by default and stops reading at the limit (413). A body that declares a `Content-Length` over 16 KiB is refused with 413 by `proxy.ts` before it is buffered. Past 320 KiB Next.js hands a route an empty body, not the first 320 KiB, so a chunked body (no length) beyond that reaches `readJson` as an empty chunked body, which it also answers 413 (an empty chunked body is not valid JSON either way). Known limit: a client that sends a body very slowly (a slow trickle, within the size limit) is not cut off by the application. Enforce a request header and body timeout at the load balancer or reverse proxy (as with dropping `TRACE`, this is not solved in application code). The Next.js image optimizer is disabled.
 - Shutdown: Next.js stops accepting connections on SIGTERM or SIGINT, keeps serving the requests it holds, and exits 143 or 130 when they are done. `apps/web/lib/shutdown.ts` starts a drain at the signal (`beginShutdown` in `lib/app.ts`): `/api/ready` answers 503 from then on, `getApp()` never builds pools again (a request that needs them gets 503 `service_unavailable`), and both pools are closed when the last in-flight request (`run()` in `lib/http.ts`) has finished, or after a 10 s grace period at the latest. The pools are deliberately NOT closed at the signal: a request already running needs several queries and would fail on the second with "Cannot use a pool after calling end". Server-rendered pages are counted too, for their data access: `getViewer`, the team page's member and invite reads and the invite page's lookup run inside `withInFlight()` (`lib/app.ts`), so the pools are not closed between their queries. The React rendering that follows the data access is not counted; a drain that outlasts the 10 s grace period cuts whatever is still running. Tested by `apps/web/test/shutdown.integration.test.ts` and, with a real SIGTERM against the production build, `e2e/shutdown.build.test.ts`.
 - Images and static files: only `/_next/static` and `favicon.ico` bypass the proxy.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.

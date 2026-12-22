@@ -21,6 +21,11 @@ export const LOG_FIELD_KEYS = [
   'import_id',
   'job_id',
   'message_id',
+  'provider_message_id',
+  'live_sending_enabled',
+  'claimed_count',
+  'sent_count',
+  'failed_count',
   'route',
   'method',
   'status',
@@ -90,6 +95,11 @@ export const CONFIG_VARIABLES = [
   'SESSION_SECRET',
   'SESSION_SECRET_PREVIOUS',
   'APP_BASE_URL',
+  'MESSAGING_PROVIDER',
+  'LIVE_SENDING_ENABLED',
+  'TELNYX_API_KEY',
+  'TELNYX_PUBLIC_KEY',
+  'TELNYX_MESSAGING_PROFILE_ID',
 ] as const;
 export type ConfigVariable = (typeof CONFIG_VARIABLES)[number];
 /** Which rule an invalid variable broke: a fixed vocabulary, never a value or a message. */
@@ -217,6 +227,12 @@ interface LogFieldTypes {
   import_id: string;
   job_id: string;
   message_id: string;
+  /** The provider's id of a message (a UUID, or `sandbox-<uuid>`): an identifier, never a number or text. */
+  provider_message_id: string;
+  live_sending_enabled: boolean;
+  claimed_count: number;
+  sent_count: number;
+  failed_count: number;
   /** The route template (`/api/agencies/:agencyId/contacts`), never the real path. */
   route: string;
   /** One of GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS (checked at run time). */

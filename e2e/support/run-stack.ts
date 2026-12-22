@@ -19,7 +19,7 @@ import {
   sourceFingerprint,
   staleBuildProblem,
 } from '../../scripts/source-fingerprint';
-import { createTenancyTestDatabase } from '../../packages/core/src/testing';
+import { createTenancyTestDatabase, createWebhookSigner } from '../../packages/core/src/testing';
 import { startTestOidcProvider } from './oidc-provider';
 import { USERS } from './users';
 
@@ -45,6 +45,8 @@ async function main(): Promise<void> {
   const base = `http://127.0.0.1:${WEB_PORT}`;
   const clientId = 'texttorta-e2e';
   const clientSecret = randomBytes(24).toString('base64url');
+  // Signs the test webhooks. Generated per run; the sandbox provider sends nothing anywhere.
+  const webhooks = createWebhookSigner();
   const db = await createTenancyTestDatabase();
   let provider: Awaited<ReturnType<typeof startTestOidcProvider>>;
   try {
@@ -64,7 +66,12 @@ async function main(): Promise<void> {
   try {
     writeFileSync(
       STACK_FILE,
-      JSON.stringify({ ownerUrl: db.ownerUrl, base, issuer: provider.issuer }),
+      JSON.stringify({
+        ownerUrl: db.ownerUrl,
+        base,
+        issuer: provider.issuer,
+        webhookKey: webhooks.privateKey,
+      }),
       { mode: 0o600 },
     );
   } catch (error) {
@@ -92,6 +99,9 @@ async function main(): Promise<void> {
       AUTH_REDIRECT_URI: `${base}/api/auth/callback`,
       SESSION_SECRET: randomBytes(32).toString('base64url'),
       APP_BASE_URL: base,
+      MESSAGING_PROVIDER: 'sandbox',
+      TELNYX_PUBLIC_KEY: webhooks.publicKey,
+      // The live-send gate stays at its default: off.
     },
   });
 

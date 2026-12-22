@@ -155,3 +155,4 @@ export async function createTenancyTestDatabase(env = process.env): Promise<Tena
 }
 
 export * from './rls-check';
+export * from './telnyx';

@@ -39,6 +39,9 @@ describe('error mapping', () => {
     invite_pending_quota: 429,
     invite_rate_quota: 429,
     agency_quota: 429,
+    recipient_suppressed: 409,
+    number_taken: 409,
+    opt_out_protected: 409,
   };
 
   it('tells a person why a phone number was refused, from a fixed sentence', () => {
