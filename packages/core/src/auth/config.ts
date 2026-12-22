@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TT_ENVS, isLoopbackHost, parseEnv, type Env, type TtEnv } from '../config';
+import type { ConfigRule } from '../logger/fields';
 
 /**
  * The only issuer a production process accepts: an Amazon Cognito user pool,
@@ -90,7 +91,9 @@ export function sessionSecretProblem(value: string): string | null {
 
 const sessionSecret = z.string().superRefine((value, ctx) => {
   const problem = sessionSecretProblem(value);
-  if (problem !== null) ctx.addIssue({ code: 'custom', message: problem });
+  if (problem !== null) {
+    ctx.addIssue({ code: 'custom', message: problem, params: { rule: 'weak_secret' } });
+  }
 });
 
 /** The fixed path of the OpenID Connect callback route. */
@@ -157,60 +160,71 @@ export const authConfigSchema = z
   })
   .superRefine((env, ctx) => {
     const production = productionRules(env).strict;
-    const fail = (path: string, message: string): void => {
-      ctx.addIssue({ code: 'custom', path: [path], message });
+    const fail = (path: string, rule: ConfigRule, message: string): void => {
+      ctx.addIssue({ code: 'custom', path: [path], message, params: { rule } });
     };
 
     if (
       env.SESSION_SECRET_PREVIOUS !== undefined &&
       env.SESSION_SECRET_PREVIOUS === env.SESSION_SECRET
     ) {
-      fail('SESSION_SECRET_PREVIOUS', 'must differ from SESSION_SECRET');
+      fail('SESSION_SECRET_PREVIOUS', 'must_differ', 'must differ from SESSION_SECRET');
     }
 
     const base = tryUrl(env.APP_BASE_URL);
     if (base === null) {
-      fail('APP_BASE_URL', 'must be a URL');
+      fail('APP_BASE_URL', 'not_url', 'must be a URL');
     } else {
       const httpOk = !production && isLoopbackHttp(base);
       if (base.protocol !== 'https:' && !httpOk) {
         fail(
           'APP_BASE_URL',
+          'https_required',
           'must be https (http only for localhost or a loopback address outside production)',
         );
       }
       if (base.pathname !== '/' || base.search !== '' || base.hash !== '' || base.username !== '') {
-        fail('APP_BASE_URL', 'must be an origin only: no path, query, fragment or credentials');
+        fail(
+          'APP_BASE_URL',
+          'origin_only',
+          'must be an origin only: no path, query, fragment or credentials',
+        );
       }
       if (env.APP_BASE_URL !== base.origin && env.APP_BASE_URL !== `${base.origin}/`) {
-        fail('APP_BASE_URL', 'must be written as scheme://host[:port]');
+        fail('APP_BASE_URL', 'origin_only', 'must be written as scheme://host[:port]');
       }
       const redirect = tryUrl(env.AUTH_REDIRECT_URI);
       if (redirect === null || redirect.href !== `${base.origin}${CALLBACK_PATH}`) {
-        fail('AUTH_REDIRECT_URI', `must be APP_BASE_URL followed by ${CALLBACK_PATH}`);
+        fail(
+          'AUTH_REDIRECT_URI',
+          'callback_mismatch',
+          `must be APP_BASE_URL followed by ${CALLBACK_PATH}`,
+        );
       }
     }
 
     const issuer = tryUrl(env.AUTH_ISSUER);
     if (issuer === null) {
-      fail('AUTH_ISSUER', 'must be a URL');
+      fail('AUTH_ISSUER', 'not_url', 'must be a URL');
     } else if (issuer.protocol !== 'https:' && !(!production && isLoopbackHttp(issuer))) {
       fail(
         'AUTH_ISSUER',
+        'https_required',
         'must be https (http only for localhost or a loopback address outside production)',
       );
     }
     if (env.AUTH_LOGOUT_URL !== undefined && env.AUTH_LOGOUT_URL !== '') {
       const logout = tryUrl(env.AUTH_LOGOUT_URL);
       if (logout === null) {
-        fail('AUTH_LOGOUT_URL', 'must be a URL');
+        fail('AUTH_LOGOUT_URL', 'not_url', 'must be a URL');
       } else if (logout.protocol !== 'https:' && !(!production && isLoopbackHttp(logout))) {
         fail(
           'AUTH_LOGOUT_URL',
+          'https_required',
           'must be https (http only for localhost or a loopback address outside production)',
         );
       } else if (logout.username !== '' || logout.password !== '' || logout.hash !== '') {
-        fail('AUTH_LOGOUT_URL', 'must not contain credentials or a fragment');
+        fail('AUTH_LOGOUT_URL', 'no_credentials', 'must not contain credentials or a fragment');
       }
     }
     if (
@@ -220,6 +234,7 @@ export const authConfigSchema = z
     ) {
       fail(
         'TT_ALLOW_TEST_ISSUER',
+        'loopback_only',
         'the test issuer exemption needs AUTH_ISSUER on a loopback host (localhost, 127.0.0.0/8 or ::1)',
       );
     }
@@ -227,6 +242,7 @@ export const authConfigSchema = z
       if (parseCognitoIssuer(env.AUTH_ISSUER) === null) {
         fail(
           'AUTH_ISSUER',
+          'cognito_required',
           'in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>',
         );
       }

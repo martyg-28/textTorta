@@ -1,5 +1,6 @@
 import { parse as parseConnectionString } from 'pg-connection-string';
 import { z } from 'zod';
+import type { ConfigRule } from '../logger/fields';
 
 export const TT_ENVS = ['development', 'test', 'production'] as const;
 export type TtEnv = (typeof TT_ENVS)[number];
@@ -31,7 +32,10 @@ const postgresUrl = z
         return false;
       }
     },
-    { message: 'must be a postgres:// URL with a host and a database name' },
+    {
+      message: 'must be a postgres:// URL with a host and a database name',
+      params: { rule: 'postgres_url' satisfies ConfigRule },
+    },
   );
 
 /** The (decoded) user name in a postgres:// URL, or '' when there is none. */
@@ -83,6 +87,20 @@ export function runtimeUrlProblems(url: string): string[] {
     );
   }
   return problems;
+}
+
+/** The rule behind a message of runtimeUrlProblems or tlsProblem. */
+function urlRule(message: string): ConfigRule {
+  if (message === TLS_MESSAGE) return 'sslmode';
+  if (message.startsWith('must name a database user')) return 'url_user';
+  if (message.startsWith('must not use the query parameter')) return 'url_params';
+  if (message.startsWith('must not contain white space')) return 'url_characters';
+  return 'not_url';
+}
+
+/** Report `message` against `path` (or the value being refined) with its rule. */
+function addProblem(ctx: z.RefinementCtx, path: string[], message: string, rule: ConfigRule): void {
+  ctx.addIssue({ code: 'custom', path, message, params: { rule } });
 }
 
 /** The only `sslmode` production accepts: encrypted, certificate chain AND host name verified. */
@@ -150,7 +168,7 @@ function requireTlsInProduction(
   if (env.TT_ENV === 'production') {
     for (const name of names) {
       const problem = tlsProblem(env[name] as string);
-      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+      if (problem !== null) addProblem(ctx, [name], problem, urlRule(problem));
     }
     return;
   }
@@ -167,12 +185,12 @@ function requireTlsInProduction(
       continue; // reported by the URL rules
     }
     if (isLoopbackHost(host) || tlsProblem(value) === null) continue;
-    ctx.addIssue({
-      code: 'custom',
-      path: [name],
-      message:
-        'names a database host that is not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test explicitly, or use a URL with sslmode=verify-full (TT_ENV=production)',
-    });
+    addProblem(
+      ctx,
+      [name],
+      'names a database host that is not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test explicitly, or use a URL with sslmode=verify-full (TT_ENV=production)',
+      'tt_env_unset',
+    );
   }
 }
 
@@ -197,7 +215,7 @@ function decimalInt(min: number, max: number, fallback: number) {
 }
 
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
-  for (const message of runtimeUrlProblems(value)) ctx.addIssue({ code: 'custom', message });
+  for (const message of runtimeUrlProblems(value)) addProblem(ctx, [], message, urlRule(message));
 });
 
 /**
@@ -228,7 +246,7 @@ export const runtimeConfigSchema = z
     if (env.TT_ENV !== 'production') return;
     for (const name of ['DATABASE_URL', 'DATABASE_URL_SYSTEM'] as const) {
       const problem = tlsProblem(env[name]);
-      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+      if (problem !== null) addProblem(ctx, [name], problem, urlRule(problem));
     }
   });
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
@@ -282,6 +300,25 @@ export class ConfigError extends Error {
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
+/** The rule an issue broke: named by our own checks, else by the kind of zod check. */
+function ruleOf(issue: z.core.$ZodIssue): ConfigRule | undefined {
+  switch (issue.code) {
+    case 'custom':
+      return issue.params?.rule as ConfigRule | undefined;
+    case 'invalid_type':
+      return 'type';
+    case 'invalid_value':
+      return 'not_allowed';
+    case 'invalid_format':
+      return 'format';
+    case 'too_small':
+    case 'too_big':
+      return 'out_of_range';
+    default:
+      return undefined;
+  }
+}
+
 /**
  * Validate `env` against `schema`. Throws ConfigError listing every missing or invalid variable
  * by name. Offending values are never echoed, because they may be secrets.
@@ -301,7 +338,10 @@ export function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.output<S> 
   const issues = result.error.issues.map((issue) => {
     const name = issue.path.length > 0 ? issue.path.join('.') : '(environment)';
     const missing = issue.path.length === 1 && !(String(issue.path[0]) in cleaned);
-    return missing ? `${name}: missing` : `${name}: invalid (${issue.message})`;
+    if (missing) return `${name}: missing`;
+    // The trailing [rule] is what the log keeps (configIssueCodes); the message is for a terminal.
+    const rule = ruleOf(issue);
+    return `${name}: invalid (${issue.message})${rule === undefined ? '' : ` [${rule}]`}`;
   });
   throw new ConfigError(issues);
 }

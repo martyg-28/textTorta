@@ -223,9 +223,11 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
   }
 
   const COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz';
-  // The log carries only the fixed issue vocabulary (K2): which rule failed is covered by the config unit
-  // tests; the log line names the variable and that it is invalid, never the value or the rule text.
-  const COGNITO_RULE = 'AUTH_ISSUER: invalid';
+  // The log carries only the fixed issue vocabulary (K2): the variable and the code of the rule it broke,
+  // never the value or the message.
+  const COGNITO_RULE = 'AUTH_ISSUER: invalid (cognito_required)';
+  const HTTPS_RULE = 'AUTH_ISSUER: invalid (https_required)';
+  const LOOPBACK_RULE = 'TT_ALLOW_TEST_ISSUER: invalid (loopback_only)';
 
   const refused = (r: Started, issues: string[]): void => {
     expect(r.code).toBe(1);
@@ -253,7 +255,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
 
   for (const [issuer, issues] of [
     ['https://accounts.example.com', [COGNITO_RULE]],
-    ['http://127.0.0.1:4101', [COGNITO_RULE]],
+    ['http://127.0.0.1:4101', [HTTPS_RULE, COGNITO_RULE]],
     ['https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x', [COGNITO_RULE]],
   ] as const) {
     test(`TT_ENV=production exits 1 with the exact message for ${issuer}`, async () => {
@@ -296,7 +298,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
         TT_ALLOW_TEST_ISSUER: '1',
         AUTH_ISSUER: 'https://accounts.example.com',
       }),
-      ['TT_ALLOW_TEST_ISSUER: invalid', COGNITO_RULE],
+      [LOOPBACK_RULE, COGNITO_RULE],
     );
   });
 
@@ -308,7 +310,10 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     });
     expect(r.code).toBe(1);
     const fatal = r.lines.find((l) => l.level === 'fatal');
-    expect(fatal?.issues).toEqual(['DATABASE_URL: invalid', 'DATABASE_URL_SYSTEM: invalid']);
+    expect(fatal?.issues).toEqual([
+      'DATABASE_URL: invalid (sslmode)',
+      'DATABASE_URL_SYSTEM: invalid (sslmode)',
+    ]);
     expect(JSON.stringify(r.lines)).not.toContain('tt_app_login');
   });
 

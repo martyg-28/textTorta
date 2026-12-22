@@ -92,19 +92,51 @@ export const CONFIG_VARIABLES = [
   'APP_BASE_URL',
 ] as const;
 export type ConfigVariable = (typeof CONFIG_VARIABLES)[number];
-/** A configuration problem as logged: a variable name and one of two words, never a value or a message. */
-export type ConfigIssue = `${ConfigVariable}: missing` | `${ConfigVariable}: invalid`;
+/** Which rule an invalid variable broke: a fixed vocabulary, never a value or a message. */
+export const CONFIG_RULES = [
+  'type',
+  'not_allowed',
+  'format',
+  'out_of_range',
+  'not_url',
+  'postgres_url',
+  'url_user',
+  'url_params',
+  'url_characters',
+  'sslmode',
+  'tt_env_unset',
+  'weak_secret',
+  'must_differ',
+  'https_required',
+  'origin_only',
+  'callback_mismatch',
+  'no_credentials',
+  'loopback_only',
+  'cognito_required',
+] as const;
+export type ConfigRule = (typeof CONFIG_RULES)[number];
+
+/** A configuration problem as logged: a variable name, "missing" or "invalid", and which rule. */
+export type ConfigIssue =
+  | `${ConfigVariable}: missing`
+  | `${ConfigVariable}: invalid`
+  | `${ConfigVariable}: invalid (${ConfigRule})`;
 export const UNLOADABLE_CONFIG = 'configuration could not be loaded';
 
 /** The fixed vocabulary of the `issues` field. */
 export const CONFIG_ISSUES: readonly string[] = [
   UNLOADABLE_CONFIG,
-  ...CONFIG_VARIABLES.flatMap((name) => [`${name}: missing`, `${name}: invalid`]),
+  ...CONFIG_VARIABLES.flatMap((name) => [
+    `${name}: missing`,
+    `${name}: invalid`,
+    ...CONFIG_RULES.map((rule) => `${name}: invalid (${rule})`),
+  ]),
 ];
 
 /**
- * Reduce the issue texts of a ConfigError ("NAME: missing", "NAME: invalid (zod message)") to the fixed
- * vocabulary; anything else becomes UNLOADABLE_CONFIG. The parenthesised detail is never logged.
+ * Reduce the issue texts of a ConfigError ("NAME: missing", "NAME: invalid (message) [rule]") to the fixed
+ * vocabulary; anything else becomes UNLOADABLE_CONFIG. The message is never logged; the rule only when it is
+ * one of CONFIG_RULES.
  */
 export function configIssueCodes(
   issues: readonly string[],
@@ -112,7 +144,11 @@ export function configIssueCodes(
   const out: (ConfigIssue | typeof UNLOADABLE_CONFIG)[] = [];
   for (const issue of issues) {
     const m = /^(\S+): (missing|invalid)(?: \(|$)/.exec(issue);
-    const text = m === null ? undefined : `${m[1] ?? ''}: ${m[2] ?? ''}`;
+    let text = m === null ? undefined : `${m[1] ?? ''}: ${m[2] ?? ''}`;
+    const rule = / \[([a-z_]+)\]$/.exec(issue)?.[1];
+    if (m?.[2] === 'invalid' && (CONFIG_RULES as readonly (string | undefined)[]).includes(rule)) {
+      text = `${text ?? ''} (${rule ?? ''})`;
+    }
     const code =
       text !== undefined && CONFIG_ISSUES.includes(text)
         ? (text as ConfigIssue)

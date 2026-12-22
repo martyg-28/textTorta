@@ -590,6 +590,22 @@ describe('K2: the issues vocabulary', () => {
     ).toEqual(['TT_ENV: missing', 'SESSION_SECRET: invalid', 'configuration could not be loaded']);
     expect(configIssueCodes([])).toEqual(['configuration could not be loaded']);
   });
+
+  it('keeps the rule code of an issue, and only a code of the vocabulary', () => {
+    expect(
+      configIssueCodes([
+        'DATABASE_URL: invalid (must carry "hunter2") [sslmode]',
+        'AUTH_ISSUER: invalid (x) [https_required]',
+        'AUTH_ISSUER: invalid (y) [cognito_required]',
+        'SESSION_SECRET: invalid (z) [hunter]',
+      ]),
+    ).toEqual([
+      'DATABASE_URL: invalid (sslmode)',
+      'AUTH_ISSUER: invalid (https_required)',
+      'AUTH_ISSUER: invalid (cognito_required)',
+      'SESSION_SECRET: invalid',
+    ]);
+  });
 });
 describe('D6: phone numbers in other scripts, separators and zero-width padding', () => {
   const masked = '***0123';

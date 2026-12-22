@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { configIssueCodes } from '../logger/fields';
 import { ConfigError } from '../config';
 import {
   isCognitoIssuer,
@@ -505,5 +506,47 @@ describe('G2: AUTH_LOGOUT_URL', () => {
     expect(
       issuesOf({ ...prod, AUTH_LOGOUT_URL: 'http://secret-host.example/x' }).join(),
     ).not.toContain('secret-host');
+  });
+});
+
+describe('D5: every rule has its own code in the log vocabulary', () => {
+  const codes = (env: Record<string, string | undefined>) => configIssueCodes(issuesOf(env));
+  const test = {
+    ...prod,
+    TT_ENV: 'test',
+    APP_BASE_URL: 'http://127.0.0.1:3000',
+    AUTH_REDIRECT_URI: 'http://127.0.0.1:3000/api/auth/callback',
+  };
+
+  it.each([
+    ['cognito_required', { ...prod, AUTH_ISSUER: 'https://accounts.example.com' }, 'AUTH_ISSUER'],
+    ['https_required', { ...test, AUTH_ISSUER: 'http://accounts.example.com' }, 'AUTH_ISSUER'],
+    ['not_url', { ...prod, AUTH_ISSUER: 'nope' }, 'AUTH_ISSUER'],
+    ['weak_secret', { ...prod, SESSION_SECRET: 'short' }, 'SESSION_SECRET'],
+    ['must_differ', { ...prod, SESSION_SECRET_PREVIOUS: SECRET }, 'SESSION_SECRET_PREVIOUS'],
+    [
+      'callback_mismatch',
+      { ...prod, AUTH_REDIRECT_URI: 'https://x.example/' },
+      'AUTH_REDIRECT_URI',
+    ],
+    ['origin_only', { ...prod, APP_BASE_URL: 'https://app.example.com/path' }, 'APP_BASE_URL'],
+    ['not_allowed', { ...prod, TT_ENV: 'staging' }, 'TT_ENV'],
+  ])('%s', (rule, env, name) => {
+    expect(codes(env)).toContain(`${name}: invalid (${rule})`);
+  });
+
+  it('loopback_only is reported for the exemption flag', () => {
+    expect(
+      codes({
+        ...prod,
+        TT_ENV: 'test',
+        NODE_ENV: 'production',
+        TT_ALLOW_TEST_ISSUER: '1',
+        AUTH_ISSUER: 'https://accounts.example.com',
+      }),
+    ).toEqual([
+      'TT_ALLOW_TEST_ISSUER: invalid (loopback_only)',
+      'AUTH_ISSUER: invalid (cognito_required)',
+    ]);
   });
 });
