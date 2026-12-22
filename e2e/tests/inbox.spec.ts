@@ -47,6 +47,7 @@ test('inbox: order a number, receive live, assign, reply held, STOP blocks the n
 
   await page.getByRole('link', { name: 'Inbox' }).click();
   await expect(page.getByTestId('held-banner')).toContainText('not sent');
+  await expect(page.getByTestId('held-banner')).toContainText('are not sent later');
   await expect(page.getByTestId('live-status')).toHaveText('Live updates on');
   await expect(page.getByText('No conversations yet')).toBeVisible();
 

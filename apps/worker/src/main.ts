@@ -44,6 +44,11 @@ function main(): void {
   const logger = createLogger({ level: config.LOG_LEVEL });
 
   const messaging = loadMessaging();
+  // The web process reads the same variable when it decides whether to queue or hold a message.
+  logger.warn(
+    { live_sending_enabled: messaging.liveSendingEnabled },
+    'LIVE_SENDING_ENABLED must have the same value for web and worker',
+  );
 
   // Keeps the process alive until a signal arrives.
   const keepAlive = setInterval(() => undefined, 60_000);

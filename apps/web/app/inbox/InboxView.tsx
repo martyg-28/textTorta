@@ -156,7 +156,8 @@ export function InboxView({
     <>
       {holdReason === null ? null : (
         <p className="notice" data-testid="held-banner">
-          Replies are stored but <strong>not sent</strong>: {HOLD_TEXT[holdReason]}.
+          Replies are stored but <strong>not sent</strong>: {HOLD_TEXT[holdReason]}. Held messages
+          are not sent later, even after sending is switched on.
         </p>
       )}
       {sandbox ? (

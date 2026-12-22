@@ -60,10 +60,32 @@ describe('worker process', () => {
       .filter(Boolean)
       .map((l) => JSON.parse(l) as { msg: string });
     expect(lines.map((l) => l.msg)).toEqual([
+      'LIVE_SENDING_ENABLED must have the same value for web and worker',
       'worker started',
       'worker stopping',
       'worker stopped',
     ]);
+  });
+
+  it('warns at startup with the value of LIVE_SENDING_ENABLED', async () => {
+    for (const value of ['false', 'true']) {
+      const result = await runWorker(
+        {
+          TT_ENV: 'test',
+          DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/db',
+          DATABASE_URL_SYSTEM: 'postgres://s:p@127.0.0.1:5432/db',
+          MESSAGING_PROVIDER: 'sandbox',
+          LIVE_SENDING_ENABLED: value,
+        },
+        'SIGTERM',
+      );
+      expect(result.code).toBe(0);
+      const [first] = result.stdout.split('\n');
+      expect(JSON.parse(first ?? '')).toMatchObject({
+        level: 'warn',
+        live_sending_enabled: value === 'true',
+      });
+    }
   });
 
   it('exits non-zero with a clear message when config is missing', async () => {
