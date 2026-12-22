@@ -143,14 +143,21 @@ async function work(q: string, after: unknown = null): Promise<Measure> {
   const before = (await client.query<C>(COUNTERS)).rows[0] as C;
   await call(q, after);
   const now = (await client.query<C>(COUNTERS)).rows[0] as C;
+  // The lowest of three: loading catalog entries into the session's cache also counts as buffers, and DDL
+  // anywhere in the cluster (other test files) empties that cache at any moment. That only ever adds; work
+  // the query itself does is there in every run.
   let buffers = 0;
   if (first !== null) {
-    const plan = await client.query<{ 'QUERY PLAN': { Plan: Record<string, number> }[] }>(
-      `explain (analyze, buffers, format json) ${CALL}`,
-      [q, after === null ? null : JSON.stringify(after), 50],
-    );
-    const top = plan.rows[0]?.['QUERY PLAN'][0]?.Plan ?? {};
-    buffers = (top['Shared Hit Blocks'] ?? 0) + (top['Shared Read Blocks'] ?? 0);
+    const counts: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const plan = await client.query<{ 'QUERY PLAN': { Plan: Record<string, number> }[] }>(
+        `explain (analyze, buffers, format json) ${CALL}`,
+        [q, after === null ? null : JSON.stringify(after), 50],
+      );
+      const top = plan.rows[0]?.['QUERY PLAN'][0]?.Plan ?? {};
+      counts.push((top['Shared Hit Blocks'] ?? 0) + (top['Shared Read Blocks'] ?? 0));
+    }
+    buffers = Math.min(...counts);
   }
   return {
     n: first?.items.length ?? 0,
