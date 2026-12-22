@@ -62,7 +62,9 @@ const fold = (s: string): string =>
     .replace(/ß/g, 'ss')
     .replace(/æ/g, 'ae')
     .replace(/œ/g, 'oe')
-    .replace(/['‘’ʼ]/g, '');
+    .replace(/['‘’ʼ]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 const FIRSTS = [
   'Ann', 'Anna', 'Annabel', 'Anne-Marie', 'Bob', 'Zoë', 'Łukasz', 'José', 'Søren', 'D’Arcy',
@@ -71,12 +73,13 @@ const FIRSTS = [
 const LASTS = [
   'Smith', 'Smithers', 'Smythe', "O'Brien", 'O’Brien', 'OBrien', 'Straße', 'Strasse', 'Müller',
   'Muller', 'Annan', 'Hopper', 'Lovelace', 'Ng', 'Roofing', 'Đorđević', 'Garcia-Lopez', 'St. John',
-  'van der Berg', 'Ætherton',
+  'van der Berg', 'Ætherton', 'De  la   Cruz',
 ]; // prettier-ignore
 const COMPANIES = [
   'Sunrise Roofing', 'Roofingco', 'Acme Co', 'Acme Supply', '212 Roofing', 'Company', 'Smith & Sons',
   'Œuvre Studio', '100% Pure', 'a_b Supply', 'Ann Arbor Tools', 'North-East Roofing', 'Café Zoë',
-  'Example Works', 'Annex',
+  'Example Works', 'Annex', 'AB  CO', '2125550 Towing', '212-555 Movers',
+  'The Law Offices of Smith and Associates',
 ]; // prettier-ignore
 const DOMAINS = ['example.test', 'example.com', 'sunrise.test', 'roofing.example', 'ann.test'];
 const AREAS = ['212', '415', '646', '718'];
@@ -98,7 +101,7 @@ const keyOf = (r: Row, f: number): string =>
     .join('');
 
 interface Expected {
-  error?: 'query_too_short' | 'too_many_terms';
+  error?: 'query_too_short';
   head: string[]; // parts 0 and 1, complete and ordered
   tail: string[]; // part 2 as it would be with no budget, ordered
   partial: boolean;
@@ -106,17 +109,19 @@ interface Expected {
 
 function reference(typed: string): Expected {
   const q = typed.trim();
-  let folded = fold(q).replace(/\s+/g, ' ').trim();
+  const folded = fold(q);
   let phone: string | null = null;
-  let hasText = true;
+  // A phone query is searched as text as typed and then as its digits.
+  const texts = [folded];
+  let digitsOnly: string | null = null;
   const nq = q.normalize('NFKC');
   if (/^[0-9\s().+-]+$/.test(nq) && /[0-9]/.test(nq)) {
     const digits = nq.replace(/[^0-9]/g, '');
     const national = digits.startsWith('1') ? digits.slice(1) : digits;
     if (national.length >= 3) {
       phone = `+1${national}`;
-      hasText = national.length < 7;
-      folded = digits;
+      digitsOnly = digits;
+      if (digits !== folded) texts.push(digits);
     }
   }
   if (phone === null && folded.replaceAll(' ', '').length < 2) {
@@ -127,20 +132,25 @@ function reference(typed: string): Expected {
     .filter(inPhone)
     .sort((a, b) => bytes(a.phone, b.phone))
     .map((r) => r.id);
-  if (!hasText) return { head, tail: [], partial: false };
-  const terms = [...new Set(folded.split(' '))];
-  if (terms.length > 5) return { error: 'too_many_terms', head: [], tail: [], partial: false };
-  for (let f = 0; f < 4; f += 1) {
-    head.push(
-      ...rows
-        .filter((r) => !inPhone(r) && fieldOf(r, folded) === f)
-        .sort((a, b) => bytes(keyOf(a, f), keyOf(b, f)) || bytes(a.id, b.id))
-        .map((r) => r.id),
-    );
+  const terms = digitsOnly === null ? [...new Set(folded.split(' '))] : [digitsOnly];
+  const starts = (r: Row, v: number): boolean => fieldOf(r, texts[v] ?? '') !== -1;
+  for (let v = 0; v < texts.length; v += 1) {
+    const text = texts[v] ?? '';
+    for (let f = 0; f < 4; f += 1) {
+      head.push(
+        ...rows
+          .filter((r) => !inPhone(r) && fieldOf(r, text) === f && (v === 0 || !starts(r, 0)))
+          .sort((a, b) => bytes(keyOf(a, f), keyOf(b, f)) || bytes(a.id, b.id))
+          .map((r) => r.id),
+      );
+    }
   }
   const tail = rows
     .filter(
-      (r) => !inPhone(r) && fieldOf(r, folded) === -1 && terms.every((x) => r.text.includes(x)),
+      (r) =>
+        !inPhone(r) &&
+        texts.every((_, v) => !starts(r, v)) &&
+        terms.every((x) => r.text.includes(x)),
     )
     .sort((a, b) => bytes(b.created, a.created) || bytes(a.id, b.id))
     .map((r) => r.id);
@@ -317,7 +327,7 @@ const queryArb = fc
     if (style === 'padded') q = `  ${q.replace(/ /g, '   ')}  `;
     return { q, limit };
   })
-  .filter(({ q }) => q.trim() !== '' && q.length <= 100);
+  .filter(({ q }) => q.trim() !== '' && q.length <= 200);
 
 describe('oracle: the search against a naive reference on 5,000 contacts', () => {
   it('240 generated queries: parts 0 and 1 equal the reference exactly; part 2 equals it unless partial, and is then a correct subset; partial is as defined', async () => {

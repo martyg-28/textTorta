@@ -14,21 +14,25 @@
 -- mark), lower case, combining marks U+0300-U+036F removed, the letters that do not decompose mapped by hand
 -- (l with stroke, o with stroke, d with stroke, dotless i; sharp s as ss, ae and oe ligatures), and the
 -- apostrophes ' U+2018 U+2019 U+02BC (U+FF07 decomposes to ') REMOVED, so "O'Brien", "O’Brien" and "obrien"
--- fold alike. A value made only of ASCII takes a short path that gives the same result (lower-casing A-Z
+-- fold alike. Every run of white space then becomes one space and the ends are trimmed (decomposition and
+-- removal can create both), the same for stored values and for queries, so "AB  CO", stored with two spaces,
+-- is found by "AB  CO" and by "AB CO". A value made only of ASCII takes a short path that gives the same result (lower-casing A-Z
 -- with translate, which does not depend on the database locale). The test "fold: the ASCII path and the full
 -- path agree, and the new fold is the old one without apostrophes" compares them over every code point.
 -- Not STRICT: a strict SQL function whose body is a CASE is not inlined; NULL gives NULL either way.
 CREATE FUNCTION contact_search_fold(p_text text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
-RETURN CASE
-  WHEN octet_length(p_text) = char_length(p_text)
-    THEN translate(p_text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ''', 'abcdefghijklmnopqrstuvwxyz')
-  ELSE translate(
-         replace(replace(replace(translate(
-           regexp_replace(lower(normalize(p_text, NFKD)), '[̀-ͯ]', '', 'g'),
-           U&'\0142\00F8\0111\0131', 'lodi'), U&'\00DF', 'ss'), U&'\00E6', 'ae'), U&'\0153', 'oe'),
-         U&'''\2018\2019\02BC', '')
-END;
+RETURN btrim(regexp_replace(
+  CASE
+    WHEN octet_length(p_text) = char_length(p_text)
+      THEN translate(p_text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ''', 'abcdefghijklmnopqrstuvwxyz')
+    ELSE translate(
+           replace(replace(replace(translate(
+             regexp_replace(lower(normalize(p_text, NFKD)), '[̀-ͯ]', '', 'g'),
+             U&'\0142\00F8\0111\0131', 'lodi'), U&'\00DF', 'ss'), U&'\00E6', 'ae'), U&'\0153', 'oe'),
+           U&'''\2018\2019\02BC', '')
+  END,
+  '[[:space:]]+', ' ', 'g'));
 
 -- The key a prefix index stores for one field: the folded value, cut at 64 characters so an index entry has
 -- a fixed upper size whatever the field holds (a folded value can be several times longer than what was

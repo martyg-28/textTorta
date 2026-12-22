@@ -69,10 +69,6 @@ const DOMAIN: Readonly<Record<DomainErrorCode, { status: number; message: string
     status: 400,
     message: 'Type at least 2 characters (or 3 digits of a phone number) to search.',
   },
-  too_many_terms: {
-    status: 400,
-    message: 'Use at most 5 words in a search. Remove some words and try again.',
-  },
   search_timeout: {
     status: 503,
     message: 'The search took too long. Try a more specific search in a moment.',

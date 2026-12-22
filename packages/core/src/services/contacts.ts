@@ -126,7 +126,7 @@ export async function searchContacts(
   const userId = uuidArg(actor.userId);
   const { limit, cursor } = pageArgs(input);
   const q = input.q;
-  if (typeof q !== 'string' || q.length > MAX_QUERY_LENGTH || !isCleanText(q)) {
+  if (typeof q !== 'string' || [...q].length > MAX_QUERY_LENGTH || !isCleanText(q)) {
     throw new DomainError('invalid_input');
   }
   if (!hasNoHiddenCharacters(q)) throw new DomainError('invalid_input');

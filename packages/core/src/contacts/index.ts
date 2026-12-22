@@ -68,7 +68,8 @@ export type UsRegion = (typeof US_REGIONS)[number];
 
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
-export const MAX_QUERY_LENGTH = 100;
+/** The longest searchable field (company, 200 characters), so that any one value can be typed in full. */
+export const MAX_QUERY_LENGTH = 200;
 /**
  * The shortest search that is accepted, in characters not counting spaces (a phone prefix needs 3 digits
  * and is judged by the database). The database enforces it too and answers `query_too_short`.

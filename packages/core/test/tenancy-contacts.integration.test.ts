@@ -871,6 +871,6 @@ describe('M2a: services reject what the database would', () => {
     expect(await code(listContacts(db, owner(A), { limit: 101 }))).toBe('invalid_input');
     expect(await code(listContacts(db, owner(A), { cursor: 'garbage' }))).toBe('invalid_input');
     expect(await code(searchContacts(db, owner(A), { q: 'a' }))).toBe('query_too_short');
-    expect(await code(searchContacts(db, owner(A), { q: 'x'.repeat(101) }))).toBe('invalid_input');
+    expect(await code(searchContacts(db, owner(A), { q: 'x'.repeat(201) }))).toBe('invalid_input');
   });
 });

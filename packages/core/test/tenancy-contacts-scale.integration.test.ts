@@ -394,6 +394,28 @@ const ADVERSARIAL: [string, string][] = [
   ['nothing matches, every key exists', 'roofingco zzz company'],
   ['one rare value', 'user199999'],
   ['100 characters', 'roofingco '.repeat(10).trim()],
+  ['200 characters', 'roofingco '.repeat(20).trim()],
+  [
+    '200 characters, 50 distinct words, every index key exists',
+    [
+      'roofingco sunrise roofing company example',
+      ...Array.from({ length: 50 }, (_, i) => `${'abcdefghij'[i % 10]}${'klmno'[i % 5]}`),
+    ]
+      .join(' ')
+      .slice(0, 200),
+  ],
+  [
+    '40 words that all occur in the skewed contacts',
+    ['roofingco', 'sunrise', 'roofing', 'example', 'test', 'user']
+      .flatMap((w) =>
+        Array.from({ length: w.length - 2 }, (_, i) => w.slice(i, i + 3) + ' ' + w.slice(0, i + 3)),
+      )
+      .join(' ')
+      .slice(0, 200)
+      .trim(),
+  ],
+  ['seven digits: phone, text and inside', '2122250'],
+  ['ten punctuated digits: two text queries', '212-225-0042'],
 ];
 
 describe('scale: 200,000 contacts in one agency', () => {

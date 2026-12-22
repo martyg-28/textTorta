@@ -4,20 +4,23 @@
 -- What a search returns, in this order (docs/ARCHITECTURE.md section 6):
 --   part 0  phone numbers that start with the digits typed (only for a query made of digits and phone
 --           punctuation), in number order. Complete. Index: contacts_agency_phone_key.
+--           Such a query is also searched as text in parts 1 and 2: part 1 as it was typed and then, when
+--           that differs, as the digits run together; part 2 for the digits run together.
 --   part 1  contacts one of whose fields STARTS with the whole folded query: the full name, then the last
 --           name, then the company, then the email address; inside a field in the order of the folded
 --           value (so the exact value comes first), then id. Complete: every such contact is returned,
 --           page after page. Indexes: the four contacts_search_*_idx btrees of 0022. A contact that matches
 --           in two fields is returned once, in the first.
---   part 2  contacts in which every term of the query occurs somewhere in name, company or email and that
---           are not in parts 0 and 1, newest first. BEST EFFORT: the search looks at no more than 2,000
+--   part 2  contacts in which every term of the query (any number of terms) occurs somewhere in name,
+--           company or email and that are not in parts 0 and 1, newest first. BEST EFFORT: the search looks at no more than 2,000
 --           candidates from contacts_search_grams_idx. When there are more, or when no term has the 3
 --           characters the index needs ("- -", "ex ex", "a b"), `partial` is true: part 2 may be missing
 --           contacts, or was not looked at.
 --
 -- The bounds, all constants that do not depend on how many contacts the agency holds or how many match:
 --   part 0  one index range scan, in index order, of at most p_limit + 1 rows;
---   part 1  at most 2,000 index rows examined per call, in chunks of 250, over the four btrees. The rows
+--   part 1  at most 2,000 index rows examined per call, in chunks of 250, over the four btrees (read twice
+--           for a punctuated digit query). The rows
 --           examined and not returned are the ones already returned for an earlier field. When the 2,000 are
 --           used up before the page is full, the page is returned short (possibly empty) with a cursor that
 --           continues the scan;
@@ -191,15 +194,15 @@ $$;
 -- Part 2. One row per contact returned, or one row with c NULL when there is none; n is the number of
 -- candidates looked at (p_budget + 1 means there were more). The candidates come from at most 64 probes of
 -- contacts_search_grams_idx and are cut at p_budget + 1 before anything is checked or sorted; a candidate
--- is then kept when it is live, of this agency, holds every term (p_terms, padded to 5 with NULL), is not a
--- contact of part 1 (p_fold) or part 0 (p_phone), and comes after the cursor.
+-- is then kept when it is live, of this agency, holds every term (p_terms, any number of them), is not a
+-- contact of part 1 (p_folds: one or two folded queries) or part 0 (p_phone), and comes after the cursor.
 --
 -- The probe must use contacts_search_grams_idx whatever the planner believes about the table: any other plan
 -- computes the keys of every contact of every agency, once per shard. contact_search_live (0021) makes that
 -- index the only one the probe's conditions apply to, and the SET clauses rule out reading the table or a whole
 -- btree instead.
 CREATE FUNCTION internal_contact_search_substring(
-  p_agency uuid, p_grams text[], p_terms text[], p_fold text, p_phone text,
+  p_agency uuid, p_grams text[], p_terms text[], p_folds text[], p_phone text,
   p_after_created timestamptz, p_after_id uuid, p_budget integer, p_limit integer
 ) RETURNS TABLE (n bigint, c contacts)
 LANGUAGE sql STABLE
@@ -230,12 +233,12 @@ SET enable_indexonlyscan = off AS $$
          OFFSET 0) x
        WHERE (k.c).agency_id = p_agency AND (k.c).deleted_at IS NULL
          AND position(p_terms[1] IN x.d) > 0
-         AND (p_terms[2] IS NULL OR position(p_terms[2] IN x.d) > 0)
-         AND (p_terms[3] IS NULL OR position(p_terms[3] IN x.d) > 0)
-         AND (p_terms[4] IS NULL OR position(p_terms[4] IN x.d) > 0)
-         AND (p_terms[5] IS NULL OR position(p_terms[5] IN x.d) > 0)
+         AND (cardinality(p_terms) = 1
+              OR NOT EXISTS (SELECT 1 FROM unnest(p_terms) AS u(t) WHERE position(u.t IN x.d) = 0))
          AND public.internal_contact_search_field(
-               (k.c).first_name, (k.c).last_name, (k.c).company, (k.c).email, p_fold) IS NULL
+               (k.c).first_name, (k.c).last_name, (k.c).company, (k.c).email, p_folds[1]) IS NULL
+         AND (p_folds[2] IS NULL OR public.internal_contact_search_field(
+               (k.c).first_name, (k.c).last_name, (k.c).company, (k.c).email, p_folds[2]) IS NULL)
          AND (p_phone IS NULL OR NOT starts_with((k.c).phone_e164, p_phone))
          AND (p_after_id IS NULL OR (k.c).created_at < p_after_created
               OR ((k.c).created_at = p_after_created AND (k.c).id > p_after_id))
@@ -260,7 +263,9 @@ DECLARE
   v_phone text;                       -- '+1' and the digits typed, in phone mode
   v_digits text;
   v_national text;
-  v_has_text boolean := true;
+  v_texts text[];                     -- what part 1 searches for: the folded query, then its digits
+  v_text text;
+  v_field integer;
   v_terms text[];
   v_grams text[];
   v_seg integer;
@@ -299,11 +304,11 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;
   v_q := regexp_replace(p_q, '^[[:space:]]+|[[:space:]]+$', '', 'g');
-  IF char_length(v_q) > 100 OR public.contact_text_has_hidden(v_q) THEN
+  IF char_length(v_q) > 200 OR public.contact_text_has_hidden(v_q) THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;
-  v_fold := regexp_replace(public.contact_search_fold(v_q), '[[:space:]]+', ' ', 'g');
-  v_fold := regexp_replace(v_fold, '^ | $', '', 'g');
+  v_fold := public.contact_search_fold(v_q);
+  v_texts := ARRAY[v_fold];
 
   -- Phone prefix: only digits and phone punctuation, at least 3 digits after one leading country code 1. The
   -- test is made on the compatibility form of the query, so full-width digits and brackets count as digits
@@ -314,9 +319,11 @@ BEGIN
     v_national := CASE WHEN left(v_digits, 1) = '1' THEN substr(v_digits, 2) ELSE v_digits END;
     IF char_length(v_national) >= 3 THEN
       v_phone := '+1' || v_national;
-      -- Fewer than 7 digits: the digits also match the text fields, after the phone numbers.
-      v_has_text := char_length(v_national) < 7;
-      v_fold := v_digits;
+      -- The digits are searched as text too: after the query as typed ("702-555" may be in a company name),
+      -- the digits run together ("7025551234" in an email address).
+      IF v_digits <> v_fold THEN
+        v_texts := v_texts || v_digits;
+      END IF;
     END IF;
   END IF;
 
@@ -324,25 +331,25 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'query_too_short';
   END IF;
 
-  IF v_has_text THEN
-    -- The distinct terms, in the order typed: a repeated term adds nothing to "every term occurs", so the
-    -- limit of 5 applies to what is left.
+  -- The terms of part 2: the digits of a phone query, else the distinct words, in the order typed. There is no
+  -- limit on their number beyond the length of the query: the index is asked for at most 8 keys whatever it
+  -- is, and each of the bounded candidates is checked against every term.
+  IF v_phone IS NOT NULL THEN
+    v_terms := ARRAY[v_digits];
+  ELSE
     SELECT array_agg(u.t ORDER BY u.o) INTO v_terms
       FROM (SELECT w.t, min(w.o) AS o
               FROM unnest(string_to_array(v_fold, ' ')) WITH ORDINALITY AS w(t, o) GROUP BY w.t) u;
-    IF cardinality(v_terms) > 5 THEN
-      RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'too_many_terms';
-    END IF;
-    -- The keys part 2 asks the index for: of every term of 3 or more characters, the pieces of 3 that cover
-    -- it (every third position, and the last), at most 8 in all, the longest terms first.
-    SELECT array_agg(DISTINCT q.g) INTO v_grams
-      FROM (SELECT substr(w.t, i.i, 3) AS g
-              FROM unnest(v_terms) AS w(t)
-             CROSS JOIN LATERAL generate_series(1, char_length(w.t) - 2) AS i(i)
-             WHERE (i.i - 1) % 3 = 0 OR i.i = char_length(w.t) - 2
-             ORDER BY char_length(w.t) DESC, w.t COLLATE "C", i.i
-             LIMIT 8) q;
   END IF;
+  -- The keys part 2 asks the index for: of every term of 3 or more characters, the pieces of 3 that cover
+  -- it (every third position, and the last), at most 8 in all, the longest terms first.
+  SELECT array_agg(DISTINCT q.g) INTO v_grams
+    FROM (SELECT substr(w.t, i.i, 3) AS g
+            FROM unnest(v_terms) AS w(t)
+           CROSS JOIN LATERAL generate_series(1, char_length(w.t) - 2) AS i(i)
+           WHERE (i.i - 1) % 3 = 0 OR i.i = char_length(w.t) - 2
+           ORDER BY char_length(w.t) DESC, w.t COLLATE "C", i.i
+           LIMIT 8) q;
 
   -- The cursor of the previous page: which part it was in and its sort key. Anything else is invalid_input.
   IF p_after IS NOT NULL THEN
@@ -357,14 +364,14 @@ BEGIN
         IF v_after_phone !~ '^\+1[0-9]{10}$' THEN
           RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
         END IF;
-      ELSIF v_seg = 1 AND v_has_text AND jsonb_typeof(p_after -> 'f') = 'number'
+      ELSIF v_seg = 1 AND jsonb_typeof(p_after -> 'f') = 'number'
             AND jsonb_typeof(p_after -> 'v') = 'string' AND jsonb_typeof(p_after -> 'i') = 'string'
             AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(p_after) k)
                 = ARRAY['f', 'i', 's', 'v'] THEN
         v_after_f := (p_after ->> 'f')::integer;
         v_after_v := p_after ->> 'v';
         v_after_id := (p_after ->> 'i')::uuid;
-        IF v_after_f NOT BETWEEN 0 AND 3 OR char_length(v_after_v) > 64 THEN
+        IF v_after_f NOT BETWEEN 0 AND 4 * cardinality(v_texts) - 1 OR char_length(v_after_v) > 64 THEN
           RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
         END IF;
       ELSIF v_seg = 2 AND v_grams IS NOT NULL AND jsonb_typeof(p_after -> 'c') = 'string'
@@ -402,9 +409,12 @@ BEGIN
   END IF;
 
   -- Part 1: the contacts one of whose fields starts with the whole query, field after field.
-  IF v_has_text AND NOT v_more AND coalesce(v_seg, 0) <= 1 THEN
-    v_qk := left(v_fold, 64);
-    FOR f IN coalesce(v_after_f, 0) .. 3 LOOP
+  -- f numbers the (query, field) pairs: f / 4 is the query of v_texts, f % 4 the field.
+  IF NOT v_more AND coalesce(v_seg, 0) <= 1 THEN
+    FOR f IN coalesce(v_after_f, 0) .. 4 * cardinality(v_texts) - 1 LOOP
+      v_text := v_texts[f / 4 + 1];
+      v_field := f % 4;
+      v_qk := left(v_text, 64);
       IF f = v_after_f THEN
         v_pos_v := v_after_v;
         v_pos_id := v_after_id;
@@ -417,11 +427,14 @@ BEGIN
         FOR r IN
           SELECT s.k, s.c
             FROM public.internal_contact_search_scan(
-                   v_agency, f, v_qk, v_qk || chr(1114111), v_pos_v, v_pos_id, c_chunk) s
+                   v_agency, v_field, v_qk, v_qk || chr(1114111), v_pos_v, v_pos_id, c_chunk) s
         LOOP
           v_n := v_n + 1;
           IF public.internal_contact_search_field(
-               (r.c).first_name, (r.c).last_name, (r.c).company, (r.c).email, v_fold) = f
+               (r.c).first_name, (r.c).last_name, (r.c).company, (r.c).email, v_text) = v_field
+             -- A contact found for the query as typed is not returned again for its digits.
+             AND (f < 4 OR public.internal_contact_search_field(
+               (r.c).first_name, (r.c).last_name, (r.c).company, (r.c).email, v_fold) IS NULL)
              AND (v_phone IS NULL OR NOT starts_with((r.c).phone_e164, v_phone)) THEN
             IF v_have = p_limit THEN
               v_more := true;
@@ -448,30 +461,28 @@ BEGIN
 
   -- Part 2: best effort. Run even when the page is already full (for 0 or 1 contact), because `partial`
   -- describes the whole result and must read the same on every page.
-  IF v_has_text THEN
-    IF v_grams IS NULL THEN
-      v_partial := true;
-    ELSE
-      FOR r IN
-        SELECT s.n, s.c
-          FROM public.internal_contact_search_substring(
-                 v_agency, v_grams, v_terms, v_fold, v_phone,
-                 CASE WHEN v_seg = 2 THEN v_after_created END, CASE WHEN v_seg = 2 THEN v_after_id END,
-                 c_budget, CASE WHEN v_more OR v_stop THEN 0 ELSE p_limit - v_have + 1 END) s
-      LOOP
-        v_partial := r.n > c_budget;
-        CONTINUE WHEN r.c IS NULL;
-        IF v_have = p_limit THEN
-          v_more := true;
-          EXIT;
-        END IF;
-        v_items := v_items || public.internal_contact_search_item(r.c);
-        v_have := v_have + 1;
-        v_cur := jsonb_build_object(
-          's', 2, 'c', to_char((r.c).created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-          'i', (r.c).id);
-      END LOOP;
-    END IF;
+  IF v_grams IS NULL THEN
+    v_partial := true;
+  ELSE
+    FOR r IN
+      SELECT s.n, s.c
+        FROM public.internal_contact_search_substring(
+               v_agency, v_grams, v_terms, v_texts, v_phone,
+               CASE WHEN v_seg = 2 THEN v_after_created END, CASE WHEN v_seg = 2 THEN v_after_id END,
+               c_budget, CASE WHEN v_more OR v_stop THEN 0 ELSE p_limit - v_have + 1 END) s
+    LOOP
+      v_partial := r.n > c_budget;
+      CONTINUE WHEN r.c IS NULL;
+      IF v_have = p_limit THEN
+        v_more := true;
+        EXIT;
+      END IF;
+      v_items := v_items || public.internal_contact_search_item(r.c);
+      v_have := v_have + 1;
+      v_cur := jsonb_build_object(
+        's', 2, 'c', to_char((r.c).created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'i', (r.c).id);
+    END LOOP;
   END IF;
 
   IF v_more THEN
@@ -490,6 +501,6 @@ REVOKE ALL ON FUNCTION internal_contact_search_keys(uuid, integer, text[]) FROM 
 REVOKE ALL ON FUNCTION internal_contact_search_item(contacts) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_contact_search_scan(uuid, integer, text, text, text, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_contact_search_substring(
-  uuid, text[], text[], text, text, timestamptz, uuid, integer, integer) FROM PUBLIC;
+  uuid, text[], text[], text[], text, timestamptz, uuid, integer, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_contact_search(text, jsonb, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_contact_search(text, jsonb, integer) TO tt_app;

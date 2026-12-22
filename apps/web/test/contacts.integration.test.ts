@@ -383,14 +383,20 @@ describe('contacts API: validation', () => {
 });
 
 describe('F8: POST /contacts/search with more than five words', () => {
-  it('F8: answers 400 too_many_terms with its own message', async () => {
+  it('D2: answers 200 and finds a company by its full name', async () => {
     const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search-terms');
-    const res = await search(t, t.owner, { q: 'aa bb cc dd ee ff' });
-    expect([res.status, errorOf(res).code]).toEqual([400, 'too_many_terms']);
-    expect(errorOf(res).message).toBe(
-      'Use at most 5 words in a search. Remove some words and try again.',
-    );
-    expect((await search(t, t.owner, { q: 'aa bb cc dd ee' })).status).toBe(200);
+    const company = 'The Law Offices of Smith and Associates';
+    await create(t, t.owner, { phone: '4155550142', company });
+    const res = await search(t, t.owner, { q: company });
+    expect(res.status).toBe(200);
+    expect((res.json as { items: ContactJson[] }).items).toHaveLength(1);
+  });
+
+  it('D6: accepts a 200-character query, counted in characters', async () => {
+    const t = await makeTeam(h.db, h.t.ownerUrl, 'c-search-long');
+    expect((await search(t, t.owner, { q: 'x'.repeat(200) })).status).toBe(200);
+    expect((await search(t, t.owner, { q: '\u{1F600}'.repeat(200) })).status).toBe(200);
+    expect((await search(t, t.owner, { q: 'x'.repeat(201) })).status).toBe(400);
   });
 });
 
@@ -426,12 +432,11 @@ describe('K1: POST /contacts/search', () => {
       { q: 'ab', limit: 0 },
       { q: 'ab', limit: 101 },
       { q: 'ab', limit: 1.5 },
-      { q: 'x'.repeat(101) },
+      { q: 'x'.repeat(201) },
       { q: `ab${NUL}c` },
       { q: `ab${BIDI}c` },
       { q: 'ab\u200Bcd' },
       { q: 'ab', cursor: 'garbage' },
-      { q: 'ab cd ef gh ij kl' },
     ]) {
       const r = await search(t, t.owner, body);
       expect(r.status, JSON.stringify(body)).toBe(400);

@@ -449,18 +449,18 @@ describe('K1: how a query is judged', () => {
   });
 
   it('refuses a query that is too long, has NUL, a lone surrogate or a hidden character', async () => {
-    for (const q of ['x'.repeat(101), 'a\u0000b', 'a\ud800b', 'ab​cd', 'ab\u0007cd', 'a\nb']) {
+    for (const q of ['x'.repeat(201), 'a\u0000b', 'a\ud800b', 'ab​cd', 'ab\u0007cd', 'a\nb']) {
       expect(await code(searchContacts(db, owner(A), { q })), JSON.stringify(q)).toBe(
         'invalid_input',
       );
     }
   });
 
-  it('refuses more than five words', async () => {
-    expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij kl' }))).toBe(
-      'too_many_terms',
-    );
+  it('accepts any number of words up to the length cap', async () => {
+    expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij kl' }))).toBe('ok');
     expect(await code(searchContacts(db, owner(A), { q: 'ab cd ef gh ij' }))).toBe('ok');
+    const words = Array.from({ length: 66 }, (_, i) => String.fromCharCode(97 + (i % 26)) + 'q');
+    expect(await code(searchContacts(db, owner(A), { q: words.join(' ') }))).toBe('ok');
   });
 
   it('refuses limits outside 1 to 100', async () => {
@@ -760,7 +760,7 @@ describe('K1: the search function and who may call it', () => {
     await inTxAs(t.appUrl, A.agencyId, A.owner.userId, async (c) => {
       for (const sql of [
         `select * from internal_contact_search_scan('${A.agencyId}', 0, 'a', 'b', 'a', '${A.agencyId}', 10)`,
-        `select * from internal_contact_search_substring('${A.agencyId}', array['fil'], array['fil'], 'fil', null, null, null, 10, 10)`,
+        `select * from internal_contact_search_substring('${A.agencyId}', array['fil'], array['fil'], array['fil'], null, null, null, 10, 10)`,
         `select internal_contact_search_keys('${A.agencyId}', 0, array['fil'])`,
       ]) {
         await c.query('savepoint s');

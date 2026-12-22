@@ -24,7 +24,6 @@ export const DOMAIN_ERROR_CODES = [
   'invalid_phone',
   'invalid_region',
   'query_too_short',
-  'too_many_terms',
   'search_timeout',
   'contact_exists',
   'serialization_failure',

@@ -63,6 +63,24 @@ async function seed(
 const found = async (team: Team, q: string): Promise<string[]> =>
   (await searchContacts(db, owner(team), { q })).items.map((c) => c.phone);
 
+const phones = found;
+
+/** The phones of every page of a search, with the page size given, in order. */
+async function walk(team: Team, q: string, limit: number): Promise<string[]> {
+  const out: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await searchContacts(db, owner(team), {
+      q,
+      limit,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    out.push(...page.items.map((c) => c.phone));
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return out;
+}
+
 describe('F2: a search that runs past its own short timeout', () => {
   it('F2: a cancelled search is DomainError search_timeout, with no partial data', async () => {
     const team = await makeTeam(db, t.ownerUrl, 'fixes-timeout');
@@ -107,24 +125,113 @@ describe('F2: a search that runs past its own short timeout', () => {
   });
 });
 
-describe('F8: more than five words', () => {
-  it('F8: is refused with too_many_terms, not the generic invalid_input', async () => {
-    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee ff' }))).toBe(
-      'too_many_terms',
-    );
-    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee' }))).toBe('ok');
-    // Repeated words count once, as before.
-    expect(await code(searchContacts(db, owner(A), { q: 'aa aa aa aa aa' }))).toBe('ok');
+describe('F8 / D2: more than five words', () => {
+  it('F8: any number of words is accepted (the prefix part takes the whole query)', async () => {
+    for (const q of [
+      'aa bb cc dd ee ff',
+      'aa bb cc dd ee',
+      'aa aa aa aa aa aa aa',
+      'ex ex ex ex ex ex bb cc dd ee',
+      '. . . . . . .',
+      'aa bb cc dd ee aa ff',
+    ]) {
+      expect(await code(searchContacts(db, owner(A), { q })), q).toBe('ok');
+    }
   });
 
-  it('fix 4: the limit of five applies to the DISTINCT words, so repeats beyond five are accepted', async () => {
-    expect(await code(searchContacts(db, owner(A), { q: 'aa aa aa aa aa aa aa' }))).toBe('ok');
-    expect(await code(searchContacts(db, owner(A), { q: 'ex ex ex ex ex ex bb cc dd ee' }))).toBe(
-      'ok',
-    );
-    expect(await code(searchContacts(db, owner(A), { q: '. . . . . . .' }))).toBe('ok');
-    expect(await code(searchContacts(db, owner(A), { q: 'aa bb cc dd ee aa ff' }))).toBe(
-      'too_many_terms',
+  it('D2: a company of seven words is found by its full name, and by all its words in any order', async () => {
+    const u = await makeTeam(db, t.ownerUrl, 'fix-d2');
+    const company = 'The Law Offices of Smith and Associates';
+    await seed(u, [
+      { phone: '+12125550601', company },
+      { phone: '+12125550602', company: 'The Law Offices of Smith' },
+    ]);
+    expect(await phones(u, company)).toEqual(['+12125550601']);
+    expect(await phones(u, company.toUpperCase())).toEqual(['+12125550601']);
+    expect(await phones(u, 'associates smith offices law the and')).toEqual(['+12125550601']);
+    // Every word is checked, not only the first five or the ones the index was asked for.
+    expect(await phones(u, 'associates smith offices law the and zzz')).toEqual([]);
+    expect(await phones(u, 'the law offices of smith zq')).toEqual([]);
+  });
+});
+
+describe('D1: a query of digits also searches the text fields', () => {
+  let u: Team;
+  beforeAll(async () => {
+    u = await makeTeam(db, t.ownerUrl, 'fix-d1');
+    await seed(u, [
+      { phone: '+17025551234', first: 'Phone', last: 'Owner' },
+      { phone: '+12125550611', email: '7025551234@txt.example' },
+      { phone: '+12125550612', company: '8675309000 Holdings' },
+      { phone: '+12125550613', company: '702-555-1234 Movers' },
+      { phone: '+12125550614', first: '7025551234' },
+      { phone: '+12125550615', company: 'Call 7025551234 Now' },
+    ]);
+  });
+
+  it('D1: the number first, then every field that starts with the digits, then digits inside', async () => {
+    const want = ['+17025551234', '+12125550614', '+12125550611', '+12125550615'];
+    expect(await phones(u, '7025551234')).toEqual(want);
+    expect(await phones(u, '8675309000')).toEqual(['+12125550612']);
+    expect(await phones(u, '86753090')).toEqual(['+12125550612']);
+    expect(await walk(u, '7025551234', 1)).toEqual(want);
+  });
+
+  it('D1: a punctuated number is searched as typed and as its digits, each contact once', async () => {
+    const want = ['+17025551234', '+12125550613', '+12125550614', '+12125550611', '+12125550615'];
+    expect(await phones(u, '702-555-1234')).toEqual(want);
+    for (const limit of [1, 2, 3]) {
+      expect(await walk(u, '702-555-1234', limit), String(limit)).toEqual(want);
+    }
+    expect(await phones(u, '(702) 555-1234')).toEqual([
+      '+17025551234',
+      '+12125550614',
+      '+12125550611',
+      '+12125550615',
+    ]);
+  });
+});
+
+describe('D3: runs of white space are one space, stored or typed', () => {
+  it('D3: "AB  CO" is found by one space or two, at the start and inside', async () => {
+    const u = await makeTeam(db, t.ownerUrl, 'fix-d3');
+    await seed(u, [
+      { phone: '+12125550621', company: 'AB  CO' },
+      { phone: '+12125550622', first: 'Mary   Jo', last: 'Van   Dyke' },
+    ]);
+    for (const q of ['AB  CO', 'AB CO', 'ab     co', 'ab c']) {
+      expect(await phones(u, q), q).toEqual(['+12125550621']);
+    }
+    for (const q of ['mary jo van dyke', 'Mary  Jo  Van', 'van dyke']) {
+      expect(await phones(u, q), q).toEqual(['+12125550622']);
+    }
+  });
+});
+
+describe('D6: a full 200-character value can be typed', () => {
+  it('D6: company and email of up to 200 characters are found; 201 characters are refused', async () => {
+    const u = await makeTeam(db, t.ownerUrl, 'fix-d6');
+    const company = 'Consolidated Holdings '.repeat(10).slice(0, 199) + 'z';
+    const email = `${'a'.repeat(60)}@${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(12)}.test`;
+    expect([company.length, email.length]).toEqual([200, 200]);
+    await seed(u, [
+      { phone: '+12125550631', company },
+      { phone: '+12125550632', email },
+      { phone: '+12125550633', company: `${company.slice(0, 199)}y` },
+    ]);
+    expect(await phones(u, company)).toEqual(['+12125550631']);
+    expect(await phones(u, email)).toEqual(['+12125550632']);
+    expect(await code(searchContacts(db, owner(u), { q: `${company}x` }))).toBe('invalid_input');
+    await inTx(
+      t.appUrl,
+      u.agencyId,
+      async (c) => {
+        const e = await pgError(
+          c.query('select * from app_contact_search($1, null, 10)', [`${company}x`]),
+        );
+        expect(e).toMatchObject({ code: 'TT001', message: 'invalid_input' });
+      },
+      u.owner.userId,
     );
   });
 });

@@ -3,6 +3,7 @@ import {
   AGENCY_SLUG_RE,
   DomainError,
   EMAIL_INPUT_MAX_LENGTH,
+  MAX_QUERY_LENGTH,
   ROLES,
   hasNoBidiControls,
   hasNoHiddenCharacters,
@@ -111,7 +112,8 @@ export const listContactsQuerySchema = z
 /** The body of a contact search: the text never appears in a URL, so not in logs or history either. */
 export const searchContactsSchema = z
   .object({
-    q: contactLine(0, 100),
+    // Zod counts UTF-16 units; the service and the database count characters, at most MAX_QUERY_LENGTH.
+    q: contactLine(0, 2 * MAX_QUERY_LENGTH),
     cursor: contactLine(1, 900).optional(),
     limit: z.number().int().min(1).max(100).optional(),
   })
