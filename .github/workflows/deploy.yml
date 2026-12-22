@@ -59,8 +59,8 @@ jobs:
       MESSAGING_PROVIDER: ${{ vars.MESSAGING_PROVIDER }}
       LIVE_SENDING_ENABLED: ${{ vars.LIVE_SENDING_ENABLED }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -73,7 +73,7 @@ jobs:
           fi
           echo "IMAGE_TAG=${ROLLBACK_TAG:-$GITHUB_SHA}" >> "$GITHUB_ENV"
       - run: npm ci
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
