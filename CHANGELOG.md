@@ -27,11 +27,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2,000 candidates from a per-agency key index, and the answer says `partial` when that was not everything. Case and
   accent folding in SQL, a keyset cursor, `query_too_short` under 2 characters. It is `POST .../contacts/search`, so what
   was typed never appears in a URL; `GET .../contacts` refuses `q`. Both answer `{ items, next_cursor, partial }`. Tested
-  on 200,000 rows (worst query p95 about 60 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  on 200,000 rows (worst query p95 about 35 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
   that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
 - `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+- Infrastructure as code, implemented and synthesised, **not deployed** (blocked on an AWS account): AWS CDK
+  stacks for staging and production (VPC, RDS PostgreSQL 16 with forced TLS, ECS Fargate, ALB with HTTPS, WAF,
+  Cognito, Secrets Manager, S3, SQS with a dead-letter queue, IAM, logs, alarms), web and worker Dockerfiles, a
+  one-off migration task, a manual deploy workflow using GitHub OIDC, `docs/DEPLOYMENT.md` and
+  `docs/costs/infrastructure.md` (unverified estimates). A CI job runs the infrastructure tests, synthesis and
+  image builds.
+- Infrastructure review fixes (still not deployed): the migration roles have fixed names and `iam:PassRole` lists
+  exactly them; web keep-alive (65 s) outlasts the load balancer's idle timeout; the deploy job may run 120
+  minutes and fails, instead of skipping, for production from a branch other than `main`; the database KMS key is
+  always retained; staging secrets have generated names and its import bucket is emptied on removal; auto scaling
+  alone sets the web task count; in staging the AWS common WAF rules only count; the RDS certificate bundle is
+  checked against a pinned SHA-256; the CI non-root check fails when the container does not run.
 - Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
   connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
   naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).

@@ -36,7 +36,7 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 
 ## Test counts
 
-At the commit that adds this section: `npm test` runs 100 Vitest files with 2,151 tests (2,150 pass, 1 is an
+At the commit that adds this section: `npm test` runs 103 Vitest files with 2,192 tests (2,191 pass, 1 is an
 expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 10 spec files and 81 tests
 (one is the expected-failure TRACE case). Counts drift with every change: re-run the commands instead of trusting this
 paragraph.
@@ -49,23 +49,39 @@ outlive SIGTERM by up to `DB_CONNECTION_TIMEOUT_MS`); refusing percent-encoded c
 production database URLs; the deploy-order sentence naming every migration on the branch (read it as: always run
 `npm run db:migrate` before deploying the code that ships with it, which covers `0015` and `0016`).
 
+## Infrastructure (M7, partial)
+
+**Implemented and synthesised, not deployed: blocked on an AWS account.** `infra/` holds the AWS CDK app for
+staging and production, the web and worker Dockerfiles, the migration task and deploy scripts;
+`.github/workflows/deploy.yml` is the manual deploy. Guide: `docs/DEPLOYMENT.md`; cost estimate (unverified):
+`docs/costs/infrastructure.md`.
+
+Checked: `cdk synth` for both stages without credentials; template assertions (`infra/test/stacks.test.ts`);
+database URL and SCRAM helpers (`infra/test/docker.test.ts`); the migration task against a real PostgreSQL
+(`infra/test/migrate-task.integration.test.ts`); both images built and run as a non-root user, with migration,
+`/api/ready` 200 and worker start against a local TLS PostgreSQL 16.
+
+Not checked, because it needs AWS: deployment, IAM sufficiency, the deploy workflow and its role, Cognito
+sign-in, load balancer and WAF behaviour, alarms, restore and rollback. Not built: load balancer, WAF and flow
+logs, secret rotation, SES for Cognito email.
+
 ## Engineering standards E1 to E13
 
-| #   | Standard                                           | Status                                                                                                                                                            |
-| --- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| E1  | No simulated functionality presented as production | Met for what exists. The landing page labels unbuilt features "in development"; the invite API returns `emailDelivery: 'not_sent'` (`e2e/tests/landing.spec.ts`). |
-| E2  | No hardcoded credentials                           | Met on reading: no secret defaults; throwaway local-dev logins are labelled; gitleaks runs in CI. A full-history scan was not run.                                |
-| E3  | No fabricated verification results                 | Vacuously met: there is no verification feature.                                                                                                                  |
-| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0023`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy").         |
-| E5  | Idempotent event processing                        | **Incomplete**: no events exist.                                                                                                                                  |
-| E6  | Transactional outbox                               | **Incomplete**: no outbox table.                                                                                                                                  |
-| E7  | Validate provider webhook signatures               | **Incomplete**: no webhook route.                                                                                                                                 |
-| E8  | Tenant isolation at application and database level | Met for the existing tables (R15).                                                                                                                                |
-| E9  | Structured logging and monitoring                  | Logging met (one JSON line per request). Monitoring: none (no metrics or alarms); `GET /api/ready` checks the database but nothing polls it yet.                  |
-| E10 | Unit, integration and end-to-end tests             | Met for what exists (see the counts above).                                                                                                                       |
-| E11 | 200,000-row import test                            | **Incomplete**: no import exists.                                                                                                                                 |
-| E12 | Infra and telecom costs documented separately      | **Incomplete**: the two cost documents were never written; `docs/ARCHITECTURE.md` now says so.                                                                    |
-| E13 | Live messaging disabled until provider approval    | Met by absence: `agencies.live_sending_enabled` defaults to false and no sending code exists. The sending gate in `docs/ARCHITECTURE.md` is planned.              |
+| #   | Standard                                           | Status                                                                                                                                                                       |
+| --- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E1  | No simulated functionality presented as production | Met for what exists. The landing page labels unbuilt features "in development"; the invite API returns `emailDelivery: 'not_sent'` (`e2e/tests/landing.spec.ts`).            |
+| E2  | No hardcoded credentials                           | Met on reading: no secret defaults; throwaway local-dev logins are labelled; gitleaks runs in CI. A full-history scan was not run.                                           |
+| E3  | No fabricated verification results                 | Vacuously met: there is no verification feature.                                                                                                                             |
+| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0023`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy").                    |
+| E5  | Idempotent event processing                        | **Incomplete**: no events exist.                                                                                                                                             |
+| E6  | Transactional outbox                               | **Incomplete**: no outbox table.                                                                                                                                             |
+| E7  | Validate provider webhook signatures               | **Incomplete**: no webhook route.                                                                                                                                            |
+| E8  | Tenant isolation at application and database level | Met for the existing tables (R15).                                                                                                                                           |
+| E9  | Structured logging and monitoring                  | Logging met (one JSON line per request). Monitoring: alarms and a `/api/ready` target health check are defined in `infra/`, not deployed; nothing monitors a running system. |
+| E10 | Unit, integration and end-to-end tests             | Met for what exists (see the counts above).                                                                                                                                  |
+| E11 | 200,000-row import test                            | **Incomplete**: no import exists.                                                                                                                                            |
+| E12 | Infra and telecom costs documented separately      | **Partly**: `docs/costs/infrastructure.md` (unverified estimates). The telecom cost document is not part of this change.                                                     |
+| E13 | Live messaging disabled until provider approval    | Met by absence: `agencies.live_sending_enabled` defaults to false and no sending code exists. The sending gate in `docs/ARCHITECTURE.md` is planned.                         |
 
 ## Status of audit findings
 
@@ -99,7 +115,7 @@ commit history names the finding in its message.
 
 Not fixed, by design of this pass: SEC-06 (rate limiting; its `it.fails` test remains), `TRACE` (the Next.js
 runtime answers 500 before application code runs; the e2e `test.fail` remains; drop `TRACE` at the reverse
-proxy), the unbuilt product features, infrastructure as code, the webhook wrapper, the pagination contract and
+proxy), the unbuilt product features, infrastructure as code (added later, see above), the webhook wrapper, the pagination contract and
 metrics.
 
 ## Landing page theme

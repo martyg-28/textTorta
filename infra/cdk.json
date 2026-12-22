@@ -1,0 +1,9 @@
+{
+  "app": "node --import tsx bin/app.ts",
+  "versionReporting": false,
+  "notices": false,
+  "context": {
+    "@aws-cdk/aws-iam:minimizePolicies": true,
+    "@aws-cdk/core:defaultCrossStackReferences": "strong"
+  }
+}

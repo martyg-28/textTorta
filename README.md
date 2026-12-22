@@ -11,7 +11,8 @@ Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md). Honest per-requirement status:
 **Status.** Built: OIDC sign-in, sealed sessions, agency registration, invites and role enforcement on
 PostgreSQL with row-level security, a JSON API and four pages (`/`, `/onboarding`, `/team`, `/invite/[token]`).
 Not built: contact upload, screening, campaigns, sending, the shared inbox, the usage ledger, billing, invite
-email delivery, and any infrastructure code. The worker is a stub (config, logging, clean shutdown, no queues).
+email delivery. Infrastructure code (AWS CDK) is implemented and synthesised, not deployed: it is blocked on an
+AWS account (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)). The worker is a stub (config, logging, clean shutdown, no queues).
 Live messaging is off. The repository carries no release-ready product.
 
 ## Layout
@@ -24,7 +25,7 @@ packages/core       Config validation, OIDC and session handling, database pools
                     RBAC, domain services, logger, migration runner, test helpers
 db/migrations       Numbered, forward-only SQL migrations
 e2e                 Playwright tests, the test-only OIDC provider and the e2e stack
-infra               Placeholder only: no infrastructure code exists yet
+infra               AWS CDK app, Dockerfiles and deploy scripts (docs/DEPLOYMENT.md); not deployed
 legacy              v0.5 Python pilot, reference only
 ```
 
