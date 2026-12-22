@@ -92,6 +92,15 @@ table {
   border-collapse: collapse;
 }
 
+/* A table wider than the screen scrolls in its own box, never the page. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+td.nowrap {
+  white-space: nowrap;
+}
+
 th,
 td {
   text-align: left;

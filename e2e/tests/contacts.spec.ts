@@ -97,8 +97,29 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   await owner.getByLabel('Search by name, phone or email').fill('nobody');
   await owner.getByRole('button', { name: 'Search' }).click();
   await expect(owner.getByTestId('contacts-empty')).toContainText('No contacts match');
+  // An empty page that has a next one is not "no match": the search is not finished.
+  await owner.route('**/contacts/search', (route) =>
+    route.fulfill({ json: { items: [], next_cursor: 'more', partial: false } }),
+  );
+  await owner.getByRole('button', { name: 'Search' }).click();
+  await expect(owner.getByTestId('contacts-empty')).toContainText('Still searching…');
+  await expect(owner.getByRole('button', { name: 'Next' })).toBeEnabled();
+  await owner.unroute('**/contacts/search');
+  await expect(owner.getByText(/Phone search matches from the start/)).toBeVisible();
   await owner.getByRole('button', { name: 'Clear' }).click();
   await expect(owner.getByTestId('contact-row')).toHaveCount(2);
+
+  // On a narrow screen the table scrolls in its own box, the page does not, and a number stays on one line.
+  const size = owner.viewportSize();
+  await owner.setViewportSize({ width: 390, height: 800 });
+  expect(
+    await owner.evaluate<number>(
+      'document.documentElement.scrollWidth - document.documentElement.clientWidth',
+    ),
+  ).toBeLessThanOrEqual(0);
+  const phone = owner.getByRole('cell', { name: '(415) 555-0123', exact: true });
+  await expect(phone).toHaveCSS('white-space', 'nowrap');
+  if (size !== null) await owner.setViewportSize(size);
 
   // Edit.
   await owner.getByRole('button', { name: 'Edit (415) 555-0123' }).click();

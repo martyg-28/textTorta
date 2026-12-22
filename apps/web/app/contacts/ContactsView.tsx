@@ -40,6 +40,8 @@ const SOURCE_LABEL: Readonly<Record<string, string>> = {
 };
 
 const PAGE_SIZE = 25;
+/** MAX_QUERY_LENGTH of @texttorta/core, which a client component cannot import. */
+const MAX_QUERY = 200;
 
 interface FormValues {
   phone: string;
@@ -252,7 +254,7 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
               id="contact-search"
               type="search"
               value={input}
-              maxLength={100}
+              maxLength={MAX_QUERY}
               onChange={(e) => setInput(e.target.value)}
               autoComplete="off"
             />
@@ -275,8 +277,8 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
         </div>
         <p className="muted">
           Type at least 2 characters: every word you type must appear somewhere in the name, company
-          or email. Digits (at least 3) also match phone numbers from the start; text with an @
-          matches emails.
+          or email. Phone search matches from the start of the number (for example &quot;415…&quot;,
+          at least 3 digits).
         </p>
       </form>
 
@@ -335,87 +337,96 @@ export function ContactsView({ agencyId, canWrite, regions, initial }: Props) {
               ? canWrite
                 ? 'No contacts yet. Add the first one with the button above.'
                 : 'No contacts yet. An owner or admin can add them.'
-              : 'No contacts match this search.'}
+              : page.next_cursor === null
+                ? 'No contacts match this search.'
+                : 'Still searching… Choose Next to continue.'}
           </p>
         ) : (
-          <table>
-            <caption className="muted">
-              {query === '' ? 'Contacts, newest first' : 'Best matches first'}
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Phone</th>
-                <th scope="col">Email</th>
-                <th scope="col">Company</th>
-                <th scope="col">Region</th>
-                <th scope="col">Source</th>
-                <th scope="col">Created</th>
-                {canWrite ? <th scope="col">Actions</th> : null}
-              </tr>
-            </thead>
-            <tbody>
-              {page.items.map((c) => (
-                <tr key={c.id} data-testid="contact-row">
-                  <td>{name(c)}</td>
-                  <td>{c.phoneDisplay}</td>
-                  <td>{c.email}</td>
-                  <td>{c.company}</td>
-                  <td>{c.region}</td>
-                  <td>{SOURCE_LABEL[c.source] ?? c.source}</td>
-                  <td>
-                    <time dateTime={c.createdAt}>{c.createdAt.slice(0, 10)}</time>
-                  </td>
-                  {canWrite ? (
+          <div
+            className="table-scroll"
+            role="region"
+            aria-labelledby="contacts-heading"
+            tabIndex={0}
+          >
+            <table>
+              <caption className="muted">
+                {query === '' ? 'Contacts, newest first' : 'Best matches first'}
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Phone</th>
+                  <th scope="col">Email</th>
+                  <th scope="col">Company</th>
+                  <th scope="col">Region</th>
+                  <th scope="col">Source</th>
+                  <th scope="col">Created</th>
+                  {canWrite ? <th scope="col">Actions</th> : null}
+                </tr>
+              </thead>
+              <tbody>
+                {page.items.map((c) => (
+                  <tr key={c.id} data-testid="contact-row">
+                    <td>{name(c)}</td>
+                    <td className="nowrap">{c.phoneDisplay}</td>
+                    <td>{c.email}</td>
+                    <td>{c.company}</td>
+                    <td>{c.region}</td>
+                    <td>{SOURCE_LABEL[c.source] ?? c.source}</td>
                     <td>
-                      <div className="actions">
-                        <button
-                          type="button"
-                          className="secondary"
-                          aria-label={`Edit ${c.phoneDisplay}`}
-                          onClick={() => {
-                            setFormError(null);
-                            setAdding(false);
-                            setEditing(c);
-                          }}
-                        >
-                          Edit
-                        </button>
-                        {confirming === c.id ? (
-                          <>
+                      <time dateTime={c.createdAt}>{c.createdAt.slice(0, 10)}</time>
+                    </td>
+                    {canWrite ? (
+                      <td>
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="secondary"
+                            aria-label={`Edit ${c.phoneDisplay}`}
+                            onClick={() => {
+                              setFormError(null);
+                              setAdding(false);
+                              setEditing(c);
+                            }}
+                          >
+                            Edit
+                          </button>
+                          {confirming === c.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="danger"
+                                disabled={busy}
+                                onClick={() => void remove(c)}
+                              >
+                                Confirm delete {c.phoneDisplay}
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => setConfirming(null)}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
                             <button
                               type="button"
                               className="danger"
-                              disabled={busy}
-                              onClick={() => void remove(c)}
+                              aria-label={`Delete ${c.phoneDisplay}`}
+                              onClick={() => setConfirming(c.id)}
                             >
-                              Confirm delete {c.phoneDisplay}
+                              Delete
                             </button>
-                            <button
-                              type="button"
-                              className="secondary"
-                              onClick={() => setConfirming(null)}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="danger"
-                            aria-label={`Delete ${c.phoneDisplay}`}
-                            onClick={() => setConfirming(c.id)}
-                          >
-                            Delete
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  ) : null}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                          )}
+                        </div>
+                      </td>
+                    ) : null}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
         {page.partial ? (
           <p className="muted" data-testid="contacts-partial">
