@@ -217,3 +217,8 @@ input.link {
 input[type='search'] {
   min-width: 16rem;
 }
+
+/* A long unbroken search query (an email, say) wraps in the results heading instead of widening the page. */
+#contacts-heading {
+  overflow-wrap: anywhere;
+}

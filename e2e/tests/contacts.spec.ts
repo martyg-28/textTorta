@@ -119,6 +119,19 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   ).toBeLessThanOrEqual(0);
   const phone = owner.getByRole('cell', { name: '(415) 555-0123', exact: true });
   await expect(phone).toHaveCSS('white-space', 'nowrap');
+  // A long unbroken query in the results heading wraps instead of widening the page.
+  await owner
+    .getByLabel('Search by name, phone or email')
+    .fill('christopher.hernandez@insurance-group.example');
+  await owner.getByRole('button', { name: 'Search' }).click();
+  await expect(owner.locator('#contacts-heading')).toContainText('christopher.hernandez');
+  expect(
+    await owner.evaluate<number>(
+      'document.documentElement.scrollWidth - document.documentElement.clientWidth',
+    ),
+  ).toBeLessThanOrEqual(0);
+  await owner.getByRole('button', { name: 'Clear' }).click();
+  await expect(owner.getByTestId('contact-row')).toHaveCount(2);
   if (size !== null) await owner.setViewportSize(size);
 
   // Edit.
