@@ -238,7 +238,7 @@ describe('contacts API: validation', () => {
     }
     expect((await create(t, t.owner, { phone: `415${NUL}5550170` })).status).toBe(400);
     expect((await create(t, t.owner, { phone: '4155550170', region: 'ZZ' })).status).toBe(400);
-    expect((await list(t, t.owner)).json).toMatchObject({ contacts: [] });
+    expect((await list(t, t.owner)).json).toMatchObject({ items: [] });
   });
 
   it('gives a clear, specific error for a bad phone number and keeps the code stable', async () => {

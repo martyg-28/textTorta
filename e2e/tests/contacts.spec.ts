@@ -154,7 +154,7 @@ test('C7: an owner adds, searches, edits and deletes contacts; an agent can only
   expect(created.status()).toBe(403);
   const list = await agent.request.get(api);
   expect(list.status()).toBe(200);
-  const rows = ((await list.json()) as { contacts: { id: string }[] }).contacts;
+  const rows = ((await list.json()) as { items: { id: string }[] }).items;
   const first = rows[0]?.id ?? '';
   expect(
     (await agent.request.patch(`${api}/${first}`, { headers, data: { company: 'x' } })).status(),

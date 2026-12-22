@@ -251,6 +251,7 @@ describe('G4: the production issuer rule does not depend on TT_ENV alone', () =>
       expect(issues.join('\n')).toContain(
         'TT_ALLOW_TEST_ISSUER: invalid (the test issuer exemption',
       );
+      expect(issues.join('\n')).toContain('needs AUTH_ISSUER on a loopback host');
       expect(issues.join('\n')).not.toContain('secret-idp');
     });
 
