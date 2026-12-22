@@ -881,6 +881,16 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
   ];
   // Called by the row-level-security policies, which run with the querying role's privileges.
   const POLICY_HELPERS = ['internal_actor_access'];
+  /** Pure functions the search indexes of `contacts` are written with: tt_app must hold EXECUTE (migration 0021). */
+  const INDEX_FUNCTIONS = [
+    'contact_search_fold',
+    'contact_search_grams',
+    'contact_search_name',
+    'contact_search_prefix',
+    'contact_search_shard',
+    'contact_search_tag',
+    'contact_search_text',
+  ];
 
   it('cannot read or write any table directly, including schema_migrations', async () => {
     await withClient(t.systemUrl, async (c) => {
@@ -940,7 +950,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
     // tt_app can execute exactly the app_* functions and the policy helper: no system function, no trigger,
     // no other helper.
     expect(rows.rows.filter((r) => r.app).map((r) => r.proname)).toEqual(
-      [...APP_FUNCTIONS, ...POLICY_HELPERS].sort(),
+      [...APP_FUNCTIONS, ...POLICY_HELPERS, ...INDEX_FUNCTIONS].sort(),
     );
     // Every system and app function is SECURITY DEFINER and owned by the table owner.
     const tableOwner = await withClient(t.systemUrl, (c) =>

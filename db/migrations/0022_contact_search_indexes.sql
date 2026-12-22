@@ -11,7 +11,7 @@
 -- are valid.
 --
 -- All five lead with the agency (the four btrees by column, the substring index inside every key), are
--- partial on live rows, and compare text byte by byte (COLLATE "C"), so a prefix is a range of the index
+-- partial on live rows (the substring index says so with contact_search_live, see 0021), and compare text byte by byte (COLLATE "C"), so a prefix is a range of the index
 -- whatever the database's locale is.
 
 DO $$
@@ -64,4 +64,4 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS contacts_search_grams_idx ON contacts US
   ((contact_search_grams(contact_search_tag(agency_id, contact_search_shard(id)),
                          contact_search_text(first_name, last_name, company, email)) COLLATE "C"))
   WITH (fastupdate = on)
-  WHERE deleted_at IS NULL;
+  WHERE contact_search_live(deleted_at);

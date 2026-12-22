@@ -814,7 +814,8 @@ describe('K1: the search function and who may call it', () => {
       expect(grams).toMatch(
         /USING gin \(.*contact_search_tag\(agency_id, contact_search_shard\(id\)\).*COLLATE "C"/,
       );
-      expect(grams).toMatch(/WHERE \(deleted_at IS NULL\)/);
+      // Its live-row predicate is its own, so that no other index of the table applies to a probe (0021).
+      expect(grams).toMatch(/WHERE contact_search_live\(deleted_at\)/);
       expect(grams).not.toMatch(/gin_trgm_ops/);
       const valid = await c.query<{ n: number }>(
         `select count(*)::int as n from pg_index where indrelid = 'contacts'::regclass and not indisvalid`,

@@ -193,11 +193,19 @@ $$;
 -- contacts_search_grams_idx and are cut at p_budget + 1 before anything is checked or sorted; a candidate
 -- is then kept when it is live, of this agency, holds every term (p_terms, padded to 5 with NULL), is not a
 -- contact of part 1 (p_fold) or part 0 (p_phone), and comes after the cursor.
+--
+-- The probe must use contacts_search_grams_idx whatever the planner believes about the table: any other plan
+-- computes the keys of every contact of every agency, once per shard. contact_search_live (0021) makes that
+-- index the only one the probe's conditions apply to, and the SET clauses rule out reading the table or a whole
+-- btree instead.
 CREATE FUNCTION internal_contact_search_substring(
   p_agency uuid, p_grams text[], p_terms text[], p_fold text, p_phone text,
   p_after_created timestamptz, p_after_id uuid, p_budget integer, p_limit integer
 ) RETURNS TABLE (n bigint, c contacts)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+SET enable_seqscan = off
+SET enable_indexscan = off
+SET enable_indexonlyscan = off AS $$
   WITH cand AS MATERIALIZED (
     SELECT x.c
       FROM generate_series(0, 63) AS s(n)
@@ -208,7 +216,7 @@ LANGUAGE sql STABLE AS $$
                  public.contact_search_tag(c.agency_id, public.contact_search_shard(c.id)),
                  public.contact_search_text(c.first_name, c.last_name, c.company, c.email)) COLLATE "C")
               @> public.internal_contact_search_keys(p_agency, s.n, p_grams)
-          AND c.deleted_at IS NULL
+          AND public.contact_search_live(c.deleted_at)
        OFFSET 0) x
      LIMIT p_budget + 1
   )

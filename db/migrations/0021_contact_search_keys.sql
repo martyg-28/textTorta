@@ -79,6 +79,19 @@ RETURN array_remove(string_to_array(replace(
          regexp_replace(substr(p_text, 3), '(.{1,3})', E'\x1e\\1', 'g'),
          E'\x1e', E'\x1e' || p_tag), E'\x1e'), '');
 
+-- The predicate of the substring index of 0022, "the row is live", written as a function of its own. The other
+-- indexes of `contacts` say `deleted_at IS NULL`; were the substring index to say the same, every one of them
+-- would also apply to a probe (which names no column), and the planner was seen to pick one of them when the
+-- table had no useful statistics, then compute the keys of EVERY contact of EVERY agency, once per shard.
+-- plpgsql, so that it is not inlined back into `deleted_at IS NULL` and matches only the substring index.
+CREATE FUNCTION contact_search_live(p_deleted_at timestamptz) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+BEGIN
+  RETURN p_deleted_at IS NULL;
+END
+$$;
+
+REVOKE ALL ON FUNCTION contact_search_live(timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_fold(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_prefix(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_name(text, text) FROM PUBLIC;
@@ -86,3 +99,19 @@ REVOKE ALL ON FUNCTION contact_search_text(text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_shard(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_tag(uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION contact_search_grams(text, text) FROM PUBLIC;
+
+-- tt_app MUST be able to execute every function the index expressions of 0022 are written with, although it
+-- never calls one. PostgreSQL reads a table's index expressions once per session, inlining these functions
+-- only if the role that is current AT THAT MOMENT may execute them, and keeps the result. Without this grant,
+-- a pooled connection that had listed or read a contact (as tt_app) before its first search held expressions
+-- that no longer matched the query inside app_contact_search (which runs as the owner and does inline): every
+-- search on that connection then ran without its indexes, for seconds instead of milliseconds. They are pure
+-- functions of their arguments and read no table. A new index function, or a new role that reads `contacts`,
+-- needs the same grant (tenancy-contacts-stats.integration.test.ts checks).
+GRANT EXECUTE ON FUNCTION contact_search_fold(text) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_prefix(text) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_name(text, text) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_text(text, text, text, text) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_shard(uuid) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_tag(uuid, integer) TO tt_app;
+GRANT EXECUTE ON FUNCTION contact_search_grams(text, text) TO tt_app;
