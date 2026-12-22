@@ -43,13 +43,14 @@ const REAL_MIGRATIONS = [
   '0013_revoke_sessions_not_before.sql',
   '0014_create_agency_dedupe.sql',
   '0015_revoke_sessions_db_clock.sql',
-  '0016_contacts.sql',
-  '0017_contact_functions.sql',
-  '0018_contact_search.sql',
-  '0019_contact_search_bounded.sql',
-  '0020_contact_search_keys.sql',
-  '0021_contact_search_indexes.sql',
-  '0022_contact_search_tiered.sql',
+  '0016_revoke_sessions_bounded_issue_time.sql',
+  '0017_contacts.sql',
+  '0018_contact_functions.sql',
+  '0019_contact_search.sql',
+  '0020_contact_search_bounded.sql',
+  '0021_contact_search_keys.sql',
+  '0022_contact_search_indexes.sql',
+  '0023_contact_search_tiered.sql',
 ];
 
 const FIXTURE = {

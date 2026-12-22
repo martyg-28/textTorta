@@ -13,6 +13,7 @@
   "duration_ms",
   "timeout_ms",
   "clock_skew_seconds",
+  "warn_skew_seconds",
   "max_skew_seconds",
   "attempt",
   "queue",

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TT_ENVS, parseEnv, type Env, type TtEnv } from '../config';
+import { TT_ENVS, isLoopbackHost, parseEnv, type Env, type TtEnv } from '../config';
 
 /**
  * The only issuer a production process accepts: an Amazon Cognito user pool,
@@ -19,18 +19,7 @@ export function parseCognitoIssuer(issuer: string): { region: string; userPoolId
 
 export const isCognitoIssuer = (issuer: string): boolean => parseCognitoIssuer(issuer) !== null;
 
-/**
- * True for a host name that can only mean this machine: `localhost`, an address in 127.0.0.0/8 or `::1`.
- * `hostname` is the already normalised `URL.hostname` (the URL parser turns 127.1, 2130706433 and 0x7f.1 into
- * 127.0.0.1, and writes IPv6 in brackets). Anything else is refused, including `localhost.` and look-alikes
- * such as `127.0.0.1.example.com`, because a name that merely resolves to loopback in one place can resolve
- * elsewhere in another.
- */
-export function isLoopbackHost(hostname: string): boolean {
-  if (hostname === 'localhost' || hostname === '[::1]') return true;
-  const parts = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
-  return parts !== null && parts.slice(1).every((octet) => Number(octet) <= 255);
-}
+export { isLoopbackHost };
 
 /** True for http on a loopback host (any port): the only plain-http origins ever allowed. */
 export function isLoopbackHttp(url: URL): boolean {

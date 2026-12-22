@@ -338,6 +338,19 @@ describe('readJson', () => {
     });
   });
 
+  it('D4: an empty chunked body (what Next.js hands over for a body past its buffer limit) is 413, an empty plain body is 400', async () => {
+    const chunked = post('', { 'transfer-encoding': 'chunked' });
+    expect(await failure(readJson(chunked, schema))).toMatchObject({
+      status: 413,
+      code: 'payload_too_large',
+    });
+    expect(await failure(readJson(post(''), schema))).toMatchObject({ code: 'invalid_input' });
+    // A chunked body that did arrive is judged on its content.
+    expect(
+      await failure(readJson(post('{"a":', { 'transfer-encoding': 'chunked' }), schema)),
+    ).toMatchObject({ code: 'invalid_input' });
+  });
+
   it('a declared Content-Length over the limit is refused before reading', async () => {
     const req = post('{"a":1}', { 'content-length': '999999' });
     expect(await failure(readJson(req, schema))).toMatchObject({ status: 413 });

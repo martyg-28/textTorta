@@ -55,7 +55,7 @@ interface Lifecycle {
   draining: boolean;
   /** The pools are closed (or being closed): getApp refuses. */
   closed: boolean;
-  /** Requests inside `run()` (or a page render) right now. */
+  /** Requests inside `run()`, and page data reads inside `withInFlight()` (getViewer, the invite page), right now. */
   inFlight: number;
   /** Set once the drain has started: resolves when the pools are closed. */
   finished?: Promise<void>;
@@ -134,6 +134,20 @@ export function trackRequest(): () => void {
     state.inFlight -= 1;
     if (state.inFlight === 0 && state.draining) state.onIdle?.();
   };
+}
+
+/**
+ * Run `work` counted as in flight: a shutdown drain waits for it before it closes the pools, so a server-rendered
+ * page whose data access is several queries (getViewer, the invite lookup) is not cut between them. Only the data
+ * access is counted, not the React rendering that follows it.
+ */
+export async function withInFlight<T>(work: () => Promise<T>): Promise<T> {
+  const finished = trackRequest();
+  try {
+    return await work();
+  } finally {
+    finished();
+  }
 }
 
 export const DEFAULT_SHUTDOWN_GRACE_MS = 10_000;

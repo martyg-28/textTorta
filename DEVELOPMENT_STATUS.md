@@ -36,9 +36,17 @@ against real provider and AWS accounts is blocked until M8 (see `docs/ROADMAP.md
 
 ## Test counts
 
-At the commit that adds this section: `npm test` runs 79 Vitest files with 1,560 tests (1,559 pass, 1 is an
-expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 10 spec files and 79 tests (one is the expected-failure TRACE case). Counts drift with every change: re-run
+At the commit that adds this section: `npm test` runs 83 Vitest files with 1,628 tests (1,627 pass, 1 is an
+expected failure: SEC-06, rate limiting, not built). The Playwright suite (`npm run e2e`) has 9 spec files and 80 tests (one is the expected-failure TRACE case). Counts drift with every change: re-run
 the commands instead of trusting this paragraph.
+
+## Deferred from the audit hardening round
+
+Not done, by decision (less hardening, more product): a hard shutdown deadline for a request whose body stalls
+before Next hands it to a route, and for connection waiters that `pool.end()` does not cancel (the process can
+outlive SIGTERM by up to `DB_CONNECTION_TIMEOUT_MS`); refusing percent-encoded control characters (`%00`, `%0a`) in
+production database URLs; the deploy-order sentence naming every migration on the branch (read it as: always run
+`npm run db:migrate` before deploying the code that ships with it, which covers `0015` and `0016`).
 
 ## Engineering standards E1 to E13
 
@@ -47,7 +55,7 @@ the commands instead of trusting this paragraph.
 | E1  | No simulated functionality presented as production | Met for what exists. The landing page labels unbuilt features "in development"; the invite API returns `emailDelivery: 'not_sent'` (`e2e/tests/landing.spec.ts`). |
 | E2  | No hardcoded credentials                           | Met on reading: no secret defaults; throwaway local-dev logins are labelled; gitleaks runs in CI. A full-history scan was not run.                                |
 | E3  | No fabricated verification results                 | Vacuously met: there is no verification feature.                                                                                                                  |
-| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0022`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy").         |
+| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0023`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy").         |
 | E5  | Idempotent event processing                        | **Incomplete**: no events exist.                                                                                                                                  |
 | E6  | Transactional outbox                               | **Incomplete**: no outbox table.                                                                                                                                  |
 | E7  | Validate provider webhook signatures               | **Incomplete**: no webhook route.                                                                                                                                 |
@@ -64,29 +72,29 @@ Fixed on branch `fix/audit-hardening` after the release audit of 2026-12-16
 (`docs/audits/2026-12-16-release-audit.md`, kept unchanged as a historical record). Each ID below is fixed; the
 commit history names the finding in its message.
 
-| Finding                                          | Fix                                                                                                                                                                                    |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| QA-04, P1-17                                     | `GET /api/ready` (database ping on both pools, role posture re-check, clock-skew check, single flight, 503 with `Retry-After`).                                                        |
-| SEC-01                                           | Image optimizer off (`images.unoptimized`); `/_next/image` answers 404.                                                                                                                |
-| P1-06, SEC-08, ARC-11                            | Production requires `sslmode=verify-full` (verified with the client's own parser; no `verify-ca`) on every database URL.                                                               |
-| P1-05, SEC-05                                    | The test-issuer exemption needs a loopback issuer.                                                                                                                                     |
-| SEC-03                                           | Sessions are issued on the database clock and the sign-out cut-off is the database clock, never in its future (migrations `0013`, `0015`); `/api/ready` flags a clock skew above 30 s. |
-| SEC-04                                           | Proxy matcher covers every path but `/_next/static` and `favicon.ico`. TRACE remains a framework limit (see below).                                                                    |
-| SEC-02, P2-001                                   | Request bodies are limited to 16 KiB while streaming; `proxyClientMaxBodySize` is 32 KiB.                                                                                              |
-| P2-003                                           | Phone redaction normalises with NFKC first.                                                                                                                                            |
-| ARC-03, P1-18                                    | One module (`@texttorta/core/domain`) for name, slug and email limits and normalisation.                                                                                               |
-| ARC-04                                           | Statement timeouts and lost connections are 503 (`database_timeout`, `service_unavailable`).                                                                                           |
-| ARC-02                                           | `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM`.                                                                                                                                                |
-| P1-11                                            | JSON 405 with `Allow` on every route; `OPTIONS` 204.                                                                                                                                   |
-| P1-16, P2-006                                    | Startup reports every configuration problem, runtime and sign-in, at once.                                                                                                             |
-| P2-005                                           | `npm run e2e` refuses a build that does not match the sources (build stamp).                                                                                                           |
-| P2-007                                           | Creating the same agency twice within ten seconds returns the first (migration `0014`).                                                                                                |
-| QA-07, SEC-07                                    | Actions pinned by commit SHA, `postgres` image by digest, Dependabot for npm and actions.                                                                                              |
-| QA-01                                            | Typed ESLint rules (`no-floating-promises`, `no-misused-promises`).                                                                                                                    |
-| QA-02, P1-12                                     | Unused repository methods removed; `noUnusedLocals`. Kept on purpose: audit and no-actor helpers (used by tests), RBAC action names for later requirements.                            |
-| QA-06                                            | On SIGTERM and SIGINT the process drains: `/api/ready` 503, no new pools, pools closed after the last in-flight request or 10 s.                                                       |
-| P2-004                                           | Forward-only migration policy and restore procedure documented.                                                                                                                        |
-| P1-04, QA-08, P1-07, P1-08, P1-09, P1-10, ARC-13 | Documentation corrected (README, CONTRIBUTING, this file, ARCHITECTURE, CHANGELOG, version).                                                                                           |
+| Finding                                          | Fix                                                                                                                                                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QA-04, P1-17                                     | `GET /api/ready` (database ping on both pools, role posture re-check, clock-skew check (warn above 30 s, 503 above 9 min), single flight, 503 with `Retry-After`).                                                        |
+| SEC-01                                           | Image optimizer off (`images.unoptimized`); `/_next/image` answers 404.                                                                                                                                                   |
+| P1-06, SEC-08, ARC-11                            | Production requires `sslmode=verify-full` (verified with the client's own parser; no `verify-ca`) on every database URL.                                                                                                  |
+| P1-05, SEC-05                                    | The test-issuer exemption needs a loopback issuer.                                                                                                                                                                        |
+| SEC-03                                           | Sessions are issued on the database clock and the sign-out cut-off is the database clock, never in its future (migrations `0013`, `0015`); `/api/ready` warns at a clock skew above 30 s and answers 503 above 9 minutes. |
+| SEC-04                                           | Proxy matcher covers every path but `/_next/static` and `favicon.ico`. TRACE remains a framework limit (see below).                                                                                                       |
+| SEC-02, P2-001                                   | Request bodies are limited to 16 KiB while streaming; `proxyClientMaxBodySize` is 32 KiB.                                                                                                                                 |
+| P2-003                                           | Phone redaction normalises with NFKC first.                                                                                                                                                                               |
+| ARC-03, P1-18                                    | One module (`@texttorta/core/domain`) for name, slug and email limits and normalisation.                                                                                                                                  |
+| ARC-04                                           | Statement timeouts and lost connections are 503 (`database_timeout`, `service_unavailable`).                                                                                                                              |
+| ARC-02                                           | `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM`.                                                                                                                                                                                   |
+| P1-11                                            | JSON 405 with `Allow` on every route; `OPTIONS` 204.                                                                                                                                                                      |
+| P1-16, P2-006                                    | Startup reports every configuration problem, runtime and sign-in, at once.                                                                                                                                                |
+| P2-005                                           | `npm run e2e` refuses a build that does not match the sources (build stamp).                                                                                                                                              |
+| P2-007                                           | Creating the same agency twice within ten seconds returns the first (migration `0014`).                                                                                                                                   |
+| QA-07, SEC-07                                    | Actions pinned by commit SHA, `postgres` image by digest, Dependabot for npm and actions.                                                                                                                                 |
+| QA-01                                            | Typed ESLint rules (`no-floating-promises`, `no-misused-promises`).                                                                                                                                                       |
+| QA-02, P1-12                                     | Unused repository methods removed; `noUnusedLocals`. Kept on purpose: audit and no-actor helpers (used by tests), RBAC action names for later requirements.                                                               |
+| QA-06                                            | On SIGTERM and SIGINT the process drains: `/api/ready` 503, no new pools, pools closed after the last in-flight request or 10 s.                                                                                          |
+| P2-004                                           | Forward-only migration policy and restore procedure documented.                                                                                                                                                           |
+| P1-04, QA-08, P1-07, P1-08, P1-09, P1-10, ARC-13 | Documentation corrected (README, CONTRIBUTING, this file, ARCHITECTURE, CHANGELOG, version).                                                                                                                              |
 
 Not fixed, by design of this pass: SEC-06 (rate limiting; its `it.fails` test remains), `TRACE` (the Next.js
 runtime answers 500 before application code runs; the e2e `test.fail` remains; drop `TRACE` at the reverse

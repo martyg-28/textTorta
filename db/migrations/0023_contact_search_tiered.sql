@@ -1,5 +1,5 @@
 -- Contact search, tiered (3 of 3): app_contact_search is replaced by a search whose work is bounded by
--- constants, and what the search of 0016-0019 needed and this one does not is dropped.
+-- constants, and what the search of 0017-0020 needed and this one does not is dropped.
 --
 -- What a search returns, in this order (docs/ARCHITECTURE.md section 6):
 --   part 0  phone numbers that start with the digits typed (only for a query made of digits and phone
@@ -7,7 +7,7 @@
 --   part 1  contacts one of whose fields STARTS with the whole folded query: the full name, then the last
 --           name, then the company, then the email address; inside a field in the order of the folded
 --           value (so the exact value comes first), then id. Complete: every such contact is returned,
---           page after page. Indexes: the four contacts_search_*_idx btrees of 0021. A contact that matches
+--           page after page. Indexes: the four contacts_search_*_idx btrees of 0022. A contact that matches
 --           in two fields is returned once, in the first.
 --   part 2  contacts in which every term of the query occurs somewhere in name, company or email and that
 --           are not in parts 0 and 1, newest first. BEST EFFORT: the search looks at no more than 2,000
@@ -36,14 +36,14 @@
 --
 -- Locks: this file takes ACCESS EXCLUSIVE on `contacts` only for catalog changes (DROP COLUMN of the two
 -- generated columns, which does not rewrite the table, and DROP INDEX). Measured on 320,000 contacts: the
--- whole file runs in well under a second. The indexes were built in 0021 without blocking writes.
+-- whole file runs in well under a second. The indexes were built in 0022 without blocking writes.
 --
 -- Dropped: the generated columns search_doc and search_key (and with them the trigram index
--- contacts_search_idx), contacts_agency_created_id_idx (only the ranked search of 0019 used it; the list
--- uses contacts_agency_created_idx), contacts_email_idx (contacts_search_email_idx of 0021 serves exact and
+-- contacts_search_idx), contacts_agency_created_id_idx (only the ranked search of 0020 used it; the list
+-- uses contacts_agency_created_idx), contacts_email_idx (contacts_search_email_idx of 0022 serves exact and
 -- prefix email lookups), contact_fold, contact_search_doc, contact_search_key (their `SET search_path`
--- prevented inlining; contact_search_fold of 0020 replaces them), and every internal_contact_search_*
--- function and type of 0018 and 0019.
+-- prevented inlining; contact_search_fold of 0021 replaces them), and every internal_contact_search_*
+-- function and type of 0019 and 0020.
 
 DO $$
 BEGIN
@@ -54,7 +54,7 @@ BEGIN
                               pg_catalog.to_regclass('public.contacts_search_company_idx'),
                               pg_catalog.to_regclass('public.contacts_search_email_idx'),
                               pg_catalog.to_regclass('public.contacts_search_grams_idx'))) <> 5 THEN
-    RAISE EXCEPTION 'the contact search indexes of migration 0021 are missing or invalid: run 0021 again';
+    RAISE EXCEPTION 'the contact search indexes of migration 0022 are missing or invalid: run 0022 again';
   END IF;
 END
 $$;
@@ -100,7 +100,7 @@ RETURN CASE
 END;
 
 -- The keys a probe of one shard asks for: the 3-character pieces of the query's terms, tagged like the keys
--- of that shard of that agency (0020).
+-- of that shard of that agency (0021).
 CREATE FUNCTION internal_contact_search_keys(p_agency uuid, p_shard integer, p_grams text[]) RETURNS text[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 RETURN (SELECT array_agg(public.contact_search_tag(p_agency, p_shard) || g) FROM unnest(p_grams) AS g);

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * QA-07 / SEC-07: every GitHub Action is pinned to a full commit SHA (a tag can be moved to other code) with
- * the tag it was resolved from in a trailing comment, and the service image is pinned by digest.
+ * the exact version tag (vX.Y.Z, not a moving major tag) it was resolved from in a trailing comment, and the service image is pinned by digest.
  */
 const dir = path.resolve(import.meta.dirname, '../.github/workflows');
 
@@ -19,12 +19,12 @@ async function lines(): Promise<{ file: string; n: number; text: string }[]> {
 }
 
 describe('workflow pins', () => {
-  it('every `uses:` is owner/repo@<40 hex> # <tag>', async () => {
+  it('every `uses:` is owner/repo@<40 hex> # v<major.minor.patch>', async () => {
     const uses = (await lines()).filter((l) => /^\s*(-\s+)?uses:/.test(l.text));
     expect(uses.length).toBeGreaterThan(5);
     for (const l of uses) {
       expect(l.text, `${l.file}:${l.n}`).toMatch(
-        /uses:\s+[\w.-]+\/[\w./-]+@[0-9a-f]{40}\s+#\s+\S+\s*$/,
+        /uses:\s+[\w.-]+\/[\w./-]+@[0-9a-f]{40}\s+#\s+v\d+\.\d+\.\d+\s*$/,
       );
     }
   });

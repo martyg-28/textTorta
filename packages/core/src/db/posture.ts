@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { timedQuery } from './query-config';
 
 /** The database facts about the role a pool connects as. Gathered by the database, not read from a URL. */
 export interface PoolPosture {
@@ -128,8 +129,10 @@ const POSTURE_SQL = `
  * Ask the database what the pool's role is. Meant to run on a connection that has not been used yet
  * (the first query of a new pool), because that is where startup parameters show.
  */
-export async function readPosture(pool: pg.Pool): Promise<PoolPosture> {
-  const { rows } = await pool.query<PoolPosture>(POSTURE_SQL, [[...CONTEXT_SETTINGS]]);
+export async function readPosture(pool: pg.Pool, queryTimeoutMs?: number): Promise<PoolPosture> {
+  const { rows } = await pool.query<PoolPosture>(
+    timedQuery(POSTURE_SQL, queryTimeoutMs, [[...CONTEXT_SETTINGS]]),
+  );
   const row = rows[0];
   if (!row) throw new PostureError(['the connected role is not visible in pg_roles']);
   return row;

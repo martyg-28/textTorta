@@ -1,15 +1,15 @@
 -- Contact search, tiered (1 of 3): the IMMUTABLE functions the new search indexes are built on. This file
--- only creates functions; it takes no lock on `contacts` and the search of 0019 keeps working until 0022.
--- The indexes are built in 0021 without blocking writes, and 0022 switches app_contact_search over and drops
+-- only creates functions; it takes no lock on `contacts` and the search of 0020 keeps working until 0023.
+-- The indexes are built in 0022 without blocking writes, and 0023 switches app_contact_search over and drops
 -- what the new design makes redundant (docs/ARCHITECTURE.md section 6).
 --
 -- Every function here is LANGUAGE sql with a standard (RETURN) body and NO `SET` clause. The body is parsed
 -- when the function is created, so the names in it are bound then and cannot be redirected by a caller's
 -- search_path; and without `SET` the planner can inline the function into the expression that calls it, so
--- an index expression costs what its operators cost, not a function call per row (the helpers of 0016 and
--- 0019 carried `SET search_path`, which prevents inlining).
+-- an index expression costs what its operators cost, not a function call per row (the helpers of 0017 and
+-- 0020 carried `SET search_path`, which prevents inlining).
 
--- The one place text is folded for search (it replaces contact_fold of 0016 and 0019, which 0022 drops):
+-- The one place text is folded for search (it replaces contact_fold of 0017 and 0020, which 0023 drops):
 -- compatibility decomposition (NFKD: full-width forms, ligatures, accented letters split into letter and
 -- mark), lower case, combining marks U+0300-U+036F removed, the letters that do not decompose mapped by hand
 -- (l with stroke, o with stroke, d with stroke, dotless i; sharp s as ss, ae and oe ligatures), and the

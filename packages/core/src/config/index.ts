@@ -4,6 +4,19 @@ import { z } from 'zod';
 export const TT_ENVS = ['development', 'test', 'production'] as const;
 export type TtEnv = (typeof TT_ENVS)[number];
 
+/**
+ * True for a host name that can only mean this machine: `localhost`, an address in 127.0.0.0/8 or `::1`.
+ * `hostname` is the already normalised `URL.hostname` (the URL parser turns 127.1, 2130706433 and 0x7f.1 into
+ * 127.0.0.1, and writes IPv6 in brackets). Anything else is refused, including `localhost.` and look-alikes
+ * such as `127.0.0.1.example.com`, because a name that merely resolves to loopback in one place can resolve
+ * elsewhere in another.
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]') return true;
+  const parts = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  return parts !== null && parts.slice(1).every((octet) => Number(octet) <= 255);
+}
+
 /** A postgres:// URL that names a host and a database. */
 const postgresUrl = z
   .string()
@@ -134,11 +147,53 @@ function requireTlsInProduction(
   ctx: z.RefinementCtx,
   names: readonly string[],
 ): void {
-  if (env.TT_ENV !== 'production') return;
-  for (const name of names) {
-    const problem = tlsProblem(env[name] as string);
-    if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+  if (env.TT_ENV === 'production') {
+    for (const name of names) {
+      const problem = tlsProblem(env[name] as string);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+    return;
   }
+  // The command line tools run from a shell, where TT_ENV is easy to forget. With TT_ENV unset (or not one of
+  // development, test, production) a database that is not on this machine must meet the production TLS rule, or
+  // the operator must say that this is not production by setting TT_ENV=development or TT_ENV=test explicitly.
+  if ((TT_ENVS as readonly (string | undefined)[]).includes(env.TT_ENV)) return;
+  for (const name of names) {
+    const value = env[name] as string;
+    let host: string;
+    try {
+      host = new URL(value).hostname;
+    } catch {
+      continue; // reported by the URL rules
+    }
+    if (isLoopbackHost(host) || tlsProblem(value) === null) continue;
+    ctx.addIssue({
+      code: 'custom',
+      path: [name],
+      message:
+        'names a database host that is not this machine while TT_ENV is not set: set TT_ENV=development or TT_ENV=test explicitly, or use a URL with sslmode=verify-full (TT_ENV=production)',
+    });
+  }
+}
+
+/**
+ * The numeric environment variables. They accept plain decimal digits only (no sign, spaces, exponent, hex or
+ * fraction: `Number(' 7 ')`, `Number('1e1')` and `Number('0x10')` would all be quietly accepted by a coercion),
+ * and when one is set to an empty or whitespace-only value that is an error, not a request for the default.
+ */
+export const NUMERIC_ENV_VARS = [
+  'DB_CONNECTION_TIMEOUT_MS',
+  'DB_POOL_MAX',
+  'DB_POOL_MAX_SYSTEM',
+] as const;
+
+function decimalInt(min: number, max: number, fallback: number) {
+  return z
+    .string()
+    .regex(/^[0-9]+$/, 'must be a plain decimal integer (digits only)')
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max))
+    .default(fallback);
 }
 
 const runtimePostgresUrl = postgresUrl.superRefine((value, ctx) => {
@@ -159,13 +214,13 @@ export const runtimeConfigSchema = z
     DATABASE_URL: runtimePostgresUrl,
     DATABASE_URL_SYSTEM: runtimePostgresUrl,
     /** How long a request waits for a pooled database connection before failing with a retryable 503. */
-    DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+    DB_CONNECTION_TIMEOUT_MS: decimalInt(100, 120_000, 5_000),
     /** Largest number of connections in the `tt_app` pool (tenant work). Per process. */
-    DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(10),
+    DB_POOL_MAX: decimalInt(1, 200, 10),
     /** Largest number of connections in the `tt_system` pool (sign-in, sessions, invites). Per process. */
-    DB_POOL_MAX_SYSTEM: z.coerce.number().int().min(1).max(200).default(10),
+    DB_POOL_MAX_SYSTEM: decimalInt(1, 200, 10),
     /** How long one contact search may run in the database before it is cancelled and answered 503 (not the 30 s of other work). */
-    SEARCH_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1).max(30_000).default(2_000),
+    SEARCH_STATEMENT_TIMEOUT_MS: decimalInt(1, 30_000, 2_000),
   })
   .superRefine((env, ctx) => {
     // Plain-text database connections are for development and tests only: in production the credentials and
@@ -232,10 +287,14 @@ export type Env = Readonly<Record<string, string | undefined>>;
  * by name. Offending values are never echoed, because they may be secrets.
  */
 export function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.output<S> {
-  // Empty strings count as unset so that `FOO=` in a .env file is reported as missing.
+  // Empty and whitespace-only strings count as unset so that `FOO=` in a .env file is reported as missing...
+  // except for the numeric variables (NUMERIC_ENV_VARS): setting one to nothing is a mistake to refuse, not a
+  // request for the default.
+  const numeric: readonly string[] = NUMERIC_ENV_VARS;
   const cleaned: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && value !== '') cleaned[key] = value;
+    if (value === undefined) continue;
+    if (value.trim() !== '' || numeric.includes(key)) cleaned[key] = value;
   }
   const result = schema.safeParse(cleaned);
   if (result.success) return result.data;

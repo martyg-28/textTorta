@@ -78,6 +78,7 @@ const SPECS: Readonly<Record<LogFieldKey, Check>> = {
   duration_ms: isNumber(999_999_999),
   timeout_ms: isNumber(999_999_999),
   clock_skew_seconds: isNumber(999_999_999),
+  warn_skew_seconds: isNumber(999_999_999),
   max_skew_seconds: isNumber(999_999_999),
   attempt: isNumber(999_999_999),
   queue: isId,

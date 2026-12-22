@@ -1,4 +1,4 @@
--- SUPERSEDED: the search function and its helpers defined here are replaced by 0020 to 0022 (tiered search:
+-- SUPERSEDED: the search function and its helpers defined here are replaced by 0021 to 0023 (tiered search:
 -- complete prefix matches, best-effort substring matches, `partial`). This file is kept as applied history;
 -- what it says about ranking, tiers and the 10,000 cap describes this version only.
 --
@@ -6,18 +6,18 @@
 -- functions it is built from.
 --
 -- app_contact_search(p_q, p_after, p_limit) is STABLE SECURITY DEFINER, written like the app_* functions of
--- 0005 and 0017:
+-- 0005 and 0018:
 --   * the agency comes from app.agency_id and the caller must be allowed to READ it by internal_actor_access()
 --     ('member': an active member of that agency, or 'system': the explicit read-only system actor, which has
 --     no user and can write nothing). Anyone else, a removed member, a member of another agency, an empty
 --     user id without the marker, gets `forbidden` and no row. No argument names an agency or a user, so
 --     there is nothing to pass to read another agency;
 --   * every statement filters agency_id = <derived agency> AND deleted_at IS NULL itself, because the owner
---     role it runs as is not restricted by the tenant policies (owner_access, 0016);
+--     role it runs as is not restricted by the tenant policies (owner_access, 0017);
 --   * it returns only values derived from the columns tt_app can already read; the search document, which
 --     tt_app cannot read, is never returned;
 --   * it builds no SQL from its input: every statement below is fixed text with parameters.
--- Because it runs as the owner, pg_trgm's LIKE and word_similarity may drive the trigram GIN index of 0016
+-- Because it runs as the owner, pg_trgm's LIKE and word_similarity may drive the trigram GIN index of 0017
 -- (the role tt_app could not use it: those operators are not leakproof).
 --
 -- WHAT A QUERY MEANS (docs/ARCHITECTURE.md section 6):

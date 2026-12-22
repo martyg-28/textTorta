@@ -12,9 +12,8 @@ import {
 import { z } from 'zod';
 import { getApp, trackRequest, type App } from './app';
 import { authenticate, type SessionUser } from './auth';
+import { bodyLimitFor, declaresOversizeBody, isSwallowedChunkedBody } from './body-limit';
 import { HttpError, describeError, errorResponse, unauthenticated } from './errors';
-
-const MAX_BODY_BYTES = 16 * 1024;
 
 export interface RouteContext<P> {
   params: Promise<P>;
@@ -103,9 +102,10 @@ export async function readJson<S extends z.ZodType>(
       code: 'payload_too_large',
       message: 'The request is too large.',
     });
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) throw tooLarge();
-  const text = await readCapped(request, MAX_BODY_BYTES, tooLarge);
+  const limit = bodyLimitFor(new URL(request.url).pathname);
+  if (declaresOversizeBody(request.headers.get('content-length'), limit)) throw tooLarge();
+  const text = await readCapped(request, limit, tooLarge);
+  if (isSwallowedChunkedBody(request.headers.get('transfer-encoding'), text)) throw tooLarge();
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

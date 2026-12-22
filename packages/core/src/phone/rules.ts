@@ -3,7 +3,7 @@ import raw from './rules.json';
 /**
  * The structural rules for a number that cannot be a person's phone: service codes, fictional, premium-rate,
  * toll-free and non-geographic numbers. They live in ONE data file (rules.json), which TypeScript reads
- * here and which is embedded, as generated SQL, in migration 0016 (the table CHECK and the function the
+ * here and which is embedded, as generated SQL, in migration 0017 (the table CHECK and the function the
  * write path calls). A test regenerates the SQL from the file and fails when the migration differs, and a
  * property test runs generated numbers through both and compares the verdicts.
  *
@@ -82,7 +82,7 @@ export const RULE_REASONS: readonly string[] = [...new Set(PHONE_RULES.map((r) =
 const sqlList = (codes: readonly string[]): string => codes.map((c) => `'${c}'`).join(', ');
 
 /**
- * The SQL of `contact_phone_rejection(text)`, generated from the rules. Migration 0016 contains this text
+ * The SQL of `contact_phone_rejection(text)`, generated from the rules. Migration 0017 contains this text
  * verbatim between its BEGIN and END markers; the test `phone-rules: the migration embeds the generated SQL`
  * compares them. Returns the reason a stored E.164 number is refused, or NULL when it is acceptable.
  * Decision order: shape, leading 0 or 1 in the area code, leading 0 or 1 in the exchange, the area-code

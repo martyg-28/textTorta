@@ -1,6 +1,6 @@
 import type { QueryResultRow } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { hashInviteToken, redactPhones } from '@texttorta/core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashInviteToken, readSession, redactPhones } from '@texttorta/core';
 import { seal } from '../../../packages/core/src/auth/sealed';
 import { makeTeam, makeUser, withClient, type Team } from '../../../packages/core/test/helpers';
 import { generateSlug } from '../lib/slug';
@@ -1120,23 +1120,73 @@ describe('3.3 sign-out', () => {
     expect((await me(two.cookie)).status).toBe(200);
   });
 
-  // SEC-03 (fixed, then simplified): sessions are issued on the DATABASE clock and the sign-out cut-off is the
-  // database clock, so the two can never disagree, whatever this server's clock says. Here the web clock runs
-  // 5 s ahead; the session carries the database's time.
-  it('SEC-03: sign-out revokes a session issued on the database clock even when the web clock is ahead', async () => {
+  // SEC-03: the sign-out cut-off is at least the database clock and at least the issue time of the cookie being
+  // ended, capped at 10 minutes ahead of the database clock. A validly sealed cookie issued shortly ahead of the
+  // database clock (a web clock ahead, the database clock stepped back, a legacy cookie) is dead after sign-out.
+  it('SEC-03: sign-out revokes the session even when the web clock is ahead of the database clock', async () => {
     const user = await makeUser(h.db, 'sec-skew');
-    const issuedOn = new Date(await h.db.system.databaseTimeMs());
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.now() + 5_000);
-    try {
-      const skewed = h.cookieFor(user.userId, issuedOn);
-      expect((await me(skewed)).status).toBe(200);
-      const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
-      expect(out.status).toBe(303);
-      // The copy of the cookie held by another device (or an attacker) must be dead now.
-      expect((await me(skewed)).status).toBe(401);
-    } finally {
-      vi.useRealTimers();
-    }
+    const skewed = h.cookieFor(user.userId, new Date(Date.now() + 5_000));
+    expect((await me(skewed)).status).toBe(200);
+    const out = await call(logoutPost, '/api/auth/logout', { method: 'POST', cookie: skewed });
+    expect(out.status).toBe(303);
+    // The copy of the cookie held by another device (or an attacker) must be dead now.
+    expect((await me(skewed)).status).toBe(401);
+  });
+
+  describe('SEC-03: a cookie issued minutes ahead of the database clock', () => {
+    const IDENTITY = { sub: 'sec03-ahead', email: 'sec03.ahead@example.com', emailVerified: true };
+    const userIdOf = (cookie: string): string => {
+      const value = cookie
+        .split('; ')
+        .find((c) => c.startsWith(h.names.session))
+        ?.split('=')[1];
+      const session = readSession(value, [h.sessionSecret], new Date(), 600);
+      expect(session).not.toBeNull();
+      return (session as { userId: string }).userId;
+    };
+    const signOut = (cookie: string): Promise<CallResult> =>
+      call(logoutPost, '/api/auth/logout', { method: 'POST', cookie });
+
+    it('dies on sign-out; an immediate sign-in works and survives; a second cycle works too', async () => {
+      const first = await h.signIn(IDENTITY);
+      const userId = userIdOf(first.cookie);
+      const ahead = h.cookieFor(userId, new Date(Date.now() + 5 * 60_000));
+      expect((await me(ahead)).status).toBe(200);
+      expect((await signOut(ahead)).status).toBe(303);
+      expect((await me(ahead)).status).toBe(401);
+      expect((await me(first.cookie)).status).toBe(401);
+
+      // Right after: the new session is issued past the cut-off (which is ~5 minutes ahead of the database).
+      const second = await h.signIn(IDENTITY);
+      expect((await me(second.cookie)).status).toBe(200);
+      expect((await me(second.cookie)).status).toBe(200);
+
+      // Second cycle.
+      expect((await signOut(second.cookie)).status).toBe(303);
+      expect((await me(second.cookie)).status).toBe(401);
+      const third = await h.signIn(IDENTITY);
+      expect((await me(third.cookie)).status).toBe(200);
+      expect((await me(second.cookie)).status).toBe(401);
+    });
+
+    it('a hostile far-future presented time cannot push the cut-off more than 10 minutes ahead', async () => {
+      const first = await h.signIn({ ...IDENTITY, sub: 'sec03-hostile' });
+      const userId = userIdOf(first.cookie);
+      const before = await h.db.system.databaseTimeMs();
+      for (const hostile of [
+        Date.now() + 86_400_000,
+        1e300,
+        Number.POSITIVE_INFINITY,
+        Number.NaN,
+      ]) {
+        await h.db.system.revokeSessions(userId, hostile);
+      }
+      const after = await h.db.system.databaseTimeMs();
+      const cutoff = (await h.db.system.getUser(userId))?.sessionsValidAfterMs as number;
+      expect(cutoff).toBeGreaterThanOrEqual(before - 1);
+      expect(cutoff).toBeLessThanOrEqual(after + 10 * 60_000);
+      const next = await h.signIn({ ...IDENTITY, sub: 'sec03-hostile' });
+      expect((await me(next.cookie)).status).toBe(200);
+    });
   });
 });

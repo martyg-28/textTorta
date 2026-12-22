@@ -144,7 +144,7 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     const spy = (pool: typeof h.db.app) => {
       const original = pool.query.bind(pool) as (...a: unknown[]) => unknown;
       pool.query = ((...a: unknown[]) => {
-        statements.push(String(a[0]));
+        statements.push(typeof a[0] === 'string' ? a[0] : String((a[0] as { text?: string }).text));
         return original(...a);
       }) as typeof pool.query;
       return () => {
@@ -167,10 +167,9 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     const waitingBefore = h.db.app.waitingCount;
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      for (let i = 0; i < 5; i += 1) {
-        await expect(h.db.ping(30)).rejects.toThrow();
-      }
-      // One probe is queued for a connection, not five.
+      // Five callers inside one flight's lifetime (2 x the timeout): one probe is queued for a connection, not five.
+      const results = await Promise.allSettled(Array.from({ length: 5 }, () => h.db.ping(500)));
+      expect(results.every((r) => r.status === 'rejected')).toBe(true);
       expect(h.db.app.waitingCount - waitingBefore).toBeLessThanOrEqual(1);
     } finally {
       quiet.mockRestore();
@@ -179,28 +178,23 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     await expect(h.db.ping()).resolves.toBeUndefined();
   });
 
-  it('is 503 with a warning that names the skew when the database clock is 5 minutes off', async () => {
+  it('stays ready, with one warning a minute that names the skew, when the clocks are 5 minutes apart', async () => {
     const original = h.app;
     for (const offsetMs of [300_000, -300_000]) {
       resetReadiness();
-      installApp({
-        ...original,
-        db: {
-          ...original.db,
-          system: {
-            ...original.db.system,
-            databaseTimeMs: async () => Date.now() + offsetMs,
-          },
-        },
-      });
+      installApp(withClockOffset(original, offsetMs));
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
         const res = await readyGet();
-        expect([res.status, await readJson(res)]).toEqual([503, { status: 'unavailable' }]);
+        expect([res.status, await readJson(res)]).toEqual([200, { status: 'ready' }]);
         const line = JSON.parse(String(warn.mock.calls[0]?.[0])) as Record<string, unknown>;
         expect(line.msg).toContain('clock');
         expect(Math.abs(Number(line.clock_skew_seconds))).toBeGreaterThan(290);
         expect(Math.abs(Number(line.clock_skew_seconds))).toBeLessThan(310);
+        // Probed again after the one-second cache: still only one warning inside the minute.
+        await new Promise((r) => setTimeout(r, 1_100));
+        expect((await readyGet()).status).toBe(200);
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
         installApp(original);
@@ -210,11 +204,42 @@ describe('GET /api/ready (readiness) and GET /api/health (liveness)', () => {
     expect((await readyGet()).status).toBe(200);
   });
 
+  it('is 503 only when the skew passes 9 minutes (where 10-minute sessions would start to break)', async () => {
+    const original = h.app;
+    for (const [offsetMs, status] of [
+      [8 * 60_000, 200],
+      [-8 * 60_000, 200],
+      [10 * 60_000, 503],
+      [-10 * 60_000, 503],
+    ] as const) {
+      resetReadiness();
+      installApp(withClockOffset(original, offsetMs));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        expect((await readyGet()).status).toBe(status);
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+        installApp(original);
+      }
+    }
+  });
+
   it('needs no session and sets no cookie', async () => {
     const res = await readyGet();
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 });
+
+function withClockOffset(original: App, offsetMs: number): App {
+  return {
+    ...original,
+    db: {
+      ...original.db,
+      system: { ...original.db.system, databaseTimeMs: async () => Date.now() + offsetMs },
+    },
+  };
+}
 
 function envFor(harness: ApiHarness): Record<string, string> {
   return {

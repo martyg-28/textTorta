@@ -591,3 +591,62 @@ describe('K2: the issues vocabulary', () => {
     expect(configIssueCodes([])).toEqual(['configuration could not be loaded']);
   });
 });
+describe('D6: phone numbers in other scripts, separators and zero-width padding', () => {
+  const masked = '***0123';
+  it.each([
+    ['Arabic-Indic digits', '+\u0661\u0664\u0661\u0665\u0665\u0665\u0665\u0660\u0661\u0662\u0663'],
+    [
+      'Extended Arabic-Indic digits',
+      '+\u06F1\u06F4\u06F1\u06F5\u06F5\u06F5\u06F5\u06F0\u06F1\u06F2\u06F3',
+    ],
+    ['Devanagari digits', '+\u0967\u096A\u0967\u096B\u096B\u096B\u096B\u0966\u0967\u0968\u0969'],
+    ['Devanagari with spaces', '\u096A\u0967\u096B \u096B\u096B\u096B \u0966\u0967\u0968\u0969'],
+    ['U+2010 hyphen', '415\u2010555\u20100123'],
+    ['figure dash U+2012', '415\u2012555\u20120123'],
+    ['em dash U+2014', '415\u2014555\u20140123'],
+    ['horizontal bar U+2015', '415\u2015555\u20150123'],
+    ['minus sign U+2212', '415\u2212555\u22120123'],
+    ['zero-width space', '+1415\u200B555\u200B0123'],
+    ['zero-width joiner and BOM', '41\u200D55\uFEFF55\u206001\u200C23'],
+  ])('masks %s', (_label, number) => {
+    const out = redactPhones(`call ${number} now`);
+    expect(out).toBe(`call ${masked} now`);
+    expect(maskPhone(number)).toBe(masked);
+  });
+
+  it('maps digits of every run correctly (0 to 9)', () => {
+    expect(redactPhones('\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669')).toBe(
+      '***6789',
+    );
+    expect(redactPhones('\u0966\u0967\u0968\u0969\u096A\u096B\u096C\u096D\u096E\u096F')).toBe(
+      '***6789',
+    );
+  });
+
+  it('still leaves UUIDs, ISO timestamps, epoch milliseconds and short numbers alone', () => {
+    const id = '123e4567-e89b-12d3-a456-426614174000';
+    expect(redactPhones(`id ${id} at 2026-12-12T10:00:00.123Z t=1765500000000 n=12/12/2026`)).toBe(
+      `id ${id} at 2026-12-12T10:00:00.123Z t=1765500000000 n=12/12/2026`,
+    );
+    expect(redactPhones('\u0661\u0662\u0663\u0664')).toBe('1234');
+  });
+});
+
+describe('N8: the slash is not a phone separator', () => {
+  it.each([
+    ['a slash date with a time', 'at 2026/12/16 10:00 done'],
+    ['a CIDR block', 'allow 192.168.100.200/24 only'],
+    ['a plain IPv4 address', 'from 192.168.100.200 now'],
+    ['a numeric path', 'GET /v1/1234/5678/9012 ok'],
+    ['numeric path segments', 'id 1234/5678/9012'],
+  ])('leaves %s alone', (_label, text) => {
+    expect(redactPhones(text)).toBe(text);
+  });
+
+  it('still masks a number with an adjacent address-like or slash-bearing context', () => {
+    expect(redactPhones('call 415-555-0123/24 now')).toBe('call ***0123/24 now');
+    expect(redactPhones('ip 10.0.0.1 phone +1 415 555 0123')).toBe('ip 10.0.0.1 phone ***0123');
+    // Not an address (octet over 255): still a number shaped like a phone.
+    expect(redactPhones('x 415.555.012.3 y')).toBe('x ***0123 y');
+  });
+});

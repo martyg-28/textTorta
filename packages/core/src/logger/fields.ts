@@ -9,6 +9,8 @@
  * message is scrubbed and cut. Casts, aliases and variables therefore cannot put content in a log line.
  */
 
+import { canonical } from './canonical';
+
 /** Every key a log call may carry. tools/eslint/log-fields.json must list exactly these (a test checks it). */
 export const LOG_FIELD_KEYS = [
   'ts',
@@ -25,6 +27,7 @@ export const LOG_FIELD_KEYS = [
   'duration_ms',
   'timeout_ms',
   'clock_skew_seconds',
+  'warn_skew_seconds',
   'max_skew_seconds',
   'attempt',
   'queue',
@@ -165,6 +168,7 @@ interface LogFieldTypes {
   timeout_ms: number;
   /** Database clock minus this server's clock, in seconds (readiness). */
   clock_skew_seconds: number;
+  warn_skew_seconds: number;
   max_skew_seconds: number;
   attempt: number;
   queue: string;
@@ -203,8 +207,8 @@ export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
 /** Last four digits only: `+14155550123` becomes `***0123`. */
 export function maskPhone(value: string): MaskedPhone {
-  // NFKC first: full-width and other compatibility digits count as the digits they are.
-  value = value.normalize('NFKC');
+  // Canonical first: full-width, other-script and zero-width padded digits count as the digits they are.
+  value = canonical(value);
   if (/^\*{3}\d{4}$/.test(value)) return value as MaskedPhone; // already masked: stay idempotent
   const digits = value.replace(/\D/g, '');
   return (digits.length <= 4 ? '***' : `***${digits.slice(-4)}`) as MaskedPhone;

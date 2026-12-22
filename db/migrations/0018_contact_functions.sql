@@ -1,4 +1,4 @@
--- Contact writes for tt_app. tt_app has no INSERT, UPDATE or DELETE privilege on contacts (0016); these
+-- Contact writes for tt_app. tt_app has no INSERT, UPDATE or DELETE privilege on contacts (0017); these
 -- SECURITY DEFINER functions are the only write path, written like the app_* functions of 0005:
 --   * the agency and the acting user come from app.agency_id and app.user_id, never from arguments;
 --   * the actor must be an ACTIVE owner or admin of that agency, re-read under a share lock on the agency

@@ -22,8 +22,8 @@ export interface SessionUser {
 /**
  * Sessions are issued on the database clock and read on this server's, so the sealed issue time may be ahead of
  * this server's clock by the difference between the two clocks. 10 minutes is far above what NTP leaves and far
- * below anything that matters for an 8-hour session; /api/ready goes 503 long before (at 30 seconds) so that
- * the difference is fixed rather than tolerated. An issue time further ahead than this is refused (see readSession).
+ * below anything that matters for an 8-hour session; /api/ready warns from 30 seconds and goes 503 from 9 minutes, so
+ * that a difference close to this limit is fixed rather than tolerated. An issue time further ahead than this is refused (see readSession).
  */
 export const SESSION_ISSUE_SKEW_SECONDS = 10 * 60;
 

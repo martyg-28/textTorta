@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { USERS } from '../support/users';
@@ -264,5 +265,45 @@ test.describe('3.9 and 3.14: the unused image optimizer endpoint', () => {
     const lines = output.split('\n');
     // No line of the log may be exactly what the client supplied.
     expect(lines.filter((line) => line === forged)).toEqual([]);
+  });
+});
+
+test.describe('D4: a body over the 32 KiB the framework buffers is 413, not 400', () => {
+  test('declared (Content-Length) and chunked bodies past the limit answer 413 payload_too_large', async ({
+    page,
+  }) => {
+    await signIn(page, USERS.authUser);
+    const body = JSON.stringify({ name: 'x'.repeat(40_000) });
+    const declared = await page.request.post('/api/agencies', {
+      headers: { 'Content-Type': 'application/json' },
+      data: body,
+    });
+    expect([declared.status(), (await declared.json()).error.code]).toEqual([
+      413,
+      'payload_too_large',
+    ]);
+
+    // The same body without a Content-Length (Transfer-Encoding: chunked), as an authenticated session.
+    const { base } = stackInfo();
+    const cookie = (await page.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+    const chunked = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = http.request(
+        `${base}/api/agencies`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie },
+        },
+        (res) => {
+          let text = '';
+          res.on('data', (d: Buffer) => (text += d.toString()));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+        },
+      );
+      req.on('error', reject);
+      req.write(body.slice(0, 20_000));
+      req.end(body.slice(20_000));
+    });
+    expect(chunked.status).toBe(413);
+    expect(JSON.parse(chunked.text).error.code).toBe('payload_too_large');
   });
 });

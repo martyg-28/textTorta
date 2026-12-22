@@ -1,6 +1,7 @@
 import { can, isDomainError, listMembers, listPendingInvites, type Role } from '@texttorta/core';
 import { forbidden, redirect } from 'next/navigation';
 import { Shell } from '../_components/Shell';
+import { withInFlight } from '../../lib/app';
 import { getViewer } from '../../lib/viewer';
 import { InviteForm } from './InviteForm';
 import { MemberControls } from './MemberControls';
@@ -37,7 +38,7 @@ export default async function TeamPage() {
   if (viewer.active === null && !viewer.lostAccess && viewer.memberships.length === 0) {
     redirect('/onboarding');
   }
-  const team = await loadTeam(viewer);
+  const team = await withInFlight(() => loadTeam(viewer));
   if (viewer.active === null || team === null) forbidden();
   const { active } = viewer;
   const { members, invites } = team;

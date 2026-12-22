@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Writable } from 'node:stream';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeAgency } from '../../../packages/core/test/helpers';
+import { useRefusalLogDestination } from '../lib/methods';
 import { call, errorOf, startHarness, type ApiHarness } from './harness';
 import * as agencies from '../app/api/agencies/route';
 import * as agency from '../app/api/agencies/[agencyId]/route';
@@ -100,6 +102,27 @@ const ROUTES: RouteCase[] = [
   },
 ];
 
+/** Route the 405 log lines to memory for the rest of the test. */
+function captureRefusals(): { lines: () => Record<string, unknown>[] } {
+  const chunks: string[] = [];
+  useRefusalLogDestination(
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        chunks.push(chunk.toString());
+        done();
+      },
+    }),
+  );
+  return {
+    lines: () =>
+      chunks
+        .join('')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => JSON.parse(l) as Record<string, unknown>),
+  };
+}
+
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 let h: ApiHarness;
@@ -141,7 +164,7 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
 
     for (const method of METHODS.filter((m) => !r.supported.includes(m))) {
       it(`${method} ${r.route} is 405 method_not_allowed with Allow, a request id and a log line`, async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const out = captureRefusals();
         let res: Awaited<ReturnType<typeof call>>;
         let lines: Record<string, unknown>[];
         try {
@@ -149,9 +172,9 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
             method,
             params: { agencyId: ID, userId: ID, inviteId: ID },
           });
-          lines = warn.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>);
+          lines = out.lines();
         } finally {
-          warn.mockRestore();
+          useRefusalLogDestination(undefined);
         }
         expect(res.status).toBe(405);
         expect(errorOf(res).code).toBe('method_not_allowed');
@@ -190,10 +213,61 @@ describe('P1-11: a wrong method on an API route is a JSON 405', () => {
     const x = await makeAgency(h.db, 'methods');
     const ok = await call(me.GET, '/api/me', { cookie: h.cookieFor(x.owner.userId) });
     expect(ok.status).toBe(200);
+    captureRefusals();
     const wrong = await call(me.POST, '/api/me', {
       method: 'POST',
       origin: 'https://evil.example',
     });
+    useRefusalLogDestination(undefined);
     expect(wrong.status).toBe(405);
+  });
+});
+
+describe('N9: 405 lines go through the structured logger', () => {
+  const refuse = async (): Promise<void> => {
+    await call(me.POST, '/api/me', { method: 'POST' });
+  };
+
+  afterAll(() => {
+    useRefusalLogDestination(undefined);
+    delete process.env.LOG_LEVEL;
+  });
+
+  it('has the same shape as other lines (level label, ts, msg, request id) and not the console', async () => {
+    delete process.env.LOG_LEVEL;
+    const out = captureRefusals();
+    await refuse();
+    const [line] = out.lines();
+    expect(line).toMatchObject({
+      level: 'warn',
+      msg: 'request refused',
+      route: '/api/me',
+      method: 'POST',
+      status: 405,
+      error_code: 'method_not_allowed',
+    });
+    expect(line?.ts).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(line?.request_id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('honours LOG_LEVEL: silent at error, written at warn and debug', async () => {
+    for (const [level, expected] of [
+      ['error', 0],
+      ['fatal', 0],
+      ['warn', 1],
+      ['debug', 1],
+      ['nonsense', 1],
+    ] as const) {
+      process.env.LOG_LEVEL = level;
+      const out = captureRefusals();
+      await refuse();
+      expect(out.lines(), level).toHaveLength(expected);
+    }
+  });
+
+  it('does not import the application or the database layer', async () => {
+    const source = readFileSync(path.resolve(import.meta.dirname, '../lib/methods.ts'), 'utf8');
+    const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+    expect(imports.sort()).toEqual(['@texttorta/core/logger', 'node:crypto', 'pino']);
   });
 });

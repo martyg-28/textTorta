@@ -9,12 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Contacts (issue #8, M2a). Migrations `0016` and `0017`: the `contacts` table with forced row-level security and
+- Contacts (issue #8, M2a). Migrations `0017` and `0018`: the `contacts` table with forced row-level security and
   the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
   The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
   `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
   `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
-  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migrations `0018` to `0022`) is the
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migrations `0019` to `0023`) is the
   `SECURITY DEFINER` function `app_contact_search`: phone, name, company and email matches that START with the query are
   complete and served by btree indexes led by the agency; matches inside a word are best effort under a fixed budget of
   2,000 candidates from a per-agency key index, and the answer says `partial` when that was not everything. Case and
@@ -25,6 +25,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
 - `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
+- Deferred (not done in the audit hardening round): hard shutdown deadline for stalled request bodies and queued
+  connection waiters; refusing percent-encoded control characters in production database URLs; deploy-order text
+  naming every migration (always run `npm run db:migrate` before deploying the code that ships with it).
+- The 405 log lines go through the structured logger (same JSON shape, redaction and `LOG_LEVEL` handling as other
+  lines) instead of `console.warn`, using a standalone `@texttorta/core/logger` entry point that imports neither
+  the application nor the database layer.
+- Log redaction no longer treats `/` as a phone separator, so slash dates with times, CIDR blocks and numeric paths
+  are not masked; a dotted IPv4 address (with or without a `/prefix`) is left alone too. Phone numbers written with
+  dashes, dots, spaces, brackets and the Unicode dash characters are still masked.
+- The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) refuse a database host that is not
+  loopback while `TT_ENV` is unset, unless the URL passes the production TLS rule or `TT_ENV` is set explicitly to
+  `development` or `test`.
+- Request body limits are a per-path-prefix map (`apps/web/lib/body-limit.ts`, longest prefix wins, 16 KiB default
+  for JSON API routes) read by both the proxy and `readJson`; no behaviour change for existing routes.
+- The stale-build fingerprint hashes the files `git ls-files -co --exclude-standard` lists (tracked, and untracked but
+  not ignored) under the hashed directories, so a new source file counts before `git add`; if git fails, one line
+  says the fallback walk is in use.
+- Clock-skew gate: `/api/ready` logs a warning (at most once a minute) from 30 s of difference between the database
+  and web clocks and answers 503 only past 9 minutes, close to the 10-minute session allowance.
+- Server-rendered pages are counted as in flight for their data access (`getViewer`, the team page reads, the
+  invite lookup), so a SIGTERM during a render does not close the database pools between its queries.
+- Readiness probes have a bound of their own: the probe's queries carry a client-side `query_timeout` equal to the
+  readiness timeout and a probe flight older than twice that is abandoned, so a `select 1` on a black-holed
+  connection no longer pins `/api/ready` at 503 for up to about 15 minutes. Both pools also get a client-side
+  `query_timeout` (statement timeout + 10 s) and TCP keepalive.
+- Sign-out kills a validly sealed cookie whose issue time is ahead of the database clock, without a sign-in loop
+  (migration `0016`, forward-only): the cut-off is the later of the old cut-off, the database clock and the
+  presented issue time capped at the database clock plus 10 minutes (NULL, NaN, infinite, negative or huge values
+  are ignored), and new sessions are issued at the database clock or one millisecond past the cut-off
+  (`system_session_issue_time_ms`). Caveat in `docs/ARCHITECTURE.md`.
 - Release audit hardening (audit IDs in brackets). `GET /api/ready` checks both database pools and the role
   posture and answers 503 with `Retry-After` when the database is not usable (QA-04, P1-17). `DB_POOL_MAX` and
   `DB_POOL_MAX_SYSTEM` size the two pools (ARC-02). Every API route answers other methods with a JSON 405 and an
@@ -178,13 +208,13 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
 
 ### Fixed
 
-- Contact search, tiered (migrations `0020` to `0022`). The search of the fix round below missed its budget on skewed
+- Contact search, tiered (migrations `0021` to `0023`). The search of the fix round below missed its budget on skewed
   data and was not bounded (up to 600 ms for a term in 100,000 rows; 50 concurrent broad searches over 6 s). It is
   replaced: exact and prefix matches are complete, substring matches are best effort within 2,000 candidates, and the
   response has `partial` instead of `truncated` (the notice reads "Showing the best matches. Narrow your search to see
   more."). Also: the flags come from the function's own columns, not from the first contact; indexes are built with
   `CREATE INDEX CONCURRENTLY` (the migration runner now runs a no-transaction file one `-- migrate:statement` part at a
-  time) and the switch holds `ACCESS EXCLUSIVE` for about 0.1 s on 206,000 contacts, where `0019` rewrote the table for
+  time) and the switch holds `ACCESS EXCLUSIVE` for about 0.1 s on 206,000 contacts, where `0020` rewrote the table for
   about 35 s; the generated search columns, the trigram index and two redundant btrees are dropped; the fold helpers are
   inlinable (no `SET` clause) and every prefix comparison and index is `COLLATE "C"`; `too_many_terms` counts distinct
   words; apostrophes are dropped by the fold, so "obrien" finds "O'Brien"; full-width digits are a phone search;
@@ -193,7 +223,7 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
   characters; the contacts routes answer other methods with the JSON 405. Breaking for API clients: `contacts`,
   `hasMore`, `nextCursor`, `truncated` become `items`, `next_cursor`, `partial`.
 
-- Fix round (F1-F8). Migration `0019` (its search design is replaced by the entry above): the text search no longer ranks every match before the cap (the CI timing failure,
+- Fix round (F1-F8). Migration `0020` (its search design is replaced by the entry above): the text search no longer ranks every match before the cap (the CI timing failure,
   214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
   recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
   `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed
@@ -202,6 +232,18 @@ error)` replaces passing an `Error`. The old pino argument order, printf formatt
   logger emits one `dropped_fields` per line and replaces a message that holds an `@` or 7 digits with `message_redacted`.
   `texttorta/no-console` and `texttorta/no-raw-output` also catch `globalThis.console`, aliases of `process` and
   `import { stdout } from 'node:process'`. New oracle test comparing the paged search with a brute-force query.
+- Audit fix round (D1 to D9). With a database that accepts connections and never answers, `/api/ready` answers 503
+  within its 2 s budget even on the first request (the application is built inside the budget), and an API route
+  answers 503 `service_unavailable` with `Retry-After` instead of a 500; a failed start is not kept. The
+  `readiness check failed` and `sign-in failed` log lines carry `request_id`. `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM`
+  and `DB_CONNECTION_TIMEOUT_MS` accept plain decimal integers only (an empty, blank, padded, exponent or hex value
+  is refused when the variable is set), and a whitespace-only required variable is reported as missing. Action pin
+  comments in `.github/workflows/ci.yml` name the exact version (`# v4.4.0`). `system_revoke_sessions` is tested with
+  NaN, infinite, huge and NULL arguments (migration `0015` already ignores the argument). A body over 16 KiB (a
+  declared `Content-Length`, or a chunked body past Next.js's 32 KiB buffer) is a 413 `payload_too_large`, not a
+  400; the slow-trickle limit is documented as a load balancer duty. Phone redaction also reads Arabic-Indic and
+  Devanagari (any Unicode decimal) digits, U+2010 to U+2015, U+2212 and `/` as separators, and ignores zero-width
+  characters.
 - Landing page `?error=` handling: only the four known sign-in error codes produce a message. `__proto__`,
   `constructor`, `toString`, `hasOwnProperty` and repeated `?error=a&error=b` no longer return a 500 or an empty alert
   (own-property lookup instead of the prototype chain).
