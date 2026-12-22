@@ -25,10 +25,11 @@ export function Shell({ viewer, children }: { viewer: Viewer; children: ReactNod
           TextTorta
         </a>
         {active === null ? null : (
-          <nav aria-label="Main" className="tools">
+          <nav aria-label="Main" className="nav">
             <a href="/inbox">Inbox</a>
             <a href="/numbers">Numbers</a>
             <a href="/team">Team</a>
+            <a href="/contacts">Contacts</a>
           </nav>
         )}
         <div className="tools">

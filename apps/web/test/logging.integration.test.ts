@@ -3,6 +3,8 @@ import { makeTeam, makeUser } from '../../../packages/core/test/helpers';
 import { call, startHarness, type ApiHarness } from './harness';
 import { POST as invitesPost } from '../app/api/agencies/[agencyId]/invites/route';
 import { GET as membersGet } from '../app/api/agencies/[agencyId]/members/route';
+import { POST as contactsPost } from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as contactsSearch } from '../app/api/agencies/[agencyId]/contacts/search/route';
 import { GET as meGet } from '../app/api/me/route';
 import { POST as acceptPost } from '../app/api/invites/accept/route';
 
@@ -103,5 +105,57 @@ describe('structured request logging', () => {
         expect.arrayContaining(['level', 'msg', 'request_id', 'route', 'status', 'ts']),
       );
     }
+  });
+
+  it('never logs a contact phone number, email address or name, on success or on failure', async () => {
+    const x = await makeTeam(h.db, h.t.ownerUrl, 'log-contact');
+    h.logs.length = 0;
+    const cookie = h.cookieFor(x.owner.userId);
+    const params = { agencyId: x.agencyId };
+    const body = {
+      phone: '(415) 555-0177',
+      firstName: 'Zebulon',
+      lastName: 'Quillfeather',
+      email: 'zebulon.q@contact-log.example',
+      company: 'Quillfeather Holdings',
+    };
+    const path = `/api/agencies/${x.agencyId}/contacts`;
+    const ok = await call(contactsPost, path, { method: 'POST', cookie, params, body });
+    const dup = await call(contactsPost, path, { method: 'POST', cookie, params, body });
+    const bad = await call(contactsPost, path, {
+      method: 'POST',
+      cookie,
+      params,
+      body: { ...body, phone: '415-555-01' },
+    });
+    const found = await call(contactsSearch, `${path}/search`, {
+      method: 'POST',
+      cookie,
+      params,
+      body: { q: 'quillf' },
+    });
+    const phoneSearch = await call(contactsSearch, `${path}/search`, {
+      method: 'POST',
+      cookie,
+      params,
+      body: { q: '415-555-0177' },
+    });
+    expect([ok.status, dup.status, bad.status, found.status, phoneSearch.status]).toEqual([
+      201, 409, 400, 200, 200,
+    ]);
+    const text = JSON.stringify(h.logs);
+    for (const secret of [
+      '4155550177',
+      '555-0177',
+      'Zebulon',
+      'Quillfeather',
+      'zebulon.q',
+      'contact-log.example',
+      'quillf',
+    ]) {
+      expect(text, secret).not.toContain(secret);
+    }
+    expect(h.logs.map((l) => l.status)).toEqual([201, 409, 400, 200, 200]);
+    expect(h.logs[1]).toMatchObject({ error_code: 'contact_exists', level: 'warn' });
   });
 });

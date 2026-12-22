@@ -13,6 +13,7 @@ const EXPECTED: Record<Action, Record<Role, boolean>> = {
   'number.provision': { owner: true, admin: true, agent: false },
   'contact.import': { owner: true, admin: true, agent: false },
   'contact.read': { owner: true, admin: true, agent: true },
+  'contact.write': { owner: true, admin: true, agent: false },
   'conversation.reply': { owner: true, admin: true, agent: true },
   'conversation.assign': { owner: true, admin: true, agent: false },
   'conversation.assign_self': { owner: true, admin: true, agent: true },

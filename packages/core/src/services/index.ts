@@ -227,3 +227,4 @@ export async function listPendingInvites(db: Database, actor: Actor): Promise<In
     return invites.listPending(client, agencyId);
   });
 }
+export * from './contacts';

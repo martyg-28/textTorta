@@ -1,4 +1,4 @@
-import { listNumbers, normalizePhone, orderNumber } from '@texttorta/core';
+import { listNumbers, normalizeRecipient, orderNumber } from '@texttorta/core';
 import { messagingNotConfigured } from '../../../../../lib/errors';
 import {
   agencyIdParam,
@@ -34,7 +34,7 @@ export const POST = authedRoute<Params>(
     bindAgency(agencyId);
     const actor = { userId: user.userId, agencyId };
     const { number } = await readJson(request, orderNumberSchema);
-    const ordered = await orderNumber(app.db, actor, app.messaging, normalizePhone(number));
+    const ordered = await orderNumber(app.db, actor, app.messaging, normalizeRecipient(number));
     if (ordered === null) throw messagingNotConfigured();
     return json({ number: ordered }, { status: 201 });
   },

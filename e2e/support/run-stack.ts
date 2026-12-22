@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { logFailure } from '../../packages/core/src/logger/logging';
 import {
   BUILD_STAMP,
   sourceFingerprint,
@@ -123,6 +124,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  logFailure('e2e stack failed to start', error);
   process.exit(1);
 });

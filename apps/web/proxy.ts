@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { securityHeaders } from '@texttorta/core/auth';
+import { logLine } from '@texttorta/core/logging';
 import { bodyLimitFor, declaresOversizeBody } from './lib/body-limit';
 import { pathProblem } from './lib/path-check';
 
@@ -29,18 +30,14 @@ function refusePath(
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('X-Request-Id', requestId);
-  console.warn(
-    JSON.stringify({
-      level: 'warn',
-      ts: new Date().toISOString(),
-      request_id: requestId,
-      method: request.method,
-      route: '(malformed path)',
-      status: 400,
-      error_code: problem,
-      msg: 'request refused',
-    }),
-  );
+  logLine('warn', 'request refused', {
+    ts: new Date().toISOString(),
+    request_id: requestId,
+    method: request.method,
+    route: '/malformed',
+    status: 400,
+    error_code: problem,
+  });
   return response;
 }
 
@@ -60,18 +57,14 @@ function refuseBody(request: NextRequest, headers: Record<string, string>): Next
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('X-Request-Id', requestId);
-  console.warn(
-    JSON.stringify({
-      level: 'warn',
-      ts: new Date().toISOString(),
-      request_id: requestId,
-      method: request.method,
-      route: '(declared body too large)',
-      status: 413,
-      error_code: 'payload_too_large',
-      msg: 'request refused',
-    }),
-  );
+  logLine('warn', 'request refused', {
+    ts: new Date().toISOString(),
+    request_id: requestId,
+    method: request.method,
+    route: '/declared-body-too-large',
+    status: 413,
+    error_code: 'payload_too_large',
+  });
   return response;
 }
 

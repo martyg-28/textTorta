@@ -125,18 +125,14 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
         t.appUrl,
         x.agencyId,
         async (c) => {
-          const ok = await tryQuery(
-            c,
-            "select app_audit_append('conversation.replied', $1::jsonb)",
-            [JSON.stringify({ n: 1 })],
-          );
+          const ok = await tryQuery(c, "select app_audit_append('note.added', $1::jsonb)", [
+            JSON.stringify({ n: 1 }),
+          ]);
           expect(ok.ok).toBe(true);
           const rows = await c.query<{ actor_user_id: string; action: string }>(
-            "select actor_user_id, action from audit_log where action = 'conversation.replied'",
+            "select actor_user_id, action from audit_log where action = 'note.added'",
           );
-          expect(rows.rows).toEqual([
-            { actor_user_id: x.agent.userId, action: 'conversation.replied' },
-          ]);
+          expect(rows.rows).toEqual([{ actor_user_id: x.agent.userId, action: 'note.added' }]);
           for (const action of [
             'member.role_changed',
             'invite.created',
@@ -176,12 +172,16 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
             where n.nspname = 'public' and p.proname like 'app\\_%' order by 1`,
         ),
       );
-      expect(rows.rowCount).toBe(14);
-      // The only uuid arguments name a target member, invite, number or conversation of the current agency;
+      expect(rows.rowCount).toBe(18);
+      // The only uuid arguments name a target member, invite, number, conversation or contact of the current agency;
       // nothing names an agency or an actor.
       expect(rows.rows.map((r) => r.args)).toEqual([
         "p_action text, p_detail jsonb DEFAULT '{}'::jsonb",
         'p_target_user_id uuid, p_role text',
+        'p_phone text, p_first_name text, p_last_name text, p_email text, p_company text, p_region text, p_source text',
+        'p_contact_id uuid',
+        'p_q text, p_after jsonb, p_limit integer',
+        'p_contact_id uuid, p_changes jsonb',
         'p_conversation_id uuid, p_assignee_user_id uuid',
         'p_conversation_id uuid',
         'p_email text, p_role text, p_token_hash bytea, p_ttl_days integer',
@@ -289,7 +289,7 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
         ['select app_change_member_role($1, $2)', [x.agent.userId, 'admin']],
         ['select app_remove_member($1)', [x.agent.userId]],
         ['select app_rename_agency($1)', ['x']],
-        ['select app_audit_append($1)', ['conversation.replied']],
+        ['select app_audit_append($1)', ['note.added']],
         ['select app_revoke_invite($1)', ['00000000-0000-4000-8000-0000000000bb']],
       ] as const) {
         expect(await asApp(x.agencyId, x.admin.userId, sql, [...values]), sql).toMatchObject(
@@ -307,7 +307,7 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
         ['select app_change_member_role($1, $2)', [x.agent.userId, 'admin']],
         ['select app_remove_member($1)', [x.agent.userId]],
         ['select app_rename_agency($1)', ['x']],
-        ['select app_audit_append($1)', ['conversation.replied']],
+        ['select app_audit_append($1)', ['note.added']],
       ] as const) {
         expect(await asApp(x.agencyId, other.owner.userId, sql, [...values]), sql).toMatchObject(
           FORBIDDEN,
@@ -336,7 +336,7 @@ describe('D1: tt_app cannot escalate from hand-written SQL', () => {
         ['select app_change_member_role($1, $2)', [x.agent.userId, 'admin']],
         ['select app_remove_member($1)', [x.agent.userId]],
         ['select app_rename_agency($1)', ['x']],
-        ['select app_audit_append($1)', ['conversation.replied']],
+        ['select app_audit_append($1)', ['note.added']],
       ];
       for (const [sql, values] of calls) {
         // withTenantNoActor sets an empty app.user_id and the explicit system marker.

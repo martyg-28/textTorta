@@ -36,11 +36,11 @@ test.describe('landing page', () => {
     await page.goto('/');
     await expect(
       page.getByText(
-        'Sending, screening and the shared inbox are still in development. Live messaging is off.',
+        'The shared inbox is built; live sending is pending provider approval. List upload, screening and campaigns are still in development. Live messaging is off.',
       ),
     ).toBeVisible();
     await expect(page.getByText('How it will work — in development')).toBeVisible();
-    await expect(page.getByText('Planned — in development')).toBeVisible();
+    await expect(page.getByText('Planned — not priced yet')).toBeVisible();
     await expect(page.getByText('Pricing is not set.')).toBeVisible();
     const text = await page.locator('main').innerText();
     expect(text).not.toContain('$');

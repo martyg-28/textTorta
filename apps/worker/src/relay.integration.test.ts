@@ -31,6 +31,7 @@ describe('worker outbox relay', () => {
       DB_CONNECTION_TIMEOUT_MS: 5_000,
       DB_POOL_MAX: 2,
       DB_POOL_MAX_SYSTEM: 2,
+      SEARCH_STATEMENT_TIMEOUT_MS: 2_000,
     };
     const provider = new SandboxProvider('test');
     const messaging: Messaging = { provider, liveSendingEnabled: true, webhookKey: null };
@@ -65,7 +66,11 @@ describe('worker outbox relay', () => {
     } finally {
       await db.close();
     }
-    const logger = createLogger({ level: 'info', destination: { write: () => undefined } });
+    const lines: string[] = [];
+    const logger = createLogger({
+      level: 'info',
+      destination: { write: (line: string) => void lines.push(line) },
+    });
     const relay = startRelay(config, provider, true, logger, 20);
     try {
       await vi.waitFor(
@@ -77,5 +82,12 @@ describe('worker outbox relay', () => {
     } finally {
       await relay.stop();
     }
+    const relayed = lines.find((line) => line.includes('outbox relayed'));
+    expect(JSON.parse(relayed ?? '{}')).toMatchObject({
+      claimed_count: 1,
+      sent_count: 1,
+      failed_count: 0,
+    });
+    expect(relayed).not.toContain('dropped_fields');
   });
 });

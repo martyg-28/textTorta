@@ -30,6 +30,9 @@ import * as usage from '../app/api/agencies/[agencyId]/usage/route';
 import * as messaging from '../app/api/agencies/[agencyId]/messaging/route';
 import * as inboxEvents from '../app/api/agencies/[agencyId]/inbox/events/route';
 import * as telnyxWebhook from '../app/api/webhooks/telnyx/route';
+import * as contactsRoute from '../app/api/agencies/[agencyId]/contacts/route';
+import * as contactsSearch from '../app/api/agencies/[agencyId]/contacts/search/route';
+import * as contactRoute from '../app/api/agencies/[agencyId]/contacts/[contactId]/route';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 
@@ -71,6 +74,24 @@ const ROUTES: RouteCase[] = [
     path: `/api/agencies/${ID}/invites/${ID}`,
     route: '/api/agencies/:agencyId/invites/:inviteId',
     supported: ['DELETE'],
+  },
+  {
+    module: contactsRoute,
+    path: `/api/agencies/${ID}/contacts`,
+    route: '/api/agencies/:agencyId/contacts',
+    supported: ['GET', 'POST'],
+  },
+  {
+    module: contactsSearch,
+    path: `/api/agencies/${ID}/contacts/search`,
+    route: '/api/agencies/:agencyId/contacts/search',
+    supported: ['POST'],
+  },
+  {
+    module: contactRoute,
+    path: `/api/agencies/${ID}/contacts/${ID}`,
+    route: '/api/agencies/:agencyId/contacts/:contactId',
+    supported: ['GET', 'PATCH', 'DELETE'],
   },
   { module: logout, path: '/api/auth/logout', route: '/api/auth/logout', supported: ['POST'] },
   { module: callback, path: '/api/auth/callback', route: '/api/auth/callback', supported: ['GET'] },

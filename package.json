@@ -8,7 +8,8 @@
   },
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "infra"
   ],
   "scripts": {
     "format": "prettier --write .",
@@ -16,6 +17,7 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces --if-present",
     "test": "vitest run --project unit --project integration",
+    "test:lint-rules": "vitest run --project unit tools packages/core/src/logger/allowlist.test.ts",
     "test:unit": "vitest run --project unit",
     "test:build": "vitest run --project build",
     "test:integration": "vitest run --project integration",

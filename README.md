@@ -9,10 +9,12 @@ Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md). Honest per-requirement status:
 [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md).
 
 **Status.** Built: OIDC sign-in, sealed sessions, agency registration, invites and role enforcement on
-PostgreSQL with row-level security, a JSON API, and a messaging core (number ordering, two-way inbox, opt-out
-handling, outbox relayed by the worker, usage ledger). The Telnyx adapter is implemented, not verified against the
-live API - blocked on account/API key and 10DLC brand/campaign approval. Not built: contact upload, screening,
-campaigns, billing, invite email delivery, and any infrastructure code.
+PostgreSQL with row-level security, a JSON API, contacts (manual add, search) and a messaging core (number
+ordering, two-way inbox, opt-out handling, outbox relayed by the worker, usage ledger). The Telnyx adapter is
+implemented, not verified against the live API - blocked on account/API key and 10DLC brand/campaign approval. Not
+built: contact upload, screening, campaigns, billing, invite email delivery. Infrastructure code (AWS CDK) is
+implemented and synthesised, not deployed: it is blocked on an AWS account (see
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)).
 Live messaging is off. The repository carries no release-ready product.
 
 ## Layout
@@ -25,7 +27,7 @@ packages/core       Config validation, OIDC and session handling, database pools
                     RBAC, domain services, logger, migration runner, test helpers
 db/migrations       Numbered, forward-only SQL migrations
 e2e                 Playwright tests, the test-only OIDC provider and the e2e stack
-infra               Placeholder only: no infrastructure code exists yet
+infra               AWS CDK app, Dockerfiles and deploy scripts (docs/DEPLOYMENT.md); not deployed
 legacy              v0.5 Python pilot, reference only
 ```
 
@@ -124,7 +126,7 @@ TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://..
 
 `apps/web` needs `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_REDIRECT_URI`, `SESSION_SECRET` (at least 32 bytes, no
 default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `AUTH_LOGOUT_URL` (the Cognito hosted-UI logout endpoint),
-`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` are optional. Generate the session secret
+`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM` and `SEARCH_STATEMENT_TIMEOUT_MS` (milliseconds, default 2000) are optional. Generate the session secret
 with `openssl rand -base64 48` (at least 32 bytes after decoding, or at least 43 characters; with at least 16
 different characters and no short repeated pattern). A production build refuses a non-Cognito issuer unless `TT_ENV=test`, `TT_ALLOW_TEST_ISSUER=1` and a
 loopback issuer (the e2e stack only; it logs a warning at every start). Inviting never creates an account at the identity provider:

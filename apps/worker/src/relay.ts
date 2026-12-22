@@ -1,5 +1,6 @@
 import {
   createDatabase,
+  logError,
   relayOutbox,
   type Database,
   type Logger,
@@ -36,13 +37,16 @@ export function startRelay(
     try {
       db ??= await createDatabase(config, { max: 2, maxSystem: 4 });
       const result = await relayOutbox(db, provider, { liveSendingEnabled, batch: BATCH });
-      if (result.claimed > 0) logger.info({ ...result }, 'outbox relayed');
+      if (result.claimed > 0) {
+        logger.info('outbox relayed', {
+          claimed_count: result.claimed,
+          sent_count: result.sent,
+          failed_count: result.failed,
+        });
+      }
       more = result.claimed === BATCH;
     } catch (error) {
-      logger.error(
-        { error_kind: error instanceof Error ? error.name : 'unknown' },
-        'outbox relay failed',
-      );
+      logError(logger, 'outbox relay failed', error);
     }
     if (!stopped) schedule(more ? 0 : intervalMs);
   };

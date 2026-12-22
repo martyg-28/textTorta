@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { logLine } from '../packages/core/src/logger/line';
 
 /**
  * A hash of everything the production build of apps/web is made from: the web app's sources, the core package's
@@ -82,7 +83,11 @@ async function gitInputs(
 /** sha256 over the relative path and the bytes of every input file, in a fixed order. */
 export async function sourceFingerprint(
   repoRoot: string,
-  log: (line: string) => void = (line) => console.warn(line),
+  notice: (line: string) => void = () =>
+    logLine(
+      'warn',
+      'source fingerprint: git is unavailable; hashing every file under the source roots',
+    ),
 ): Promise<string> {
   const hash = createHash('sha256');
   let inputs: string[];
@@ -90,7 +95,9 @@ export async function sourceFingerprint(
   if (listed.files !== null) {
     inputs = listed.files.map((f) => path.join(repoRoot, f));
   } else {
-    log(`source fingerprint: ${listed.reason}; hashing every file under the source roots instead`);
+    notice(
+      `source fingerprint: ${listed.reason}; hashing every file under the source roots instead`,
+    );
     inputs = FILES.map((f) => path.join(repoRoot, f));
     for (const root of ROOTS) {
       for await (const file of walk(path.join(repoRoot, root))) inputs.push(file);

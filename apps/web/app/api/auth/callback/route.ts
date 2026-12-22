@@ -49,7 +49,7 @@ export const GET = publicRoute(
       });
     } catch (error) {
       if (isAuthError(error)) {
-        log.warn({ request_id: requestId, auth_error: error.code }, 'sign-in failed');
+        log.warn('sign-in failed', { request_id: requestId, auth_error: error.code });
         return fail(
           error.code === 'provider_unavailable' ? 'provider_unavailable' : 'signin_failed',
         );

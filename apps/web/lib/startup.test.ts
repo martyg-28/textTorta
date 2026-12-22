@@ -39,7 +39,8 @@ describe('B2: startup refuses invalid configuration', () => {
       DATABASE_URL: 'postgres://tt_app_login:s3cret@127.0.0.1:5432/texttorta',
     });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('DATABASE_URL: invalid (must carry exactly one sslmode=');
+    // The log line names the variable and the rule (the fixed issue vocabulary), never the message or value.
+    expect(r.stderr).toContain('"issues":["DATABASE_URL: invalid (sslmode)"]');
     expect(r.stderr).not.toContain('s3cret');
   });
 

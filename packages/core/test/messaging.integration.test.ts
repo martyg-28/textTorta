@@ -26,7 +26,15 @@ import {
   type ProviderEvent,
 } from '../src';
 import { cleanupTestResources, type TenancyTestDatabase } from '../src/testing';
-import { addMember, makeAgency, makeUser, newTenancyDb, withClient } from './helpers';
+import {
+  addMember,
+  inTxAs,
+  makeAgency,
+  makeUser,
+  newTenancyDb,
+  tryQuery,
+  withClient,
+} from './helpers';
 
 /** The value, which the test requires to exist. */
 function must<T>(value: T | null | undefined): T {
@@ -208,6 +216,37 @@ describe('tenant isolation of messaging data', () => {
     );
     expect(rows).toHaveLength(8);
     expect(rows.filter((r) => !r.ok)).toEqual([]);
+  });
+});
+
+describe('messaging audit actions', () => {
+  it('cannot be appended directly by a member, only written by the database functions', async () => {
+    const { agencyId } = await makeAgency(db, 'audit-reserved');
+    const member = await makeUser(db, 'audit-member');
+    await addMember(t.ownerUrl, agencyId, member.userId, 'agent');
+    await inTxAs(t.appUrl, agencyId, member.userId, async (c) => {
+      for (const action of [
+        'conversation.assigned',
+        'suppression.added',
+        'suppression.removed',
+        'number.order_requested',
+        'number.order_active',
+        'messaging.help_text_changed',
+        'contact.created',
+      ]) {
+        expect(await tryQuery(c, 'select app_audit_append($1)', [action]), action).toMatchObject({
+          ok: false,
+          code: 'TT001',
+          message: 'reserved_audit_action',
+        });
+      }
+    });
+    expect(
+      await sql('select 1 from audit_log where agency_id = $1 and action ~ $2', [
+        agencyId,
+        '^(conversation|suppression|number|messaging|contact)[.]',
+      ]),
+    ).toEqual([]);
   });
 });
 

@@ -1,4 +1,11 @@
-import { createLogger, loadMessaging, loadRuntimeConfig, type Logger } from '@texttorta/core';
+import {
+  createLogger,
+  loadMessaging,
+  loadRuntimeConfig,
+  logError,
+  logFailure,
+  type Logger,
+} from '@texttorta/core';
 import { startRelay } from './relay';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -11,10 +18,10 @@ type Closer = () => Promise<void> | void;
  */
 function createShutdown(logger: Logger, closers: Closer[], timeoutMs: number) {
   let started = false;
-  return async (signal: string): Promise<void> => {
+  return async (signal: 'SIGTERM' | 'SIGINT'): Promise<void> => {
     if (started) return;
     started = true;
-    logger.info({ signal }, 'worker stopping');
+    logger.info('worker stopping', { signal });
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -25,13 +32,13 @@ function createShutdown(logger: Logger, closers: Closer[], timeoutMs: number) {
         timeout,
       ]);
       if (outcome === 'timeout') {
-        logger.error({ timeout_ms: timeoutMs }, 'worker shutdown timed out');
+        logger.error('worker shutdown timed out', { timeout_ms: timeoutMs });
         process.exit(1);
       }
       logger.info('worker stopped');
       process.exit(0);
     } catch (error) {
-      logger.error({ err: error }, 'worker shutdown failed');
+      logError(logger, 'worker shutdown failed', error);
       process.exit(1);
     } finally {
       if (timer) clearTimeout(timer);
@@ -45,10 +52,9 @@ function main(): void {
 
   const messaging = loadMessaging();
   // The web process reads the same variable when it decides whether to queue or hold a message.
-  logger.warn(
-    { live_sending_enabled: messaging.liveSendingEnabled },
-    'LIVE_SENDING_ENABLED must have the same value for web and worker',
-  );
+  logger.warn('LIVE_SENDING_ENABLED must have the same value for web and worker', {
+    live_sending_enabled: messaging.liveSendingEnabled,
+  });
 
   // Keeps the process alive until a signal arrives.
   const keepAlive = setInterval(() => undefined, 60_000);
@@ -62,12 +68,12 @@ function main(): void {
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
   process.once('SIGINT', () => void shutdown('SIGINT'));
   // Logged last: a supervisor (or a test) that signals on seeing this line must find the handlers installed.
-  logger.info({ tt_env: config.TT_ENV }, 'worker started');
+  logger.info('worker started', { tt_env: config.TT_ENV });
 }
 
 try {
   main();
 } catch (error) {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  logFailure('worker failed to start', error);
   process.exit(1);
 }

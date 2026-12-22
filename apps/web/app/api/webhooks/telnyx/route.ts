@@ -64,10 +64,10 @@ export const POST = publicRoute(
       });
     }
     if (outcome === 'unmatched' && event.kind === 'status') {
-      log.warn(
-        { request_id: requestId, provider_message_id: event.providerMessageId },
-        'delivery report matched no message and was ignored',
-      );
+      log.warn('delivery report matched no message and was ignored', {
+        request_id: requestId,
+        provider_message_id: event.providerMessageId,
+      });
       return json({ received: true, outcome: 'ignored' });
     }
     return json({ received: true, outcome });

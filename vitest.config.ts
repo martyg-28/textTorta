@@ -6,11 +6,12 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
-          include: ['{apps,packages,e2e}/**/*.test.ts'],
+          include: ['{apps,packages,e2e,infra}/**/*.test.ts', 'tools/**/*.test.js'],
           exclude: [
             '**/node_modules/**',
             '**/dist/**',
             '**/.next/**',
+            '**/cdk.out/**',
             '**/*.integration.test.ts',
             '**/*.build.test.ts',
           ],
@@ -20,8 +21,8 @@ export default defineConfig({
         test: {
           name: 'integration',
           globalSetup: ['./vitest.global-setup.ts'],
-          include: ['{apps,packages,e2e}/**/*.integration.test.ts'],
-          exclude: ['**/node_modules/**', '**/dist/**', '**/.next/**'],
+          include: ['{apps,packages,e2e,infra}/**/*.integration.test.ts'],
+          exclude: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/cdk.out/**'],
           testTimeout: 30_000,
           hookTimeout: 30_000,
         },

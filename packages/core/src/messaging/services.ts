@@ -86,10 +86,12 @@ const inAgency = <T>(
 ): Promise<T> => db.withTenant(uuid(actor.agencyId), uuid(actor.userId), fn);
 
 /**
+ * Wider than contacts' `normalizePhone` (../phone) on purpose: a STOP or a suppression may come from any
+ * E.164 number, not only a North American one.
  * E.164 from what a person types: punctuation and spaces are dropped, ten digits are read as a US number.
  * Throws invalid_input otherwise.
  */
-export function normalizePhone(value: string): string {
+export function normalizeRecipient(value: string): string {
   const compact = value.replace(/[\s().-]/g, '');
   const e164 = /^[2-9]\d{9}$/.test(compact) ? `+1${compact}` : compact;
   if (!/^\+[1-9]\d{7,14}$/.test(e164)) throw new DomainError('invalid_input');
@@ -363,7 +365,7 @@ export async function listSuppressions(db: Database, actor: Actor): Promise<Supp
 }
 
 export async function addSuppression(db: Database, actor: Actor, phone: string): Promise<string> {
-  const e164 = normalizePhone(phone);
+  const e164 = normalizeRecipient(phone);
   await inAgency(db, actor, async (client) => {
     allow(client, 'conversation.reply');
     await client.query('select app_suppression_add($1)', [e164]);
@@ -372,7 +374,7 @@ export async function addSuppression(db: Database, actor: Actor, phone: string):
 }
 
 export async function removeSuppression(db: Database, actor: Actor, phone: string): Promise<void> {
-  const e164 = normalizePhone(phone);
+  const e164 = normalizeRecipient(phone);
   const removed = await inAgency(db, actor, async (client) => {
     allow(client, 'agency.update');
     const { rows } = await client.query<{ removed: boolean }>(
