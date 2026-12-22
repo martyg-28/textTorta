@@ -18,7 +18,7 @@
  *      base64 signature; the timestamp is Unix seconds; the account's public key is 32 raw bytes in base64.
  *  A7  Event envelope {data:{id, event_type, payload:{id, from:{phone_number}, to:[{phone_number, status}],
  *      text, parts, cost:{amount, currency}, errors:[{code}]}}}; data.id is unique per event and repeated on
- *      redelivery.
+ *      redelivery. data.occurred_at is the event time (ISO 8601).
  *  A8  Event types message.received, message.sent, message.finalized; recipient statuses queued, sending,
  *      sent, delivered, sending_failed, delivery_failed, delivery_unconfirmed.
  *  A9  The actual cost is reported on message.finalized (outbound) and message.received (inbound) as a
@@ -115,6 +115,13 @@ const STATUS: Readonly<Record<string, 'sent' | 'delivered' | 'failed'>> = {
   delivery_unconfirmed: 'sent',
 };
 
+/** An ISO 8601 date-time, or null. */
+function timeOf(value: unknown): Date | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null;
+  const time = new Date(value);
+  return Number.isNaN(time.getTime()) ? null : time;
+}
+
 /** Parse a verified webhook body. Null when it is not a Telnyx event envelope. */
 export function parseTelnyxEvent(rawBody: Buffer): ProviderEvent | null {
   let parsed: unknown;
@@ -155,6 +162,7 @@ export function parseTelnyxEvent(rawBody: Buffer): ProviderEvent | null {
   if (eventType === 'message.sent' || eventType === 'message.finalized') {
     if (providerMessageId === null) return null;
     const reported = str(recipient.status, 40) ?? '';
+    const occurredAt = timeOf(data.occurred_at);
     return {
       kind: 'status',
       eventId,
@@ -165,6 +173,7 @@ export function parseTelnyxEvent(rawBody: Buffer): ProviderEvent | null {
       cost: eventType === 'message.finalized' ? costOf(payload.cost) : null,
       segments,
       errorCode: str(first(payload.errors).code, 100),
+      ...(occurredAt === null ? {} : { occurredAt }),
     };
   }
   return { kind: 'other', eventId, eventType };

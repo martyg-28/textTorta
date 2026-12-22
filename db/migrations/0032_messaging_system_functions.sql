@@ -109,11 +109,14 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        WHEN 'delivered' THEN 3 WHEN 'failed' THEN 3 ELSE 9 END
 $$;
 
--- A delivery report. Outcomes: applied, duplicate, ignored, retry (the event is from one of our numbers but
--- the message id is not recorded yet: the provider should deliver it again; nothing is stored).
+-- A delivery report. Outcomes: applied, duplicate, ignored (not ours), retry (the event is from one of our
+-- numbers but the message id is not recorded yet: the provider should deliver it again), unmatched (the same, but
+-- the event happened more than 10 minutes from now, so it is given up). Nothing is stored for the last two.
+-- p_occurred_at is the provider's event time; null means the time of receipt.
 CREATE FUNCTION system_messaging_ingest_status(
   p_provider text, p_event_id text, p_event_type text, p_provider_message_id text, p_from text,
-  p_status text, p_cost_micros bigint, p_currency text, p_segments integer, p_error_code text)
+  p_status text, p_cost_micros bigint, p_currency text, p_segments integer, p_error_code text,
+  p_occurred_at timestamptz)
 RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -128,7 +131,10 @@ BEGIN
      FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     IF EXISTS (SELECT 1 FROM public.phone_numbers n WHERE n.e164 = p_from AND n.status IN ('pending', 'active')) THEN
-      RETURN 'retry';
+      IF coalesce(p_occurred_at, now()) BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes' THEN
+        RETURN 'retry';
+      END IF;
+      RETURN 'unmatched';
     END IF;
     RETURN 'ignored';
   END IF;
@@ -299,13 +305,13 @@ $$;
 REVOKE ALL ON FUNCTION internal_messaging_record_cost(uuid, uuid, text, text, bigint, text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION internal_messaging_status_rank(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION system_messaging_ingest_inbound(text, text, text, text, text, text, text, bigint, text, integer, boolean, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION system_messaging_ingest_status(text, text, text, text, text, text, bigint, text, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION system_messaging_ingest_status(text, text, text, text, text, text, bigint, text, integer, text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION system_outbox_claim(integer, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION system_outbox_submit(bigint, uuid, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION system_outbox_complete(bigint, uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION system_outbox_fail(bigint, uuid, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION system_messaging_ingest_inbound(text, text, text, text, text, text, text, bigint, text, integer, boolean, text) TO tt_system;
-GRANT EXECUTE ON FUNCTION system_messaging_ingest_status(text, text, text, text, text, text, bigint, text, integer, text) TO tt_system;
+GRANT EXECUTE ON FUNCTION system_messaging_ingest_status(text, text, text, text, text, text, bigint, text, integer, text, timestamptz) TO tt_system;
 GRANT EXECUTE ON FUNCTION system_outbox_claim(integer, integer) TO tt_system;
 GRANT EXECUTE ON FUNCTION system_outbox_submit(bigint, uuid, boolean) TO tt_system;
 GRANT EXECUTE ON FUNCTION system_outbox_complete(bigint, uuid, text, text) TO tt_system;

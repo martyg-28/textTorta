@@ -73,11 +73,13 @@ export function statusEvent(input: {
   eventId?: string;
   cost?: { amount: string; currency: string };
   errorCode?: string;
+  occurredAt?: Date;
 }): string {
   return JSON.stringify({
     data: {
       id: input.eventId ?? randomUUID(),
       event_type: input.eventType ?? 'message.finalized',
+      ...(input.occurredAt === undefined ? {} : { occurred_at: input.occurredAt.toISOString() }),
       payload: {
         id: input.messageId,
         direction: 'outbound',

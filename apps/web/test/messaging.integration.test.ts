@@ -159,6 +159,27 @@ describe('POST /api/webhooks/telnyx', () => {
     expect(res.headers.get('retry-after')).toBe('5');
   });
 
+  it('gives up on a delivery report that stays unmatched, and logs the provider message id', async () => {
+    const report = (messageId: string, ageMinutes: number, from = a.number) =>
+      deliver(
+        statusEvent({
+          messageId,
+          from,
+          to: CONTACT,
+          status: 'delivered',
+          occurredAt: new Date(Date.now() - ageMinutes * 60_000),
+        }),
+      );
+    expect((await report('pm-recent', 9)).status).toBe(503);
+    const late = await report('pm-gone-for-good', 11);
+    expect([late.status, late.json]).toEqual([200, { received: true, outcome: 'ignored' }]);
+    // Not from one of our numbers: ignored without a warning.
+    expect((await report('pm-not-ours', 11, '+13125550199')).status).toBe(200);
+    const warnings = h.logs.filter((line) => JSON.stringify(line).includes('matched no message'));
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings)).toContain('pm-gone-for-good');
+  });
+
   it('never logs a phone number or a message body', () => {
     const text = JSON.stringify(h.logs);
     for (const secret of [CONTACT, a.number, 'first contact', 'forged']) {

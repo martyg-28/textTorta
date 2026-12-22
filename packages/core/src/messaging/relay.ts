@@ -82,7 +82,8 @@ export async function relayOutbox(
   return result;
 }
 
-export type IngestOutcome = 'applied' | 'duplicate' | 'ignored' | 'retry';
+/** unmatched: a delivery report for one of our numbers that stayed unmatched too long and is given up. */
+export type IngestOutcome = 'applied' | 'duplicate' | 'ignored' | 'retry' | 'unmatched';
 
 /** Apply one verified provider event, atomically and at most once. */
 export async function ingestEvent(
@@ -116,7 +117,8 @@ export async function ingestEvent(
         )
       : await system<{ outcome: IngestOutcome }>(
           db,
-          `select system_messaging_ingest_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) as outcome`,
+          `select system_messaging_ingest_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             as outcome`,
           [
             providerName,
             event.eventId,
@@ -128,6 +130,7 @@ export async function ingestEvent(
             cost?.currency ?? null,
             event.segments,
             event.errorCode,
+            event.occurredAt ?? null,
           ],
         );
   if (row === undefined) throw new Error('the ingest function returned no row');

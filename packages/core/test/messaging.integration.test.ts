@@ -744,6 +744,29 @@ describe('delivery reports and usage', () => {
     ]);
   });
 
+  it('retries an unmatched report only while the event is recent', async () => {
+    const x = await tenant('unmatched');
+    const report = (occurredAt?: Date, from: string = x.number) =>
+      ingest({
+        kind: 'status',
+        eventId: randomUUID(),
+        eventType: 'message.finalized',
+        providerMessageId: randomUUID(),
+        from,
+        status: 'delivered',
+        cost: null,
+        segments: 1,
+        errorCode: null,
+        ...(occurredAt === undefined ? {} : { occurredAt }),
+      });
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    expect(await report()).toBe('retry');
+    expect(await report(ago(9))).toBe('retry');
+    expect(await report(ago(11))).toBe('unmatched');
+    expect(await report(ago(-11))).toBe('unmatched');
+    expect(await report(ago(11), phone())).toBe('ignored');
+  });
+
   it('delivers the same inbound event once, even concurrently', async () => {
     const x = await tenant('idem');
     const event = inbound(x.contact, x.number, 'once', {

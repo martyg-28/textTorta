@@ -25,7 +25,7 @@ const tooLarge = (): HttpError =>
  */
 export const POST = publicRoute(
   { route: '/api/webhooks/telnyx', skipOriginCheck: true },
-  async ({ app, request }) => {
+  async ({ app, request, log, requestId }) => {
     const limit = bodyLimitFor('/api/webhooks/telnyx');
     if (declaresOversizeBody(request.headers.get('content-length'), limit)) throw tooLarge();
     const rawBody = await readCapped(request, limit, tooLarge);
@@ -62,6 +62,13 @@ export const POST = publicRoute(
         message: 'Try again.',
         retryAfter: 5,
       });
+    }
+    if (outcome === 'unmatched' && event.kind === 'status') {
+      log.warn(
+        { request_id: requestId, provider_message_id: event.providerMessageId },
+        'delivery report matched no message and was ignored',
+      );
+      return json({ received: true, outcome: 'ignored' });
     }
     return json({ received: true, outcome });
   },

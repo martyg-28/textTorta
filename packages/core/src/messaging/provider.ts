@@ -40,6 +40,8 @@ export type ProviderEvent =
       cost: Cost | null;
       segments: number | null;
       errorCode: string | null;
+      /** When the provider says it happened; absent: unknown, and the time of receipt is used. */
+      occurredAt?: Date;
     }
   | { kind: 'other'; eventId: string; eventType: string };
 

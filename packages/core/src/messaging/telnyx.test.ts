@@ -83,6 +83,24 @@ describe('Telnyx event parsing', () => {
     expect(status('queued')).toBeNull();
   });
 
+  it("reads a delivery report's event time, and leaves out one that is not a date", () => {
+    const report = statusEvent({
+      messageId: 'm',
+      from: '+13125550100',
+      to: '+13125550101',
+      status: 'delivered',
+      occurredAt: new Date('2026-01-02T03:04:05.000Z'),
+    });
+    expect(parseTelnyxEvent(Buffer.from(report))).toMatchObject({
+      occurredAt: new Date('2026-01-02T03:04:05.000Z'),
+    });
+    for (const bad of ['yesterday', '2026-99-99T00:00:00Z']) {
+      const event = parseTelnyxEvent(Buffer.from(report.replace('2026-01-02T03:04:05.000Z', bad)));
+      expect(event, bad).toMatchObject({ kind: 'status' });
+      expect(event, bad).not.toHaveProperty('occurredAt');
+    }
+  });
+
   it('refuses a body that is not an event envelope', () => {
     for (const bad of ['', 'x', '[]', '{}', '{"data":{"id":"a"}}']) {
       expect(parseTelnyxEvent(Buffer.from(bad))).toBeNull();
