@@ -255,16 +255,24 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 DECLARE
   b record;
   v_dead boolean;
+  v_phone text;
 BEGIN
   IF p_kind IS NULL OR p_kind NOT IN ('retry', 'permanent', 'uncertain') THEN
     RAISE EXCEPTION USING ERRCODE = 'TT001', MESSAGE = 'invalid_input';
   END IF;
-  SELECT q.id, q.message_id, q.attempts, q.max_attempts INTO b FROM public.outbox q
+  SELECT q.id, q.agency_id, q.message_id, q.attempts, q.max_attempts INTO b FROM public.outbox q
    WHERE q.id = p_id AND q.lock_token = p_token AND q.status = 'submitting' FOR UPDATE;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
   v_dead := p_kind <> 'retry' OR b.attempts >= b.max_attempts;
+  IF NOT v_dead THEN
+    -- Before looking at the suppression list, so that a STOP in flight is either seen here or waits for us.
+    SELECT c.contact_e164 INTO v_phone FROM public.messages x
+      JOIN public.conversations c ON c.agency_id = x.agency_id AND c.id = x.conversation_id
+     WHERE x.id = b.message_id;
+    PERFORM public.internal_messaging_lock_recipient(b.agency_id, v_phone);
+  END IF;
   UPDATE public.outbox
      SET status = CASE WHEN v_dead THEN 'dead' ELSE 'pending' END,
          next_attempt_at = now() + make_interval(secs => least(5 * power(2, b.attempts), 3600)),

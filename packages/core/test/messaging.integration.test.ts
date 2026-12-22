@@ -638,6 +638,46 @@ describe('transactional outbox', () => {
     });
   });
 
+  it('a STOP in flight while a send fails blocks the message instead of rolling the call back', async () => {
+    const { x, ids } = await queued('ob-fail-race');
+    const row = must((await claim())[0]);
+    await submit(row);
+    await withClient(t.systemUrl, async (stopper) => {
+      await stopper.query('begin');
+      await stopper.query(
+        `select system_messaging_ingest_inbound('sandbox', $1, 'message.received', $2, $3, $4, 'STOP',
+           null, null, 1, true, 'sandbox')`,
+        [randomUUID(), randomUUID(), x.contact, x.number],
+      );
+      const failed = withClient(
+        t.systemUrl,
+        async (c) =>
+          (
+            await c.query<{ outcome: string }>(
+              `select system_outbox_fail($1, $2, 'retry', 'boom') as outcome`,
+              [row.o_id, row.o_token],
+            )
+          ).rows[0]?.outcome,
+      );
+      // Commit the STOP only once the failing call is waiting for it.
+      await expect
+        .poll(
+          async () =>
+            (
+              await sql(
+                `select 1 from pg_locks l join pg_database d on d.oid = l.database
+                  where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`,
+              )
+            ).length,
+        )
+        .toBe(1);
+      await stopper.query('commit');
+      expect(await failed).toBe('done');
+    });
+    expect(await messageRow(must(ids[0]))).toMatchObject({ status: 'blocked' });
+    expect(await outboxOf(must(ids[0]))).toMatchObject([{ status: 'done' }]);
+  });
+
   it('does not retry a refusal or an unknown outcome', async () => {
     for (const [kind, status] of [
       ['permanent', 'failed'],
