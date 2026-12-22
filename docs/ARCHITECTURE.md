@@ -281,7 +281,7 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
   through `globalThis`.
 
-## 6. Contacts, import, research (planned, not built)
+## 6. Contacts (built), import and research (planned, not built)
 
 - `contacts` (M2a, migrations `0017` to `0023`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
   `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
@@ -378,6 +378,15 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   `(agency_id, text gin_trgm_ops)` was rejected for this reason: its trigram lists are shared). The test "cross-tenant"
   shows that a search of one agency fetches the same number of contacts, reads the same number of index entries and
   touches the same number of buffers before and after another agency receives 50,000 matching contacts.
+- **Two conditions the indexes depend on**, both found by failures and both tested in
+  `tenancy-contacts-stats.integration.test.ts`. First, `tt_app` holds `EXECUTE` on the functions the index expressions
+  are written with (`contact_search_fold`, `_prefix`, `_name`, `_text`, `_shard`, `_tag`, `_grams`). PostgreSQL reads a
+  table's index expressions once per session and inlines a SQL function only if the current role may execute it, so
+  without the grant a pooled connection that had listed contacts before searching ran every search without indexes (8 to
+  9 seconds at 200,000 contacts). Any new role that reads `contacts`, and any new index function, needs the same grant.
+  Second, the GIN index is partial on `contact_search_live(deleted_at)`, a predicate of its own, and the probe turns off
+  sequential and btree index scans: on a table without useful statistics the planner otherwise used another partial index
+  and computed the keys of every contact of every agency, once per shard.
 - **Migration and locks.** `0021` creates the inlinable folding functions (no lock on `contacts`). `0022` builds the five
   indexes with `CREATE INDEX CONCURRENTLY`, outside a transaction, one statement per `-- migrate:statement` part (the
   runner sends each part alone; a failed file is run again and drops what an interrupted build left invalid). `0023`

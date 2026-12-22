@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Two fixes to the contact search before release. A database connection that had read contacts (a listing) before its
+  first search ran every search without its indexes (8 to 9 seconds at 200,000 contacts), because `tt_app` could not
+  execute the functions the index expressions are written with; migration `0021` now grants that. On a table without
+  planner statistics the substring probe used another index and read every agency's contacts; the substring index now has
+  a predicate of its own (`contact_search_live`) and the probe cannot fall back to another plan. Also: the refusal of
+  control and zero-width characters applies to contact requests only, so invite addresses and tokens are answered as
+  before.
 - Contacts (issue #8, M2a). Migrations `0017` and `0018`: the `contacts` table with forced row-level security and
   the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
   The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
