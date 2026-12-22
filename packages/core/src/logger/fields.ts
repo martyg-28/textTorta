@@ -49,6 +49,8 @@ export const LOG_FIELD_KEYS = [
   'error_kind',
   'error_name',
   'error_class',
+  'failure_reason',
+  'sqlstate',
   'dropped_fields',
 ] as const;
 
@@ -150,6 +152,26 @@ export const ERROR_CLASSES = [
 ] as const;
 export type ErrorClass = (typeof ERROR_CLASSES)[number];
 
+/** Why a migration run or login provisioning failed: the fixed vocabulary of `failure_reason`. */
+export const FAILURE_REASONS = [
+  // MigrationError
+  'invalid_filename',
+  'duplicate_version',
+  'checksum_mismatch',
+  'renamed',
+  'missing',
+  'out_of_order',
+  'lock_timeout',
+  'apply_failed',
+  // ProvisionError
+  'missing_credentials',
+  'reserved_name',
+  'same_role',
+  'group_missing',
+  'unsafe_existing_role',
+] as const;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+
 interface LogFieldTypes {
   ts: string;
   request_id: string;
@@ -193,6 +215,9 @@ interface LogFieldTypes {
   error_name: string;
   /** One of ERROR_CLASSES; never derived from the error's message. */
   error_class: ErrorClass;
+  failure_reason: FailureReason;
+  /** The SQLSTATE of the database error that caused the failure. */
+  sqlstate: string;
   /** How many keys or values the run-time sanitiser dropped from this call (added by it, not by callers). */
   dropped_fields: number;
 }
@@ -223,6 +248,8 @@ export function maskEmail(value: string): MaskedEmail {
 
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const CODE_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+const SQLSTATE_RE = /^[0-9A-Z]{5}$/;
+const MIGRATION_FILE_RE = /^[0-9]{4}_[a-z0-9_]{1,55}\.sql$/;
 
 function errorKind(error: Error, code: string | undefined): ErrorKind {
   if (error.name === 'DomainError') return 'domain';
@@ -311,5 +338,20 @@ export function errorFields(error: unknown): LogFields {
     error_class: errorClassOf(error),
   };
   if (code !== undefined) fields.error_code = code;
+  if (error.name === 'MigrationError' || error.name === 'ProvisionError') {
+    const { reason, migration, sqlstate } = error as {
+      reason?: unknown;
+      migration?: unknown;
+      sqlstate?: unknown;
+    };
+    if ((FAILURE_REASONS as readonly unknown[]).includes(reason)) {
+      fields.failure_reason = reason as FailureReason;
+    }
+    // A file name of the repository, if it has the shape of one: anything else is not logged.
+    if (typeof migration === 'string' && MIGRATION_FILE_RE.test(migration)) {
+      fields.migration = migration;
+    }
+    if (typeof sqlstate === 'string' && SQLSTATE_RE.test(sqlstate)) fields.sqlstate = sqlstate;
+  }
   return fields;
 }

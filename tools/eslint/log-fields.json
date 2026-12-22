@@ -35,5 +35,7 @@
   "error_kind",
   "error_name",
   "error_class",
+  "failure_reason",
+  "sqlstate",
   "dropped_fields"
 ]

@@ -24,6 +24,7 @@
 
 import {
   CONFIG_ISSUES,
+  FAILURE_REASONS,
   LOG_FIELD_KEYS,
   ERROR_CLASSES,
   type LogFieldKey,
@@ -100,6 +101,8 @@ const SPECS: Readonly<Record<LogFieldKey, Check>> = {
   error_kind: oneOf(['domain', 'database', 'validation', 'config', 'http', 'unknown']),
   error_name: (v) => typeof v === 'string' && NAME_RE.test(v),
   error_class: oneOf(ERROR_CLASSES),
+  failure_reason: oneOf(FAILURE_REASONS),
+  sqlstate: (v) => typeof v === 'string' && /^[0-9A-Z]{5}$/.test(v),
   // Computed by sanitizeFields; a caller cannot set it.
   dropped_fields: () => false,
 };

@@ -138,7 +138,7 @@ async function search(q: string): Promise<{ ids: Set<string>; partial: boolean }
   const ids = new Set<string>();
   let cursor: string | undefined;
   let returned = 0;
-  let partial = false;
+  let partial: boolean;
   do {
     const page = await searchContacts(db, asActor(team.owner.userId, team.agencyId), {
       q,
