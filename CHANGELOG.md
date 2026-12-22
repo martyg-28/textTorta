@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Contact search fixes from review, before release. A query of 7 or more digits now searches name, company and email as
+  well as phone numbers; a query of more than five words is accepted (the `too_many_terms` error is gone); runs of white
+  space in stored values are one space, as in queries; the longest query is 200 characters instead of 100. A search page
+  that is empty but has a next one says "Still searching…". A failed migration or login provisioning logs a fixed
+  `failure_reason` (with the file name and `sqlstate` where there is one), and a configuration error logs which rule an
+  invalid variable broke, for example `DATABASE_URL: invalid (sslmode)`.
 - Two fixes to the contact search before release. A database connection that had read contacts (a listing) before its
   first search ran every search without its indexes (8 to 9 seconds at 200,000 contacts), because `tt_app` could not
   execute the functions the index expressions are written with; migration `0021` now grants that. On a table without
@@ -27,7 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2,000 candidates from a per-agency key index, and the answer says `partial` when that was not everything. Case and
   accent folding in SQL, a keyset cursor, `query_too_short` under 2 characters. It is `POST .../contacts/search`, so what
   was typed never appears in a URL; `GET .../contacts` refuses `q`. Both answer `{ items, next_cursor, partial }`. Tested
-  on 200,000 rows (worst query p95 about 35 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  on 200,000 rows (worst query p95 about 45 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
   that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
   TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
   soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).

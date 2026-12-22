@@ -332,26 +332,30 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   of `0019` and `0020`), in three parts, in this order:
   - **Part 0, phone prefix (complete).** A query of digits and phone punctuation with at least 3 digits (after one
     leading country code 1; full-width digits and brackets count) returns the numbers that start with it, in number
-    order: a range of the unique index `(agency_id, phone_e164 text_pattern_ops)`. With fewer than 7 digits the digits are
-    also searched as text (parts 1 and 2), after the numbers.
+    order: a range of the unique index `(agency_id, phone_e164 text_pattern_ops)`. Such a query is also searched as text
+    in parts 1 and 2, after the numbers.
   - **Part 1, a field starts with the whole query (complete).** The folded query is compared with the folded full name,
     then the last name, then the company, then the email address. Each is a range of a btree index
     `(agency_id, left(folded value, 64) COLLATE "C", id)` on live rows, read in index order, so inside a field the exact
     value comes first, then longer values, then `id`. A contact that matches in two fields is returned once, in the first.
-    Every such contact is returned, page after page, however many there are.
-  - **Part 2, every word occurs somewhere (best effort).** The query is split at spaces into at most five distinct words
-    (repeats are removed first, then counted); a contact matches when every word occurs in its name, company or email and
-    it is not already in parts 0 and 1; newest first, then `id`. The search looks at no more than **2,000 candidates**. If
+    Every such contact is returned, page after page, however many there are. A phone query is searched twice here: as
+    typed ("702-555" in a company name) and then, when that differs, as its digits run together ("702555" in an email
+    address).
+  - **Part 2, every word occurs somewhere (best effort).** The query is split at spaces into its distinct words, any
+    number of them (a phone query is one word, its digits); a contact matches when every word occurs in its name, company
+    or email and it is not already in parts 0 and 1; newest first, then `id`. The search looks at no more than **2,000
+    candidates**. If
     there are more, or if no word has the 3 characters the index needs (`49`, `- -`, `ex ex`), the answer has
     `partial: true` and the page shows "Showing the best matches. Narrow your search to see more." `partial` describes
     the whole result and reads the same on every page. It is true when more than 2,000 contacts hold every 3-character
     key the search asks for, which includes contacts already returned by part 1: "ann" among 30,000 contacts named Ann is
     `partial` although every one of them is returned, because what else holds "ann" inside a word was not all looked at.
   A text query needs at least 2 characters in all, spaces not counted (`query_too_short`, also for a single letter), at
-  most 100, and no control or hidden characters. There is no relevance ranking and no cap on parts 0 and 1.
+  most 200 (the longest searchable field), and no control or hidden characters. A full name of 201 characters (100, a
+  space, 100) is the one value that cannot be typed whole. There is no relevance ranking and no cap on parts 0 and 1.
   Folding is done once, in SQL (`contact_search_fold`: compatibility decomposition, lower case, combining marks removed,
-  `ł ø đ ı ß æ œ` spelled out, and the apostrophes `'` U+2018 U+2019 U+02BC U+FF07 removed), for the indexes and the
-  query alike: `İsmail`, `Müller`, `Straße` and `ＳＭＩＴＨ` are found by their plain forms, and "obrien", "o'brien" and
+  `ł ø đ ı ß æ œ` spelled out, the apostrophes `'` U+2018 U+2019 U+02BC U+FF07 removed, runs of white space made one
+  space and the ends trimmed), for the indexes and the query alike: `İsmail`, `Müller`, `Straße` and `ＳＭＩＴＨ` are found by their plain forms, and "obrien", "o'brien" and
   "o’brien" find one another. JavaScript never lower-cases a query. `%`, `_` and `\` are ordinary characters (no `LIKE`
   is used). The cursor is opaque base64url of `{v, f, k}` (a fingerprint of the query and the position), validated in
   TypeScript and again in SQL, and bound to its query; it is not signed, because the function derives the agency from the
@@ -403,12 +407,12 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   microseconds a row more than a table without any search index (the trigram index of `0020` cost about 40).
 - **Measured** on 200,000 contacts in one agency (120,000 ordinary, 80,000 skewed: one first name, 50 companies, 70,000
   sharing one `created_at`), 20 runs a query, as `tt_app` through the function, on the development machine. Parts 0 and
-  1 (`roofingco`, `roofing`, `ann`, `com`, `smith`, `company 49`, a phone or email prefix): p50 3 to 10 ms, max 14 ms.
-  Queries answered by part 2 over the budget (`example`, `example.test`, `oofingco`, `smith ann`, a 100-character query):
-  p50 41 to 50 ms, p95 44 to 60 ms, max 62 ms. Queries with no 3-character word (`49`, `- -`, `. . . . .`, `a b`,
-  `ex ex ex ex ex`): 2 to 3 ms. No match: 4 to 10 ms. The tests assert p95 under 200 ms per query, no sequential scan, at
+(`roofingco`, `roofing`, `ann`, `com`, `smith`, `company 49`, a phone or email prefix, a phone number): p50 3 to 9 ms,
+  max 16 ms. Queries answered by part 2 over the budget (`example`, `example.test`, `oofingco`, `smith ann`, queries of
+  100 and 200 characters and of 40 words): p50 34 to 42 ms, p95 35 to 43 ms, max 43 ms. Queries with no 3-character word
+  (`49`, `- -`, `. . . . .`, `a b`, `ex ex ex ex ex`): about 2 ms. No match: 4 to 13 ms. The tests assert p95 under 200 ms per query, no sequential scan, at
   most 4,300 contacts fetched, 12,000 index entries read and 9,000 buffers touched per call, for the first page and for
-  deep pages. 50 concurrent broad searches on a pool of 10 connections: about 0.25 s in total. A search has its own
+  deep pages. 50 concurrent broad searches on a pool of 10 connections: about 0.23 s in total. A search has its own
   statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`, 2 s): when the search statement itself is cancelled the answer is 503
   `search_timeout`, without `Retry-After` (the same search would meet the same limit); a timeout of any other statement
   stays `database_timeout`. `tenancy-contacts-oracle` compares the whole paged output of 240 generated queries on 5,000
@@ -510,7 +514,8 @@ Telecom costs and AWS costs are documented separately and never merged. The AWS 
      non-allowlisted key or an invalid value in a line. `error_message` and `error_stack` are not public fields: `logError`
      logs the error's name, kind, code and `error_class` (one of a fixed list, never text from the message), and only in a
      development or test build (`NODE_ENV` not `production`) adds the scrubbed message and stack through a path private to
-     the logger module. The command-line entrypoints report through `logFailure` (a fixed message and the error class).
+     the logger module. The command-line entrypoints report through `logFailure` (a fixed message and the error class; a configuration error adds `NAME: invalid (rule)` codes, a
+     failed migration or login provisioning a fixed `failure_reason`, the migration file name and the `sqlstate`).
   2. **Types.** `Logger` methods take a literal message and `LogFields` (`packages/core/src/logger/fields.ts`); a phone or
      email can only be logged as the branded `MaskedPhone` or `MaskedEmail`.
   3. **Lint.** `texttorta/no-console` and `texttorta/no-raw-output` everywhere except `logger/sink.ts` (they follow the
