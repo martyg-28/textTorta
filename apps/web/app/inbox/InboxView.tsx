@@ -17,7 +17,7 @@ interface Conversation {
 interface Message {
   id: string;
   direction: 'inbound' | 'outbound';
-  kind: 'user' | 'optout_confirmation' | 'help_reply';
+  kind: 'user' | 'optout_confirmation' | 'resubscribe_confirmation' | 'help_reply';
   body: string;
   status: string;
   holdReason: keyof typeof HOLD_TEXT | null;
@@ -33,6 +33,7 @@ const HOLD_TEXT = {
 const KIND_TEXT: Readonly<Record<Message['kind'], string>> = {
   user: '',
   optout_confirmation: 'Automatic opt-out confirmation',
+  resubscribe_confirmation: 'Automatic resubscribe confirmation',
   help_reply: 'Automatic HELP reply',
 };
 

@@ -23,17 +23,21 @@ $$;
 
 -- The one place inbound text is classified. The whole message must be the word: surrounding white space
 -- (including no-break and zero-width spaces) and trailing full stops or exclamation marks are ignored,
--- letter case does not matter. "please stop" is not a keyword.
+-- letter case does not matter, and a run of white space inside the message counts as one space (so "opt  out"
+-- is "OPT OUT"). "please stop" is not a keyword.
 CREATE FUNCTION internal_messaging_keyword(p_body text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
-    WHEN w IN ('STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT') THEN 'stop'
+    WHEN w IN ('STOP', 'STOPALL', 'STOP ALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT', 'REVOKE', 'OPTOUT', 'OPT OUT',
+               'OPT-OUT') THEN 'stop'
     WHEN w IN ('START', 'UNSTOP') THEN 'start'
     WHEN w = 'HELP' THEN 'help'
   END
   FROM (SELECT translate(
-          regexp_replace(coalesce(p_body, ''),
-            '^[\s\u00a0\u200b\u2060\ufeff]+|[\s\u00a0\u200b\u2060\ufeff.!]+$', '', 'g'),
+          regexp_replace(
+            regexp_replace(coalesce(p_body, ''),
+              '^[\s\u00a0\u200b\u2060\ufeff]+|[\s\u00a0\u200b\u2060\ufeff.!]+$', '', 'g'),
+            '[\s\u00a0\u200b\u2060\ufeff]+', ' ', 'g'),
           'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') AS w) n
 $$;
 

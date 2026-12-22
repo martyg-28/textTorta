@@ -22,18 +22,22 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 DECLARE
   v_agency uuid;
   v_number uuid;
+  v_can_send boolean;
   v_event bigint;
   v_conversation uuid;
   v_message uuid;
   v_keyword text;
   v_text text;
   v_name text;
+  v_opted_out boolean;
 BEGIN
   IF p_from IS NULL OR p_from !~ '^\+[1-9][0-9]{7,14}$' THEN
     RETURN 'ignored';
   END IF;
-  SELECT n.agency_id, n.id INTO v_agency, v_number FROM public.phone_numbers n
-   WHERE n.e164 = p_to AND n.status IN ('pending', 'active');
+  -- A number still 'ordering' may already belong to us at the provider, so what it receives (above all a STOP)
+  -- is kept. Nothing is ever sent from it: no automatic reply below, and app_message_reply refuses it.
+  SELECT n.agency_id, n.id, n.status <> 'ordering' INTO v_agency, v_number, v_can_send FROM public.phone_numbers n
+   WHERE n.e164 = p_to AND n.status IN ('ordering', 'pending', 'active');
   IF NOT FOUND THEN
     RETURN 'ignored';
   END IF;
@@ -65,19 +69,28 @@ BEGIN
   IF v_keyword = 'stop' THEN
     INSERT INTO public.suppressions (agency_id, phone_e164, source) VALUES (v_agency, p_from, 'keyword')
       ON CONFLICT DO NOTHING;
-    IF FOUND THEN
+    v_opted_out := FOUND;
+    IF NOT v_opted_out THEN
+      -- Already on the list by the agency's hand: it is now the recipient's own opt-out, and this first STOP is
+      -- confirmed too. A repeated STOP matches no row here, so it is not confirmed again.
+      UPDATE public.suppressions SET source = 'keyword', created_by = NULL
+       WHERE agency_id = v_agency AND phone_e164 = p_from AND source = 'manual';
+      v_opted_out := FOUND;
+    END IF;
+    IF v_opted_out AND v_can_send THEN
       v_text := left(v_name, 100) || ': you are unsubscribed and will get no more messages. Reply START to resubscribe.';
       PERFORM public.internal_messaging_enqueue(v_agency, v_conversation, 'optout_confirmation', v_text, NULL,
                                                 p_live, p_send_provider);
-    ELSE
-      -- Already on the list by the agency's hand: it is now the recipient's own opt-out.
-      UPDATE public.suppressions SET source = 'keyword', created_by = NULL
-       WHERE agency_id = v_agency AND phone_e164 = p_from;
     END IF;
   ELSIF v_keyword = 'start' THEN
     -- Removes the recipient's own opt-out only; it never lifts an entry the agency added.
     DELETE FROM public.suppressions WHERE agency_id = v_agency AND phone_e164 = p_from AND source = 'keyword';
-  ELSIF v_keyword = 'help' AND NOT EXISTS (
+    IF FOUND AND v_can_send THEN
+      v_text := left(v_name, 100) || ': you are resubscribed. Reply STOP to unsubscribe.';
+      PERFORM public.internal_messaging_enqueue(v_agency, v_conversation, 'resubscribe_confirmation', v_text, NULL,
+                                                p_live, p_send_provider);
+    END IF;
+  ELSIF v_keyword = 'help' AND v_can_send AND NOT EXISTS (
       SELECT 1 FROM public.suppressions s WHERE s.agency_id = v_agency AND s.phone_e164 = p_from) THEN
     SELECT coalesce(
              (SELECT s.help_text FROM public.agency_messaging s WHERE s.agency_id = v_agency),

@@ -308,6 +308,115 @@ describe('opt-out keywords', () => {
   });
 });
 
+describe('further opt-out words and confirmations', () => {
+  const suppressed = async (x: Tenant) => (await listSuppressions(db, x.actor)).map((s) => s.phone);
+  const confirmations = async (x: Tenant, kind: string) =>
+    (await thread(x)).filter((m) => m.kind === kind);
+
+  it('REVOKE, OPT OUT, OPTOUT, OPT-OUT and STOP ALL opt out, with the same normalisation', async () => {
+    const x = await tenant('kw-more');
+    for (const text of [
+      'REVOKE',
+      ' revoke.\n',
+      'opt out',
+      '\u00a0Opt\u00a0Out!\u200b',
+      'opt  \u200b out',
+      'OPTOUT',
+      'optout.',
+      'Opt-Out',
+      '\topt-out!!',
+      'stop all',
+      'Stop \u00a0All.',
+    ]) {
+      const from = phone();
+      await ingest(inbound(from, x.number, text));
+      expect(await suppressed(x), JSON.stringify(text)).toContain(from);
+    }
+    for (const text of ['please opt out', 'opt outs', 'revoked', 'stop all of it', 'o pt out']) {
+      const from = phone();
+      await ingest(inbound(from, x.number, text));
+      expect(await suppressed(x), JSON.stringify(text)).not.toContain(from);
+    }
+  });
+
+  it('STOP from a manually suppressed number is confirmed once, and only once', async () => {
+    const x = await tenant('stop-manual');
+    await addSuppression(db, x.actor, x.contact);
+    const stop = inbound(x.contact, x.number, 'STOP');
+    expect(await ingest(stop)).toBe('applied');
+    expect(await ingest(stop)).toBe('duplicate');
+    await ingest(inbound(x.contact, x.number, 'STOP'));
+    expect(await confirmations(x, 'optout_confirmation')).toHaveLength(1);
+    expect(await listSuppressions(db, x.actor)).toMatchObject([{ source: 'keyword' }]);
+  });
+
+  it('START confirms the resubscription only when it lifts an opt-out, behind the gate', async () => {
+    await drain();
+    const x = await tenant('start-confirm');
+    await ingest(inbound(x.contact, x.number, 'START'));
+    expect(await confirmations(x, 'resubscribe_confirmation')).toEqual([]);
+    await ingest(inbound(x.contact, x.number, 'STOP'));
+    await ingest(inbound(x.contact, x.number, 'START'));
+    await ingest(inbound(x.contact, x.number, 'START'));
+    expect(await confirmations(x, 'resubscribe_confirmation')).toMatchObject([
+      { status: 'held', holdReason: 'live_sending_disabled' },
+    ]);
+    await approve(x.actor.agencyId);
+    await ingest(inbound(x.contact, x.number, 'STOP'), true);
+    const provider = new SandboxProvider('test');
+    await relayOutbox(db, provider, { liveSendingEnabled: true });
+    await ingest(inbound(x.contact, x.number, 'UNSTOP'), true);
+    await relayOutbox(db, provider, { liveSendingEnabled: true });
+    expect(provider.sent.map((s) => s.text)).toEqual([
+      expect.stringContaining('you are unsubscribed') as string,
+      expect.stringContaining('you are resubscribed') as string,
+    ]);
+  });
+
+  it('START does not confirm when the agency entry stays', async () => {
+    const x = await tenant('start-manual');
+    await addSuppression(db, x.actor, x.contact);
+    await ingest(inbound(x.contact, x.number, 'START'));
+    expect(await confirmations(x, 'resubscribe_confirmation')).toEqual([]);
+  });
+});
+
+describe('a number still being ordered', () => {
+  it('receives a STOP and suppresses, and nothing is sent or queued from it', async () => {
+    const { agencyId, owner } = await makeAgency(db, 'ordering');
+    const actor = { userId: owner.userId, agencyId };
+    const number = phone();
+    const provider = new SandboxProvider('test');
+    const lost: MessagingProvider = {
+      name: 'sandbox',
+      searchNumbers: () => Promise.resolve([]),
+      orderNumber: () => Promise.reject(new ProviderError('uncertain', 'timeout')),
+      sendMessage: (m) => provider.sendMessage(m),
+    };
+    await expect(orderNumber(db, actor, messaging(lost, true), number)).rejects.toThrow();
+    expect((await listNumbers(db, actor)).map((n) => n.status)).toEqual(['ordering']);
+    await approve(agencyId);
+    await drain();
+
+    const from = phone();
+    for (const text of ['hello', 'HELP', 'STOP']) {
+      expect(await ingest(inbound(from, number, text), true)).toBe('applied');
+    }
+    expect((await listSuppressions(db, actor)).map((s) => s.phone)).toEqual([from]);
+    expect(await ingest(inbound(from, number, 'START'), true)).toBe('applied');
+    expect(await listSuppressions(db, actor)).toEqual([]);
+    const id = must((await listConversations(db, actor))[0]).id;
+    const { messages } = await getConversation(db, actor, id);
+    expect(messages.map((m) => m.direction)).toEqual(['inbound', 'inbound', 'inbound', 'inbound']);
+    expect(await code(replyToConversation(db, actor, messaging(provider, true), id, 'x'))).toBe(
+      'not_found',
+    );
+    expect(await relayOutbox(db, provider, { liveSendingEnabled: true })).toMatchObject({
+      claimed: 0,
+    });
+  });
+});
+
 describe('live-send gate', () => {
   function fakeTelnyx() {
     const bodies: string[] = [];

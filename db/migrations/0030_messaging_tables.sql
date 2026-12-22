@@ -55,7 +55,8 @@ CREATE TABLE messages (
   conversation_id     uuid        NOT NULL,
   direction           text        NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   kind                text        NOT NULL DEFAULT 'user'
-                                  CHECK (kind IN ('user', 'optout_confirmation', 'help_reply')),
+                                  CHECK (kind IN ('user', 'optout_confirmation', 'resubscribe_confirmation',
+                                                  'help_reply')),
   body                text        NOT NULL CHECK (char_length(body) <= 4000),
   status              text        NOT NULL CHECK (status IN
                         ('received', 'held', 'queued', 'sending', 'sent', 'delivered', 'failed', 'blocked', 'unknown')),

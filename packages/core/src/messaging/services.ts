@@ -38,7 +38,7 @@ export interface ConversationRow {
 export interface MessageRow {
   id: string;
   direction: 'inbound' | 'outbound';
-  kind: 'user' | 'optout_confirmation' | 'help_reply';
+  kind: 'user' | 'optout_confirmation' | 'resubscribe_confirmation' | 'help_reply';
   body: string;
   status: string;
   holdReason: HoldReason | null;
