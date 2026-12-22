@@ -300,7 +300,7 @@ describe('B3: outsiders get 403 on every agency route, with a still-valid sessio
       userId: team.agent.userId,
       inviteId,
     }).filter((r) => r.agencyScoped);
-    expect(routes.length).toBeGreaterThanOrEqual(9);
+    expect(routes.length).toBeGreaterThanOrEqual(14);
     let reference: string | undefined;
     for (const r of routes) {
       const res = await call(r.handler, r.path, {

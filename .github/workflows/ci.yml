@@ -38,6 +38,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      # The local ESLint plugin (tools/eslint) is part of the lint gate: its rule tests and the fixture
+      # test, which lints files full of forbidden log calls and expects every one to be refused.
+      - run: npm run test:lint-rules
 
   typecheck:
     name: Typecheck

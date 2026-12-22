@@ -57,17 +57,15 @@ export function unsupportedMethods(
   const allow = [...allowed].sort().join(', ');
   const refuse: RouteFn = (request) => {
     const requestId = randomUUID();
-    logger().warn(
-      {
-        request_id: requestId,
-        method: request.method,
-        route,
-        status: 405,
-        error_kind: 'HttpError',
-        error_code: 'method_not_allowed',
-      },
-      'request refused',
-    );
+    logger().warn('request refused', {
+      request_id: requestId,
+      method: request.method,
+      route,
+      status: 405,
+      error_name: 'HttpError',
+      error_kind: 'http',
+      error_code: 'method_not_allowed',
+    });
     return Promise.resolve(
       Response.json(
         { error: { code: 'method_not_allowed', message: 'This method is not supported here.' } },

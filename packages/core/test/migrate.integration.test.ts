@@ -44,6 +44,13 @@ const REAL_MIGRATIONS = [
   '0014_create_agency_dedupe.sql',
   '0015_revoke_sessions_db_clock.sql',
   '0016_revoke_sessions_bounded_issue_time.sql',
+  '0017_contacts.sql',
+  '0018_contact_functions.sql',
+  '0019_contact_search.sql',
+  '0020_contact_search_bounded.sql',
+  '0021_contact_search_keys.sql',
+  '0022_contact_search_indexes.sql',
+  '0023_contact_search_tiered.sql',
 ];
 
 const FIXTURE = {
@@ -309,6 +316,62 @@ describe('migration runner safeguards (real PostgreSQL)', () => {
     expect(idx).toHaveLength(1);
     const rows = await query<{ n: string }>(db.url, 'SELECT count(*) AS n FROM schema_migrations');
     expect(rows[0]?.n).toBe('2');
+  });
+
+  it('runs each "-- migrate:statement" part of a no-transaction file as its own statement, in order', async () => {
+    const db = await freshDb();
+    const dir = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer, v text);',
+      // Two concurrent builds cannot share one query string: each needs to be sent alone.
+      '0002_indexes.sql': [
+        '-- migrate:no-transaction',
+        '-- a comment before the first statement',
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS a_id_idx ON a (id);',
+        '-- migrate:statement',
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS a_v_idx ON a (v);',
+        '-- migrate:statement',
+        '-- only a comment: not sent',
+        '',
+      ].join('\n'),
+    });
+    const result = await migrate({ databaseUrl: db.url, dir });
+    expect(result.applied).toEqual(['0001_a.sql', '0002_indexes.sql']);
+    const idx = await query<{ indexname: string }>(
+      db.url,
+      "SELECT indexname FROM pg_indexes WHERE tablename = 'a' ORDER BY 1",
+    );
+    expect(idx.map((r) => r.indexname)).toEqual(['a_id_idx', 'a_v_idx']);
+  });
+
+  it('a no-transaction file that fails part-way is not recorded, and running it again completes it', async () => {
+    const db = await freshDb();
+    const first = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer, v text);',
+      '0002_indexes.sql':
+        '-- migrate:no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS a_id_idx ON a (id);\n' +
+        '-- migrate:statement\nCREATE INDEX CONCURRENTLY IF NOT EXISTS a_v_idx ON a (missing);\n',
+    });
+    await expect(migrate({ databaseUrl: db.url, dir: first })).rejects.toThrow(
+      /0002_indexes\.sql failed/,
+    );
+    const applied = await query<{ n: string }>(
+      db.url,
+      'SELECT count(*) AS n FROM schema_migrations',
+    );
+    expect(applied[0]?.n).toBe('1');
+    // The first part did run (nothing rolls it back), which is why every part must be idempotent.
+    expect(
+      await query(db.url, "SELECT 1 FROM pg_indexes WHERE indexname = 'a_id_idx'"),
+    ).toHaveLength(1);
+    const fixed = await fixtureDir({
+      '0001_a.sql': 'CREATE TABLE a (id integer, v text);',
+      '0002_indexes.sql':
+        '-- migrate:no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS a_id_idx ON a (id);\n' +
+        '-- migrate:statement\nCREATE INDEX CONCURRENTLY IF NOT EXISTS a_v_idx ON a (v);\n',
+    });
+    expect((await migrate({ databaseUrl: db.url, dir: fixed })).applied).toEqual([
+      '0002_indexes.sql',
+    ]);
   });
 
   it('the same statement without the directive fails inside the transaction', async () => {

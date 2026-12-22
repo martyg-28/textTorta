@@ -9,6 +9,16 @@ import {
   DELETE as memberDelete,
   PATCH as memberPatch,
 } from '../app/api/agencies/[agencyId]/members/[userId]/route';
+import {
+  GET as contactsGet,
+  POST as contactsPost,
+} from '../app/api/agencies/[agencyId]/contacts/route';
+import { POST as contactsSearch } from '../app/api/agencies/[agencyId]/contacts/search/route';
+import {
+  DELETE as contactDelete,
+  GET as contactGet,
+  PATCH as contactPatch,
+} from '../app/api/agencies/[agencyId]/contacts/[contactId]/route';
 import { POST as agenciesPost } from '../app/api/agencies/route';
 import { POST as acceptPost } from '../app/api/invites/accept/route';
 import { GET as meGet } from '../app/api/me/route';
@@ -31,8 +41,11 @@ export function authedRoutes(ids: {
   agencyId: string;
   userId: string;
   inviteId: string;
+  /** Defaults to an id that exists nowhere. */
+  contactId?: string;
 }): RouteCase[] {
   const { agencyId, userId, inviteId } = ids;
+  const contactId = ids.contactId ?? '00000000-0000-4000-8000-0000000000cc';
   const base = `/api/agencies/${agencyId}`;
   return [
     {
@@ -135,6 +148,57 @@ export function authedRoutes(ids: {
       method: 'DELETE',
       path: `${base}/invites/${inviteId}`,
       params: { agencyId, inviteId },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET contacts',
+      handler: contactsGet,
+      method: 'GET',
+      path: `${base}/contacts`,
+      params: { agencyId },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST contacts',
+      handler: contactsPost,
+      method: 'POST',
+      path: `${base}/contacts`,
+      params: { agencyId },
+      body: { phone: '(415) 555-0142' },
+      agencyScoped: true,
+    },
+    {
+      name: 'POST contacts search',
+      handler: contactsSearch,
+      method: 'POST',
+      path: `${base}/contacts/search`,
+      params: { agencyId },
+      body: { q: 'ab' },
+      agencyScoped: true,
+    },
+    {
+      name: 'GET contact',
+      handler: contactGet,
+      method: 'GET',
+      path: `${base}/contacts/${contactId}`,
+      params: { agencyId, contactId },
+      agencyScoped: true,
+    },
+    {
+      name: 'PATCH contact',
+      handler: contactPatch,
+      method: 'PATCH',
+      path: `${base}/contacts/${contactId}`,
+      params: { agencyId, contactId },
+      body: { company: 'Renamed Co' },
+      agencyScoped: true,
+    },
+    {
+      name: 'DELETE contact',
+      handler: contactDelete,
+      method: 'DELETE',
+      path: `${base}/contacts/${contactId}`,
+      params: { agencyId, contactId },
       agencyScoped: true,
     },
     {

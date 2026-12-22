@@ -92,6 +92,15 @@ table {
   border-collapse: collapse;
 }
 
+/* A table wider than the screen scrolls in its own box, never the page. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+td.nowrap {
+  white-space: nowrap;
+}
+
 th,
 td {
   text-align: left;
@@ -189,4 +198,27 @@ code.link,
 input.link {
   width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.topbar .nav {
+  display: flex;
+  gap: 1rem;
+}
+
+.topbar .nav a {
+  color: var(--fg);
+}
+
+.pager {
+  margin-top: 1rem;
+  justify-content: space-between;
+}
+
+input[type='search'] {
+  min-width: 16rem;
+}
+
+/* A long unbroken search query (an email, say) wraps in the results heading instead of widening the page. */
+#contacts-heading {
+  overflow-wrap: anywhere;
 }

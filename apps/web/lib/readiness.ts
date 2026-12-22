@@ -1,3 +1,4 @@
+import { errorFields, logFields, logLine } from '@texttorta/core/logging';
 import type { App } from './app';
 
 /** How long a caller waits for the probe before it is told "unavailable". */
@@ -34,14 +35,13 @@ export function resetReadiness(): void {
   lastSkewWarning = undefined;
 }
 
-export const logLine = (
-  level: 'error' | 'warn',
-  msg: string,
-  extra: Record<string, unknown> = {},
-): void =>
-  (level === 'error' ? console.error : console.warn)(
-    JSON.stringify({ level, ts: new Date().toISOString(), msg, ...extra }),
-  );
+/** The kind of failure only: never its message (it can hold a host name or a role). */
+function logFailed(error: unknown, requestId: string | undefined): void {
+  const fields = errorFields(error);
+  fields.ts = new Date().toISOString();
+  fields.request_id = requestId;
+  logLine('error', 'readiness check failed', logFields(fields));
+}
 
 /** One real check: both pools, the role posture, and the database clock against this server's. */
 async function runProbe(
@@ -50,7 +50,6 @@ async function runProbe(
   timeoutMs: number,
   requestId?: string,
 ): Promise<boolean> {
-  const ids = requestId === undefined ? {} : { request_id: requestId };
   try {
     await app.db.ping(timeoutMs);
     const before = now();
@@ -63,7 +62,8 @@ async function runProbe(
       if (lastSkewWarning === undefined || at - lastSkewWarning >= SKEW_WARN_INTERVAL_MS) {
         lastSkewWarning = at;
         logLine('warn', 'readiness: the database clock and this server clock disagree', {
-          ...ids,
+          ts: new Date().toISOString(),
+          request_id: requestId,
           clock_skew_seconds: Math.round(skewMs / 100) / 10,
           warn_skew_seconds: WARN_CLOCK_SKEW_MS / 1000,
           max_skew_seconds: MAX_CLOCK_SKEW_MS / 1000,
@@ -73,11 +73,7 @@ async function runProbe(
     }
     return true;
   } catch (error) {
-    // The kind of failure only: never its message (it can hold a host name or a role).
-    logLine('error', 'readiness check failed', {
-      ...ids,
-      error_kind: error instanceof Error ? error.name : 'unknown',
-    });
+    logFailed(error, requestId);
     return false;
   }
 }
@@ -146,7 +142,6 @@ export async function checkReadyWithin(
 ): Promise<boolean> {
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? READY_TIMEOUT_MS;
-  const ids = options.requestId === undefined ? {} : { request_id: options.requestId };
   const started = now();
   let timer: NodeJS.Timeout | undefined;
   const expired = Symbol('expired');
@@ -157,16 +152,18 @@ export async function checkReadyWithin(
   try {
     app = await Promise.race([getApp(), timeout]);
   } catch (error) {
-    logLine('error', 'readiness check failed', {
-      ...ids,
-      error_kind: error instanceof Error ? error.name : 'unknown',
-    });
+    logFailed(error, options.requestId);
     return false;
   } finally {
     clearTimeout(timer);
   }
   if (app === expired) {
-    logLine('error', 'readiness check failed', { ...ids, error_kind: 'StartupTimeout' });
+    logLine('error', 'readiness check failed', {
+      ts: new Date().toISOString(),
+      request_id: options.requestId,
+      error_name: 'StartupTimeout',
+      error_class: 'timeout',
+    });
     return false;
   }
   return checkReady(app, now, Math.max(1, timeoutMs - (now() - started)), options.requestId);

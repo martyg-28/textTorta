@@ -287,10 +287,137 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   fails across layers; web code uses the duck-typed `isDomainError` and `isAuthError`. The `App` singleton is shared
   through `globalThis`.
 
-## 6. Contacts, import, research (planned, not built)
+## 6. Contacts (built), import and research (planned, not built)
 
-- `contacts`: phone stored as E.164, unique `(agency_id, phone_e164)`; trigram index on name, `text_pattern_ops`
-  index for phone prefix search.
+- `contacts` (M2a, migrations `0017` to `0023`): one row per phone number per agency, phone stored as E.164 (`CHECK` on
+  `^\+1[2-9]\d{2}[2-9]\d{6}$`), unique on `(agency_id, phone_e164)` among live rows (a soft-deleted number can be added
+  again). Name, email, company, region (a US state or territory code) and `source` (`manual`, `import`,
+  `research_promotion` or `inbound`, passed by the calling service to `app_contact_create` and restricted to that list; the
+  HTTP create always passes `manual`, and no import function exists yet) are optional. Row-level security is forced like every tenant table; `tt_app`
+  has column-level `SELECT` only, and writes go through `app_contact_create`, `app_contact_update` and `app_contact_delete`,
+  which check the caller is an owner or admin of the agency, normalise and validate the text, and write an audit row
+  (`contact.created`, `contact.updated`, `contact.deleted`) holding ids and the names of changed fields, never values.
+- **A contact has no consent and is not messageable.** The table has no consent, opt-in, suppression or messaging column and
+  a test keeps it that way. Being in the contact list says nothing about permission to text the person; eligibility is
+  decided in section 7 from records that do not exist yet (M3), and a contact is never sent to merely because it exists.
+- Phone normalisation lives in one place in TypeScript (`packages/core/src/phone`): any common US format becomes E.164 or is
+  refused with a reason that the API returns in its error message. Besides the shape reasons (`empty`, `extension`,
+  `invalid_characters`, `invalid_format`, `wrong_length`, `not_nanp`, `invalid_area_code`, `invalid_exchange`) there are
+  structural ones, each with its own code: N11 area codes and exchanges (`service_area_code`, `service_exchange`), the
+  fictional 555 area code (`fictional_area_code`), 900 and 976 (`premium_rate`), toll-free 800, 833, 844, 855, 866, 877 and
+  888 (`toll_free`), and the non-geographic 500, 521 to 529, 533, 544, 566, 577, 588, 700 and 710 (`non_geographic`). The
+  rules are one data file (`phone/rules.json`); the TypeScript checks and the SQL function `contact_phone_rejection` (used
+  by the table `CHECK`) are both generated from it, a test compares the generated SQL with the migration text, and a
+  property test runs 5,000 generated numbers through both and requires identical verdicts. There is deliberately no list of
+  US, Canadian and Caribbean area codes: country is determined by provider lookup in the verification milestone, and
+  non-US numbers will be ineligible for messaging.
+- Text hygiene: every contact text field refuses C0 and C1 control characters (tab and line breaks included: the fields are
+  single-line), zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the line and paragraph separators and Unicode
+  noncharacters, in the shared request refinement, the service and the database normalisers (`contact_text_has_hidden`), so
+  a write around the service fails too. A future export must neutralise spreadsheet formulas: `csvSafeCell()`
+  (`packages/core/src/text.ts`) prefixes a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return with an
+  apostrophe and quotes it as CSV. No export exists yet.
+- Soft delete: `tt_app` cannot read a soft-deleted contact at all (`deleted_at IS NULL` is in both read policies, which the
+  catalog check `findRlsProblems` requires exactly); the row stays for the owner role. Retention of a deleted contact's
+  personal data until a purge feature exists is an open item (see `DEVELOPMENT_STATUS.md`). Later removal needs no table
+  scan: `contacts_deleted_at_idx` (rows past retention), `contacts_created_by_idx` (the foreign key to `users`) and
+  `contacts_agency_id_idx` (the foreign key to `agencies`).
+- **Search** is `POST /api/agencies/:agencyId/contacts/search` with a JSON body `{q, cursor, limit}` (the origin check
+  applies; what was typed never appears in a URL, so not in access logs, history or referrers). `GET .../contacts` is the
+  plain listing, newest first, with `cursor` and `limit` only; it refuses `q` and any unknown or repeated parameter with a
+  message that says what is wrong. The page size is at most 100 and there is no total count (it would not scale).
+  The answer is `{ items, next_cursor, partial }` for both (`partial` is always false for the listing). A search page can
+  hold fewer contacts than `limit`, even none, and still have a `next_cursor`.
+  What a search returns is decided in SQL by `app_contact_search` (migrations `0021` to `0023`, which replace the designs
+  of `0019` and `0020`), in three parts, in this order:
+  - **Part 0, phone prefix (complete).** A query of digits and phone punctuation with at least 3 digits (after one
+    leading country code 1; full-width digits and brackets count) returns the numbers that start with it, in number
+    order: a range of the unique index `(agency_id, phone_e164 text_pattern_ops)`. Such a query is also searched as text
+    in parts 1 and 2, after the numbers.
+  - **Part 1, a field starts with the whole query (complete).** The folded query is compared with the folded full name,
+    then the last name, then the company, then the email address. Each is a range of a btree index
+    `(agency_id, left(folded value, 64) COLLATE "C", id)` on live rows, read in index order, so inside a field the exact
+    value comes first, then longer values, then `id`. A contact that matches in two fields is returned once, in the first.
+    Every such contact is returned, page after page, however many there are. A phone query is searched twice here: as
+    typed ("702-555" in a company name) and then, when that differs, as its digits run together ("702555" in an email
+    address).
+  - **Part 2, every word occurs somewhere (best effort).** The query is split at spaces into its distinct words, any
+    number of them (a phone query is one word, its digits); a contact matches when every word occurs in its name, company
+    or email and it is not already in parts 0 and 1; newest first, then `id`. The search looks at no more than **2,000
+    candidates**. If
+    there are more, or if no word has the 3 characters the index needs (`49`, `- -`, `ex ex`), the answer has
+    `partial: true` and the page shows "Showing the best matches. Narrow your search to see more." `partial` describes
+    the whole result and reads the same on every page. It is true when more than 2,000 contacts hold every 3-character
+    key the search asks for, which includes contacts already returned by part 1: "ann" among 30,000 contacts named Ann is
+    `partial` although every one of them is returned, because what else holds "ann" inside a word was not all looked at.
+  A text query needs at least 2 characters in all, spaces not counted (`query_too_short`, also for a single letter), at
+  most 200 (the longest searchable field), and no control or hidden characters. A full name of 201 characters (100, a
+  space, 100) is the one value that cannot be typed whole. There is no relevance ranking and no cap on parts 0 and 1.
+  Folding is done once, in SQL (`contact_search_fold`: compatibility decomposition, lower case, combining marks removed,
+  `ł ø đ ı ß æ œ` spelled out, the apostrophes `'` U+2018 U+2019 U+02BC U+FF07 removed, runs of white space made one
+  space and the ends trimmed), for the indexes and the query alike: `İsmail`, `Müller`, `Straße` and `ＳＭＩＴＨ` are found by their plain forms, and "obrien", "o'brien" and
+  "o’brien" find one another. JavaScript never lower-cases a query. `%`, `_` and `\` are ordinary characters (no `LIKE`
+  is used). The cursor is opaque base64url of `{v, f, k}` (a fingerprint of the query and the position), validated in
+  TypeScript and again in SQL, and bound to its query; it is not signed, because the function derives the agency from the
+  session.
+- **Why a SECURITY DEFINER function.** Under row-level security the planner may use a condition to drive an index only if
+  its operator is `LEAKPROOF`; text functions and array containment are not, only a superuser may mark a function so, and
+  the migration owner is not one: as `tt_app`, none of the search indexes would be used. So
+  `app_contact_search(q, after, limit)` runs as the owner: `STABLE SECURITY DEFINER`, `search_path` pinned to
+  `pg_catalog, public, pg_temp`, `EXECUTE` for `tt_app` only. It takes no agency or user argument: the agency is
+  `app.agency_id` of the transaction, and the caller must pass `internal_actor_access()` (an active member, or the explicit
+  read-only system actor; anyone else, or a malformed setting, gets `forbidden`). Every statement filters the agency and
+  `deleted_at IS NULL` itself (the indexes hold live rows only, and part 2 checks both again on each candidate), it
+  returns only columns `tt_app` can already read, it contains no write, and it builds no SQL from its input. It returns one
+  row: `items` (JSON), `next_cursor`, `partial`.
+- **Bounded work.** Every path of a search does an amount of work fixed by constants, not by the size of the agency or
+  the number of matches. Part 0: one range scan of at most `limit + 1` rows. Part 1: at most 2,000 index rows per call,
+  in chunks of 250 (the rows read and not returned are those already returned for an earlier field; when the 2,000 are
+  used up the page is returned short with a cursor that continues the scan). Part 2: the candidates come from a GIN index
+  over an array of keys, one per 3 characters of the folded text, each key prefixed with the agency id and one of 64
+  shards (the low bits of the contact id). A search probes the shards one after another and stops at 2,001 candidates;
+  each candidate is then checked against the words themselves. The one cost that still grows with the agency is the
+  probe: a bitmap index scan cannot stop early, so it reads one shard's entries for a key, that is 1/64 of the agency's
+  contacts that hold it (about 3,100 entries for a key in every one of 200,000 contacts). The range scans of parts 0 and
+  1 run in a function with `SET enable_bitmapscan/enable_seqscan/enable_sort = off`, so that "in index order, stopped by
+  the LIMIT" is not a cost-based choice: without it the planner was seen to switch to "collect every match, then sort"
+  when another agency's rows changed the table's statistics. PostgreSQL applies and restores a function's `SET` clause
+  itself.
+- **Tenant separation of the indexes.** All five search indexes are per agency: the btrees lead with `agency_id`, and
+  every key of the GIN index starts with the agency id, so no posting list is shared between agencies (a trigram index
+  `(agency_id, text gin_trgm_ops)` was rejected for this reason: its trigram lists are shared). The test "cross-tenant"
+  shows that a search of one agency fetches the same number of contacts, reads the same number of index entries and
+  touches the same number of buffers before and after another agency receives 50,000 matching contacts.
+- **Two conditions the indexes depend on**, both found by failures and both tested in
+  `tenancy-contacts-stats.integration.test.ts`. First, `tt_app` holds `EXECUTE` on the functions the index expressions
+  are written with (`contact_search_fold`, `_prefix`, `_name`, `_text`, `_shard`, `_tag`, `_grams`). PostgreSQL reads a
+  table's index expressions once per session and inlines a SQL function only if the current role may execute it, so
+  without the grant a pooled connection that had listed contacts before searching ran every search without indexes (8 to
+  9 seconds at 200,000 contacts). Any new role that reads `contacts`, and any new index function, needs the same grant.
+  Second, the GIN index is partial on `contact_search_live(deleted_at)`, a predicate of its own, and the probe turns off
+  sequential and btree index scans: on a table without useful statistics the planner otherwise used another partial index
+  and computed the keys of every contact of every agency, once per shard.
+- **Migration and locks.** `0021` creates the inlinable folding functions (no lock on `contacts`). `0022` builds the five
+  indexes with `CREATE INDEX CONCURRENTLY`, outside a transaction, one statement per `-- migrate:statement` part (the
+  runner sends each part alone; a failed file is run again and drops what an interrupted build left invalid). `0023`
+  switches the function and drops the generated columns `search_doc` and `search_key`, the trigram index, two btrees the
+  new design makes redundant and the old helper functions: catalog changes only. Measured on 206,000 contacts upgraded
+  from `0020`: `0022` about 17 s (15 s of it the key index) without blocking writes; `0023` 0.1 s, the only time
+  `ACCESS EXCLUSIVE` is held on `contacts`. Write cost of the new indexes, measured on 10,000-row inserts: about 100
+  microseconds a row more than a table without any search index (the trigram index of `0020` cost about 40).
+- **Measured** on 200,000 contacts in one agency (120,000 ordinary, 80,000 skewed: one first name, 50 companies, 70,000
+  sharing one `created_at`), 20 runs a query, as `tt_app` through the function, on the development machine. Parts 0 and
+(`roofingco`, `roofing`, `ann`, `com`, `smith`, `company 49`, a phone or email prefix, a phone number): p50 3 to 9 ms,
+  max 16 ms. Queries answered by part 2 over the budget (`example`, `example.test`, `oofingco`, `smith ann`, queries of
+  100 and 200 characters and of 40 words): p50 34 to 42 ms, p95 35 to 43 ms, max 43 ms. Queries with no 3-character word
+  (`49`, `- -`, `. . . . .`, `a b`, `ex ex ex ex ex`): about 2 ms. No match: 4 to 13 ms. The tests assert p95 under 200 ms per query, no sequential scan, at
+  most 4,300 contacts fetched, 12,000 index entries read and 9,000 buffers touched per call, for the first page and for
+  deep pages. 50 concurrent broad searches on a pool of 10 connections: about 0.23 s in total. A search has its own
+  statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`, 2 s): when the search statement itself is cancelled the answer is 503
+  `search_timeout`, without `Retry-After` (the same search would meet the same limit); a timeout of any other statement
+  stays `database_timeout`. `tenancy-contacts-oracle` compares the whole paged output of 240 generated queries on 5,000
+  contacts with a naive reference written in TypeScript. The plain listing is planned as `tt_app`: every node on
+  `contacts` must be an index scan and the keyset comparison an Index Cond.
 - Import: presigned upload to S3 -> `import_jobs` row + outbox -> worker streams the file, `COPY`s into a
   staging table, then `INSERT ... ON CONFLICT DO NOTHING`. The job records total, inserted, duplicate and invalid counts
   and keeps rejected rows with reasons. Storage is behind a `BlobStore` port (S3 in production, filesystem in tests).
@@ -374,7 +501,32 @@ Telecom costs and AWS costs are documented separately and never merged. The AWS 
 
 ## 13. Cross-cutting
 
-- Logging: JSON lines with `ts`, `level`, `msg`, and where known `request_id`, `agency_id`, `user_id`; never message bodies or full phone numbers. Three startup lines (`apps/web/lib/startup.ts`) and the last-resort fallback line for a failure inside the logger itself (`apps/web/lib/http.ts`) are written without `ts`.
+- Logging: JSON lines with `ts`, `level` and `msg`, plus an allowlisted set of fields; never message bodies, contact data or
+  full phone numbers. Enforced in three layers, the last of which does not depend on how the call was written:
+  1. **Run time (the guarantee).** Every line passes `packages/core/src/logger/sanitize.ts`: a key outside the allowlist is
+     dropped, a value that does not fit its key (id, finite number, enum, route template, masked phone or email, the fixed
+     `issues` vocabulary) becomes `"[dropped]"`, `dropped_fields` (one per line, the total including a `child`'s) counts both,
+     and the message is scrubbed of phone numbers and capped at 200 characters; a message that still holds an `@` or 7 or more
+     digits is replaced whole by `message_redacted`. The sanitiser guarantees the SHAPE of a line (keys, value patterns,
+     length), not its content: ID-typed keys, `error_name`, `route` and the message can carry short free text if a caller
+     passes it, and it is the lint rule (literal messages, typed fields) that prevents that. This applies to `logger.*`,
+     `child`, `logLine`, `logFailure` and `logError`, so a variable fields object, an alias or a cast cannot put a
+     non-allowlisted key or an invalid value in a line. `error_message` and `error_stack` are not public fields: `logError`
+     logs the error's name, kind, code and `error_class` (one of a fixed list, never text from the message), and only in a
+     development or test build (`NODE_ENV` not `production`) adds the scrubbed message and stack through a path private to
+     the logger module. The command-line entrypoints report through `logFailure` (a fixed message and the error class; a configuration error adds `NAME: invalid (rule)` codes, a
+     failed migration or login provisioning a fixed `failure_reason`, the migration file name and the `sqlstate`).
+  2. **Types.** `Logger` methods take a literal message and `LogFields` (`packages/core/src/logger/fields.ts`); a phone or
+     email can only be logged as the branded `MaskedPhone` or `MaskedEmail`.
+  3. **Lint.** `texttorta/no-console` and `texttorta/no-raw-output` everywhere except `logger/sink.ts` (they follow the
+     console through `globalThis`/`window` chains and aliases, and `process` through aliases, destructuring and
+     `import { stdout } from 'node:process'`; a logger or `process` returned from a function, held in an array or class
+     property or re-exported under another name is a documented limit); `texttorta/safe-log-calls` (`tools/eslint`) requires a literal message and fields that are an object
+     literal of allowlisted keys or a call to `logFields` / `errorFields`, and refuses aliasing, destructuring, storing in an
+     object, bracket access and `.call`/`.apply`/`.bind` of a logger, a non-`Logger` logger parameter, and `console.dir` and
+     `console.table`. No `eslint-disable` comment exists.
+  What this does not guarantee: the allowlist checks the shape of a value, not its meaning (a well-formed id is accepted
+  whatever it is); the lint rule sees one file's syntax; `route` allows `:` for path parameters. See `DEVELOPMENT_STATUS.md`.
 - Health and readiness: `GET /api/health` is static (the process is up). `GET /api/ready` pings both pools (`select 1`, 2 s) and re-checks the role posture (at most every 30 s); 200 `{"status":"ready"}` or 503 `{"status":"unavailable"}` with `Retry-After`. Liveness is `/api/health`: for the container or orchestrator's restart decision only (it has no dependencies, so a database outage never restarts the process). Readiness is `/api/ready`: for traffic routing, so the load balancer's health check (target group) polls `/api/ready`, which also goes 503 the moment a drain begins, and so does the deployment gate. `/api/ready` also compares the database clock with the web server's clock (a warning that names the skew in seconds, at most once a minute, when they differ by more than 30 s; 503 only past 9 minutes), answers 503 once a shutdown has begun, and is single flight with a 1 s cache (any number of requests cost the database about one probe per second; `Database.ping` also shares one probe among concurrent callers and does not start another while an earlier one is unsettled). The probe is bounded on its own: each of its queries has a client-side `query_timeout` equal to the readiness timeout, so a `select 1` on a black-holed connection fails (and the pool discards that connection) instead of waiting for the operating system's retransmission timeout, and a probe flight older than twice the timeout is abandoned so the next request probes again on another connection. Readiness therefore recovers within a few seconds once the database is reachable on new connections (`apps/web/test/black-hole.integration.test.ts`, with a TCP proxy that stops forwarding mid-connection). It is unauthenticated and does real work, so it is for the load balancer and the deployment gate only: do not route it on the public listener.
 - Database TLS: with `TT_ENV=production`, every database URL (`DATABASE_URL`, `DATABASE_URL_SYSTEM`, and `DATABASE_URL_OWNER`, `DATABASE_URL_ADMIN` for migration and provisioning) must carry exactly one `sslmode=verify-full` and no white space or control characters, and the connection settings the client library derives from it (`pg-connection-string`, the parser `pg` itself uses) must turn TLS on with certificate verification; anything else stops startup. `verify-ca` is not accepted (it does not check the host name). The command line tools (`db:migrate`, `db:create`, `db:provision-logins`) go one step further when `TT_ENV` is unset or unrecognised: a URL whose host is not loopback (`localhost`, 127.0.0.0/8, `::1`) is refused unless it passes the same TLS rule, or `TT_ENV=development` or `test` is set explicitly. Loopback hosts without `TT_ENV` keep working (the README flow, CI).
 - Pools: `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` (1 to 200, default 10 each) per process; keep processes times pool size below `max_connections`. A statement timeout is a 503 `database_timeout`, a lost or refused connection a 503 `service_unavailable` with `Retry-After`. The server-side `statement_timeout` cannot fire on a statement the server never receives, so every query also has a client-side `query_timeout` of the statement timeout plus 10 s (30 s + 10 s by default; none when the statement timeout is 0; per-call overrides of the statement timeout move it with them), and the pools enable TCP keepalive (first probe after 10 s). A black-holed connection is therefore abandoned within about 40 s instead of about 15 minutes; the client-side limit never pre-empts a healthy statement, because the server's limit fires first. A query abandoned this way is a 503 `service_unavailable`.
@@ -384,7 +536,7 @@ Telecom costs and AWS costs are documented separately and never merged. The AWS 
 - Images and static files: only `/_next/static` and `favicon.ico` bypass the proxy.
 - Audit: `audit_log` append-only for security- and compliance-relevant actions.
 - Migrations: `db/migrations/NNNN_name.sql`, applied in order inside a transaction, recorded in `schema_migrations` with a checksum.
-- Deploy order: run the migrations BEFORE deploying new application code. New code calls `system_revoke_sessions($1, $2)`, `system_create_agency($1..$4)` and `system_session_issue_time_ms($1)`, which only exist after `0013`, `0014` and `0016`; the code of the previous release keeps working against the new schema (the functions' new arguments have defaults), so migrate first, then roll the application out, and never the other way round. Rolling back the application is safe at any point; rolling back the schema is not possible (forward-only).
+- Deploy order: run the migrations BEFORE deploying new application code. New code calls `system_revoke_sessions($1, $2)`, `system_create_agency($1..$4)` and `system_session_issue_time_ms($1)`, which only exist after `0013`, `0014` and `0016` (and the contacts pages and API need `0017` to `0023`); the code of the previous release keeps working against the new schema (the functions' new arguments have defaults), so migrate first, then roll the application out, and never the other way round. Rolling back the application is safe at any point; rolling back the schema is not possible (forward-only).
 - Migration policy (forward-only): there are no down migrations, by decision. A change is undone by a new, higher-numbered migration that reverses it; a migration that has been applied anywhere is never edited (the runner aborts on a changed checksum) and a new migration numbered below the highest applied one is refused. Before applying migrations to a database that holds real data, take a backup or snapshot (RDS automated backups plus a manual snapshot taken immediately before the release). Restore procedure: restore the snapshot to a new instance, check the restored `schema_migrations` table against `db/migrations`, run `npm run db:migrate` to apply anything newer, point the application at it, and then re-deploy the application version that matches the restored schema. Migrations are written so the previous application version keeps working against the new schema where practical (add columns and functions first, remove them in a later release); `0013`, `0014`, `0015` and `0016` replace `system_revoke_sessions` and `system_create_agency` with versions that accept an extra defaulted argument for that reason.
 - Config: environment variables validated at startup; secrets only from Secrets Manager in AWS. No defaults for secrets.
 - Tests: unit (Vitest), integration against real PostgreSQL, end-to-end with Playwright (`npm run e2e`: a real browser, the production build and the test OIDC provider on a

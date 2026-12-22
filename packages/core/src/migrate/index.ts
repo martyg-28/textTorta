@@ -2,16 +2,37 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import pg from 'pg';
+import type { FailureReason } from '../logger/fields';
 
 /** Constant key for pg_advisory_lock; serialises concurrent migration runs on one database. */
 export const ADVISORY_LOCK_KEY = 7_409_113_002;
 
 const FILE_RE = /^(\d{4})_([a-z0-9][a-z0-9_]*)\.sql$/;
 
+export interface MigrationFailure {
+  reason: FailureReason;
+  /** The file concerned, when the failure is about one. */
+  migration?: string;
+  /** The database error underneath, when there is one; its SQLSTATE is kept and logged, never its text. */
+  cause?: unknown;
+}
+
+/**
+ * A migration run that was refused or failed. The message is for a terminal; `reason`, `migration` and
+ * `sqlstate` are what the command-line entrypoints log (see errorFields).
+ */
 export class MigrationError extends Error {
-  constructor(message: string) {
-    super(message);
+  readonly reason: FailureReason;
+  readonly migration: string | undefined;
+  readonly sqlstate: string | undefined;
+
+  constructor(message: string, failure: MigrationFailure) {
+    super(message, failure.cause === undefined ? undefined : { cause: failure.cause });
     this.name = 'MigrationError';
+    this.reason = failure.reason;
+    this.migration = failure.migration;
+    const code = (failure.cause as { code?: unknown } | undefined)?.code;
+    this.sqlstate = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
   }
 }
 
@@ -64,6 +85,19 @@ export function hasNoTransactionDirective(sql: string): boolean {
   return firstLine.trim() === NO_TRANSACTION_DIRECTIVE;
 }
 
+const STATEMENT_DIRECTIVE = /^-- migrate:statement[ \t]*$/m;
+
+/**
+ * The statements of a no-transaction file: the text between lines that read exactly `-- migrate:statement`
+ * (a file without such a line is one statement). Each is sent as its own simple query, because a command
+ * such as CREATE INDEX CONCURRENTLY cannot share a query string with another statement.
+ */
+export function splitNoTransactionStatements(sql: string): string[] {
+  return sql
+    .split(new RegExp(STATEMENT_DIRECTIVE, 'gm'))
+    .filter((part) => part.replace(/^[ \t]*--.*$/gm, '').trim() !== '');
+}
+
 export function checksumOf(sql: string): string {
   return createHash('sha256').update(sql, 'utf8').digest('hex');
 }
@@ -74,7 +108,9 @@ export async function loadMigrationFiles(dir: string): Promise<MigrationFile[]> 
   for (const filename of entries) {
     const match = FILE_RE.exec(filename);
     if (!match) {
-      throw new MigrationError(`Invalid migration filename "${filename}": expected NNNN_name.sql`);
+      throw new MigrationError(`Invalid migration filename "${filename}": expected NNNN_name.sql`, {
+        reason: 'invalid_filename',
+      });
     }
     const sql = await readFile(path.join(dir, filename), 'utf8');
     files.push({
@@ -93,6 +129,7 @@ export async function loadMigrationFiles(dir: string): Promise<MigrationFile[]> 
     if (prev.version === cur.version) {
       throw new MigrationError(
         `Duplicate migration version ${cur.version}: ${prev.filename} and ${cur.filename}`,
+        { reason: 'duplicate_version', migration: cur.filename },
       );
     }
   }
@@ -119,6 +156,7 @@ async function acquireAdvisoryLock(client: pg.Client, timeoutMs: number): Promis
       throw new MigrationError(
         `Timed out after ${timeoutMs} ms waiting for the migration advisory lock; ` +
           'another migration run may be in progress.',
+        { reason: 'lock_timeout' },
       );
     }
     await sleep(100);
@@ -135,8 +173,11 @@ const describeError = (error: unknown): string =>
  * runner aborts if an applied migration changed, was renamed, or is missing, or if a pending migration
  * is numbered below the highest applied version.
  *
- * A no-transaction file is sent as a single simple query and is not atomic with its bookkeeping row:
- * keep it to one idempotent statement (for example CREATE INDEX CONCURRENTLY IF NOT EXISTS).
+ * A no-transaction file is not atomic with its bookkeeping row. It is sent as one simple query, or, when it
+ * holds lines that read `-- migrate:statement`, as one simple query per part between those lines, in order;
+ * a failure stops at that part. Every part must be idempotent (for example CREATE INDEX CONCURRENTLY IF NOT
+ * EXISTS, preceded by a part that drops the index when an interrupted build left it invalid), because a
+ * failed file is run again from its first part.
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const dir = resolveMigrationsDir(options.dir);
@@ -165,18 +206,23 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
         const label = `${String(row.version).padStart(4, '0')}_${row.name}`;
         const file = byVersion.get(row.version);
         if (!file) {
-          throw new MigrationError(`Migration ${label} is applied but its file is missing`);
+          throw new MigrationError(`Migration ${label} is applied but its file is missing`, {
+            reason: 'missing',
+            migration: `${label}.sql`,
+          });
         }
         if (file.name !== row.name) {
           throw new MigrationError(
             `Name mismatch for applied migration version ${row.version}: ` +
               `recorded "${row.name}", file is "${file.name}". Applied migrations must not be renamed.`,
+            { reason: 'renamed', migration: file.filename },
           );
         }
         if (file.checksum !== row.checksum) {
           throw new MigrationError(
             `Checksum mismatch for applied migration ${file.filename}: ` +
               `recorded ${row.checksum}, file is ${file.checksum}. Applied migrations must not be edited; add a new one.`,
+            { reason: 'checksum_mismatch', migration: file.filename },
           );
         }
       }
@@ -188,6 +234,7 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
           throw new MigrationError(
             `Pending migration ${file.filename} is numbered below the highest applied version ` +
               `${highestApplied}. Renumber it above ${highestApplied}.`,
+            { reason: 'out_of_order', migration: file.filename },
           );
         }
       }
@@ -197,7 +244,9 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
           if (file.noTransaction) {
             await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
             try {
-              await client.query(file.sql);
+              for (const statement of splitNoTransactionStatements(file.sql)) {
+                await client.query(statement);
+              }
             } finally {
               await client.query('RESET lock_timeout').catch(() => undefined);
             }
@@ -218,6 +267,13 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
         } catch (error) {
           throw new MigrationError(
             `Migration ${file.filename} failed${file.noTransaction ? '' : ' and was rolled back'}: ${describeError(error)}`,
+            {
+              // 55P03: a statement of the migration waited longer than lock_timeout for a lock.
+              reason:
+                (error as { code?: unknown }).code === '55P03' ? 'lock_timeout' : 'apply_failed',
+              migration: file.filename,
+              cause: error,
+            },
           );
         }
         applied.push(file.filename);

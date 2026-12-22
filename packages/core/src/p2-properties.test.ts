@@ -16,7 +16,9 @@ import {
   readSession,
   safeEqual,
 } from './auth/session';
-import { maskPhone, redactPhones, redactValue } from './logger/redact';
+import { errorFields, maskPhone } from './logger/fields';
+import { redactPhones } from './logger/redact';
+import { sanitizeFields, sanitizeMessage } from './logger/sanitize';
 import { ACTIONS, ROLES, can } from './rbac';
 import { generateInviteToken, hashInviteToken } from './services';
 import { hasNoBidiControls, isCleanText } from './text';
@@ -541,9 +543,13 @@ describe('log sanitiser', () => {
       redactPhones('\uff0b\uff11\uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13'),
     ).toBe('***0123');
     expect(redactPhones('x 415555\u2460\u2461\u2462\u2463 y')).toBe('x ***1234 y');
-    expect(
-      redactValue({ to: '\uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13' }),
-    ).toEqual({ to: '***0123' });
+    // A phone under a key is no longer masked in place: only allowlisted keys reach a line, and a phone can
+    // only be logged as `phone_masked`, built by maskPhone (which normalises the same way).
+    const fullWidth = '\uff14\uff11\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13';
+    expect(JSON.stringify(sanitizeFields({ to: fullWidth }))).not.toMatch(/[0-9\uff10-\uff19]{4}/);
+    expect(sanitizeFields({ phone_masked: maskPhone(fullWidth) })).toEqual({
+      phone_masked: '***0123',
+    });
   });
 
   it('leaves UUIDs, ISO timestamps and 13-digit epoch milliseconds untouched', () => {
@@ -552,27 +558,28 @@ describe('log sanitiser', () => {
     expect(redactPhones(s)).toBe(s);
   });
 
-  it('redactValue: message bodies and phone-keyed values are masked at any depth; Dates pass through', () => {
-    const when = new Date(0);
-    const out = redactValue({
-      a: { b: [{ body: 'hello secret', to: '+14155550123', n: 14155550123, when }] },
-      msg: 'call +1 (415) 555-0123 now',
-    }) as { a: { b: Record<string, unknown>[] }; msg: string };
-    expect(out.a.b[0]?.body).toBe('[redacted]');
-    expect(out.a.b[0]?.to).toBe('***0123');
-    expect(out.a.b[0]?.n).toBe(14155550123);
-    expect(out.a.b[0]?.when).toBe(when);
-    expect(out.msg).toBe('call ***0123 now');
+  it('sanitiser: message bodies and phone-keyed values never reach a line, at any depth', () => {
+    const out = JSON.stringify(
+      sanitizeFields({
+        a: { b: [{ body: 'hello secret', to: '+14155550123', n: 14155550123, when: new Date(0) }] },
+        body: 'hello secret',
+        to: '+14155550123',
+      }),
+    );
+    expect(out).not.toContain('hello secret');
+    expect(out).not.toContain('4155550123');
+    expect(sanitizeMessage('call +1 (415) 555-0123 now')).toBe('call ***0123 now');
   });
 
-  it('redactValue: survives circular-depth structures (truncates) and masks error causes', () => {
+  it('sanitiser: survives deeply nested structures and never logs the text of an error or its cause', () => {
     let deep: Record<string, unknown> = { v: 'end' };
     for (let i = 0; i < 30; i++) deep = { n: deep };
-    expect(JSON.stringify(redactValue(deep))).toContain('[truncated]');
+    expect(JSON.stringify(sanitizeFields(deep))).not.toContain('end');
     const err = new Error('failed for +14155550123', { cause: new Error('inner +14155550199') });
-    const out = redactValue(err) as { message: string; cause: { message: string } };
-    expect(out.message).toBe('failed for ***0123');
-    expect(out.cause.message).toBe('inner ***0199');
+    const out = JSON.stringify(sanitizeFields(errorFields(err)));
+    expect(out).not.toContain('4155550123');
+    expect(out).not.toContain('4155550199');
+    expect(out).not.toContain('failed for');
   });
 });
 

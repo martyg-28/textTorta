@@ -22,9 +22,9 @@ export async function runMigrationTask(
   const result = await migrate({
     databaseUrl: owner.DATABASE_URL_OWNER,
     ...(dir === undefined ? {} : { dir }),
-    onApply: (m) => logger.info({ version: m.version, name: m.name }, 'migration applied'),
+    onApply: (m) => logger.info('migration applied', { version: m.version, migration: m.name }),
   });
-  logger.info({ applied: result.applied.length }, 'migrations complete');
+  logger.info('migrations complete', { applied_count: result.applied.length });
   const login = (url: string, group: 'tt_app' | 'tt_system') => {
     const { user, password } = credentialsOf(url);
     return { name: user, password: scramSha256Verifier(password), group };
@@ -34,5 +34,5 @@ export async function runMigrationTask(
     login(config.DATABASE_URL_SYSTEM, 'tt_system'),
   ];
   await provisionLogins(config.DATABASE_URL_ADMIN, specs);
-  logger.info({ logins: specs.map((s) => s.name) }, 'login roles provisioned');
+  logger.info('login roles provisioned', { login_count: specs.length });
 }

@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { loadProvisionConfig, type Env } from '../config';
+import type { FailureReason } from '../logger/fields';
 
 /** Login roles may not reuse these names: they are group roles, the owner, or the superuser. */
 const RESERVED_LOGIN_NAMES = ['tt_app', 'tt_system', 'tt_owner', 'postgres', 'public'];
@@ -20,9 +21,12 @@ export interface LoginSpec {
 }
 
 export class ProvisionError extends Error {
-  constructor(message: string) {
+  readonly reason: FailureReason;
+
+  constructor(message: string, reason: FailureReason) {
     super(message);
     this.name = 'ProvisionError';
+    this.reason = reason;
   }
 }
 
@@ -37,10 +41,16 @@ export function credentialsOf(url: string): { user: string; password: string } {
 
 function validate(spec: LoginSpec): void {
   if (spec.name === '' || spec.password === '') {
-    throw new ProvisionError(`Login for ${spec.group} needs a user name and a password in its URL`);
+    throw new ProvisionError(
+      `Login for ${spec.group} needs a user name and a password in its URL`,
+      'missing_credentials',
+    );
   }
   if (RESERVED_LOGIN_NAMES.includes(spec.name.toLowerCase()) || /^pg_/i.test(spec.name)) {
-    throw new ProvisionError(`Login role name for ${spec.group} is reserved: ${spec.name}`);
+    throw new ProvisionError(
+      `Login role name for ${spec.group} is reserved: ${spec.name}`,
+      'reserved_name',
+    );
   }
 }
 
@@ -57,7 +67,7 @@ export async function provisionLogins(
   for (const spec of specs) validate(spec);
   const names = specs.map((s) => s.name);
   if (new Set(names).size !== names.length) {
-    throw new ProvisionError('The app and system logins must be different roles');
+    throw new ProvisionError('The app and system logins must be different roles', 'same_role');
   }
   const client = new pg.Client({ connectionString: adminUrl });
   client.on('error', () => undefined);
@@ -72,6 +82,7 @@ export async function provisionLogins(
         if (!rowCount) {
           throw new ProvisionError(
             `Group role ${group} does not exist; run npm run db:migrate first`,
+            'group_missing',
           );
         }
       }
@@ -212,6 +223,7 @@ async function currentUser(client: pg.Client): Promise<string> {
 const refusal = (spec: LoginSpec, problems: readonly string[]): ProvisionError =>
   new ProvisionError(
     `Refusing to adopt existing role ${spec.name} as the ${spec.group} login: ${problems.join('; ')}`,
+    'unsafe_existing_role',
   );
 
 /** Provision the app and system logins named in DATABASE_URL and DATABASE_URL_SYSTEM. */

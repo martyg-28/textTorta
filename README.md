@@ -124,7 +124,7 @@ TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://..
 
 `apps/web` needs `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_REDIRECT_URI`, `SESSION_SECRET` (at least 32 bytes, no
 default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `AUTH_LOGOUT_URL` (the Cognito hosted-UI logout endpoint),
-`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX` and `DB_POOL_MAX_SYSTEM` are optional. Generate the session secret
+`SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM` and `SEARCH_STATEMENT_TIMEOUT_MS` (milliseconds, default 2000) are optional. Generate the session secret
 with `openssl rand -base64 48` (at least 32 bytes after decoding, or at least 43 characters; with at least 16
 different characters and no short repeated pattern). A production build refuses a non-Cognito issuer unless `TT_ENV=test`, `TT_ALLOW_TEST_ISSUER=1` and a
 loopback issuer (the e2e stack only; it logs a warning at every start). Inviting never creates an account at the identity provider:

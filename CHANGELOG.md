@@ -9,6 +9,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Contact search fixes from review, before release. A query of 7 or more digits now searches name, company and email as
+  well as phone numbers; a query of more than five words is accepted (the `too_many_terms` error is gone); runs of white
+  space in stored values are one space, as in queries; the longest query is 200 characters instead of 100. A search page
+  that is empty but has a next one says "Still searching…". A failed migration or login provisioning logs a fixed
+  `failure_reason` (with the file name and `sqlstate` where there is one), and a configuration error logs which rule an
+  invalid variable broke, for example `DATABASE_URL: invalid (sslmode)`.
+- Two fixes to the contact search before release. A database connection that had read contacts (a listing) before its
+  first search ran every search without its indexes (8 to 9 seconds at 200,000 contacts), because `tt_app` could not
+  execute the functions the index expressions are written with; migration `0021` now grants that. On a table without
+  planner statistics the substring probe used another index and read every agency's contacts; the substring index now has
+  a predicate of its own (`contact_search_live`) and the probe cannot fall back to another plan. Also: the refusal of
+  control and zero-width characters applies to contact requests only, so invite addresses and tokens are answered as
+  before.
+- Contacts (issue #8, M2a). Migrations `0017` and `0018`: the `contacts` table with forced row-level security and
+  the `app_contact_create`, `app_contact_update` and `app_contact_delete` functions (owner and admin only, audited).
+  The new `contact.write` permission. A US phone is normalised to E.164 in `packages/core/src/phone`. API:
+  `GET` (listing: `cursor`, `limit`) and `POST /api/agencies/:agencyId/contacts`, `POST .../contacts/search` and `GET`, `PATCH`, `DELETE`
+  `/contacts/:contactId`. The `/contacts` page searches, pages and, for owners and admins, adds, edits and deletes; the
+  navigation links Team and Contacts. A contact has no consent and cannot be messaged. Search (migrations `0019` to `0023`) is the
+  `SECURITY DEFINER` function `app_contact_search`: phone, name, company and email matches that START with the query are
+  complete and served by btree indexes led by the agency; matches inside a word are best effort under a fixed budget of
+  2,000 candidates from a per-agency key index, and the answer says `partial` when that was not everything. Case and
+  accent folding in SQL, a keyset cursor, `query_too_short` under 2 characters. It is `POST .../contacts/search`, so what
+  was typed never appears in a URL; `GET .../contacts` refuses `q`. Both answer `{ items, next_cursor, partial }`. Tested
+  on 200,000 rows (worst query p95 about 45 ms locally, 200 ms asserted). `app_contact_create` takes a `source` from an allowlist. Phone numbers
+  that cannot be recipients (N11, 555, premium, toll-free, non-geographic) are refused from one rules file shared by
+  TypeScript and SQL; contact text refuses control, zero-width and noncharacter code points; `tt_app` cannot read a
+  soft-deleted contact (see `docs/ARCHITECTURE.md` section 6).
+- `texttorta/safe-log-calls`, a local ESLint rule (`tools/eslint`), and `npm run test:lint-rules`, run by the CI lint job.
 - Infrastructure as code, implemented and synthesised, **not deployed** (blocked on an AWS account): AWS CDK
   stacks for staging and production (VPC, RDS PostgreSQL 16 with forced TLS, ECS Fargate, ALB with HTTPS, WAF,
   Cognito, Secrets Manager, S3, SQS with a dead-letter queue, IAM, logs, alarms), web and worker Dockerfiles, a
@@ -96,6 +125,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI provisions the logins with non-superuser roles; `postgres` is used only to create `tt_owner`.
 
 ### Changed
+
+- Logging (K2). A run-time allowlist now applies to every log line: unknown keys are dropped, invalid values become
+  `"[dropped]"`, `dropped_fields` counts them, messages are scrubbed, cut at 7 digits or `@` and capped at 200 characters.
+  `error_message` and `error_stack` are no longer log fields and `error_class` is a fixed set, never message text; `logError`
+  adds the scrubbed message and stack only when `NODE_ENV` is not `production` and `TT_ENV` is development or test. The
+  worker and migration entrypoints write only fixed messages and the error class (`logFailure`). New lint rules:
+  `no-console`, `texttorta/no-raw-output`, and a `safe-log-calls` that also refuses aliases, destructuring, held loggers,
+  bracket access, `.call`/`.apply`/`.bind` and fields that are not an object literal or `logFields(...)`. `errorFieldsFor`,
+  `messageClass` and `redactValue` are removed.
+
+- Logging (breaking for callers). `logger.info('message', { field })`: a literal message and allowlisted `LogFields`
+  (`packages/core/src/logger/fields.ts`); `maskPhone` and `maskEmail` return branded types; `logError(logger, message,
+error)` replaces passing an `Error`. The old pino argument order, printf formatting and free-form objects no longer
+  compile. Every existing call was migrated, including the console lines of the edge proxy and the start-up check. The
+  request log line now carries `error_name` and `error_kind` (`domain`, `database`, ...) instead of the error's class name
+  in `error_kind`.
 
 - Review round 6 fixes. Shutdown no longer closes the database pools at the signal: `/api/ready` goes 503, no new
   pools are built, and the pools close when the last in-flight request ends or after 10 s, so requests that need
@@ -188,6 +233,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Contact search, tiered (migrations `0021` to `0023`). The search of the fix round below missed its budget on skewed
+  data and was not bounded (up to 600 ms for a term in 100,000 rows; 50 concurrent broad searches over 6 s). It is
+  replaced: exact and prefix matches are complete, substring matches are best effort within 2,000 candidates, and the
+  response has `partial` instead of `truncated` (the notice reads "Showing the best matches. Narrow your search to see
+  more."). Also: the flags come from the function's own columns, not from the first contact; indexes are built with
+  `CREATE INDEX CONCURRENTLY` (the migration runner now runs a no-transaction file one `-- migrate:statement` part at a
+  time) and the switch holds `ACCESS EXCLUSIVE` for about 0.1 s on 206,000 contacts, where `0020` rewrote the table for
+  about 35 s; the generated search columns, the trigram index and two redundant btrees are dropped; the fold helpers are
+  inlinable (no `SET` clause) and every prefix comparison and index is `COLLATE "C"`; `too_many_terms` counts distinct
+  words; apostrophes are dropped by the fold, so "obrien" finds "O'Brien"; full-width digits are a phone search;
+  `search_timeout` is only for the search statement and has no `Retry-After`; `dropped_fields` of a request line counts
+  what `logFields` dropped (it reported 1); a log message is checked for `@` and 7 digits before it is cut to 200
+  characters; the contacts routes answer other methods with the JSON 405. Breaking for API clients: `contacts`,
+  `hasMore`, `nextCursor`, `truncated` become `items`, `next_cursor`, `partial`.
+
+- Fix round (F1-F8). Migration `0020` (its search design is replaced by the entry above): the text search no longer ranks every match before the cap (the CI timing failure,
+  214 ms for a term in every row): tiers are fetched in order and stop at the cap, by a trigram probe or a walk of the new
+  recency index chosen from a sample of the newest rows; a new generated `search_key` column carries the trigram index;
+  `search_doc` and the query fold NFKC and typographic apostrophes (existing rows are refolded by the migration); a malformed
+  `app.user_id` or `app.agency_id` is `forbidden`, not a raw cast error; more than five words is `too_many_terms`. A search
+  past its own 2 s statement timeout (`SEARCH_STATEMENT_TIMEOUT_MS`) is HTTP 503 `search_timeout` with `Retry-After`. The
+  logger emits one `dropped_fields` per line and replaces a message that holds an `@` or 7 digits with `message_redacted`.
+  `texttorta/no-console` and `texttorta/no-raw-output` also catch `globalThis.console`, aliases of `process` and
+  `import { stdout } from 'node:process'`. New oracle test comparing the paged search with a brute-force query.
 - Audit fix round (D1 to D9). With a database that accepts connections and never answers, `/api/ready` answers 503
   within its 2 s budget even on the first request (the application is built inside the budget), and an API route
   answers 503 `service_unavailable` with `Retry-After` instead of a 500; a failed start is not kept. The

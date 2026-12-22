@@ -1,4 +1,5 @@
 import { cp, stat, writeFile } from 'node:fs/promises';
+import { logFailure } from '@texttorta/core/logging';
 import path from 'node:path';
 import { BUILD_STAMP, sourceFingerprint } from '../../../scripts/source-fingerprint';
 
@@ -32,6 +33,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  logFailure('copying standalone assets failed', error);
   process.exit(1);
 });

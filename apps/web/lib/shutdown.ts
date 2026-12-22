@@ -1,3 +1,4 @@
+import { logFailure } from '@texttorta/core/logging';
 import { beginShutdown } from './app';
 
 /**
@@ -16,13 +17,7 @@ export function installShutdownHooks(
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     proc.once(signal, () => {
       begin().catch((error: unknown) => {
-        console.error(
-          JSON.stringify({
-            level: 'error',
-            msg: 'shutdown: closing the database pools failed',
-            error_kind: error instanceof Error ? error.name : 'unknown',
-          }),
-        );
+        logFailure('shutdown: closing the database pools failed', error);
       });
     });
   }

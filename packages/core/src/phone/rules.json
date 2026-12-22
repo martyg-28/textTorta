@@ -1,0 +1,34 @@
+{
+  "areaCodes": [
+    { "reason": "service_area_code", "pattern": "^[2-9]11$" },
+    { "reason": "fictional_area_code", "codes": ["555"] },
+    { "reason": "premium_rate", "codes": ["900", "976"] },
+    { "reason": "toll_free", "codes": ["800", "833", "844", "855", "866", "877", "888"] },
+    {
+      "reason": "non_geographic",
+      "codes": [
+        "500",
+        "521",
+        "522",
+        "523",
+        "524",
+        "525",
+        "526",
+        "527",
+        "528",
+        "529",
+        "533",
+        "544",
+        "566",
+        "577",
+        "588",
+        "700",
+        "710"
+      ]
+    }
+  ],
+  "exchanges": [
+    { "reason": "service_exchange", "pattern": "^[2-9]11$" },
+    { "reason": "premium_rate", "codes": ["976"] }
+  ]
+}
