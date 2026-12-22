@@ -100,6 +100,18 @@ td {
   vertical-align: middle;
 }
 
+/* On a phone, tables get tighter padding; one that still does not fit scrolls inside its card. */
+@media (max-width: 40rem) {
+  .card {
+    overflow-x: auto;
+  }
+
+  th,
+  td {
+    padding: 0.5rem 0.2rem;
+  }
+}
+
 .actions {
   display: flex;
   gap: 0.5rem;
@@ -215,15 +227,21 @@ textarea {
 
 .inbox {
   display: grid;
-  grid-template-columns: minmax(14rem, 20rem) 1fr;
+  grid-template-columns: minmax(14rem, 20rem) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
 
 @media (max-width: 40rem) {
   .inbox {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* A nowrap preview or a long word must not widen its column. */
+.inbox > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .conversations,

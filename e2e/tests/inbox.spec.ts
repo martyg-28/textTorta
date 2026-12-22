@@ -95,6 +95,35 @@ test('inbox: order a number, receive live, assign, reply held, STOP blocks the n
     return [res.status, ((await res.json()) as { error: { code: string } }).error.code];
   });
   expect(refused).toEqual([409, 'recipient_suppressed']);
+
+  // On a phone neither page scrolls sideways, even with a long preview, a long word and an open thread.
+  await text(request, number, `Could you also tell me ${'about the family plan '.repeat(8)}`);
+  await text(request, number, 'x'.repeat(200));
+  await expect(page.getByTestId('conversation')).toContainText('xxxx');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const noOverflow = () =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        ),
+      )
+      .toBeLessThanOrEqual(0);
+  await noOverflow();
+  await page.goto('/inbox');
+  await expect(page.getByTestId('conversation')).toContainText('xxxx');
+  await noOverflow();
+  await page.getByTestId('conversation').click();
+  await expect(page.getByTestId('message').first()).toBeVisible();
+  await noOverflow();
+  await shot(page, '5-phone-inbox');
+  await page.goto('/numbers');
+  await expect(page.getByTestId('number-row')).toContainText('Active');
+  await noOverflow();
+  await page.getByLabel('Area code').fill('312');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await expect(page.getByTestId('available-row').first()).toBeVisible();
+  await noOverflow();
 });
 
 test('the webhook body limit is 256 KiB on the production server', async ({ request }) => {
