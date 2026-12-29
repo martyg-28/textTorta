@@ -12,9 +12,9 @@ Plan: [`docs/ROADMAP.md`](docs/ROADMAP.md). Honest per-requirement status:
 PostgreSQL with row-level security, a JSON API, contacts (manual add, search) and a messaging core (number
 ordering, two-way inbox, opt-out handling, outbox relayed by the worker, usage ledger). The Telnyx adapter is
 implemented, not verified against the live API - blocked on account/API key and 10DLC brand/campaign approval. Not
-built: contact upload, screening, campaigns, billing, invite email delivery. Infrastructure code (AWS CDK) is
-implemented and synthesised, not deployed: it is blocked on an AWS account (see
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)).
+built: contact upload, screening, campaigns, billing, invite email delivery. Hosting is implemented, not deployed: the default (Render + Neon +
+Auth0, `render.yaml`) is container-tested but has not run on those services, and the AWS CDK alternative is
+synthesised only; both are blocked on accounts (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)).
 Live messaging is off. The repository carries no release-ready product.
 
 ## Layout
@@ -27,7 +27,8 @@ packages/core       Config validation, OIDC and session handling, database pools
                     RBAC, domain services, logger, migration runner, test helpers
 db/migrations       Numbered, forward-only SQL migrations
 e2e                 Playwright tests, the test-only OIDC provider and the e2e stack
-infra               AWS CDK app, Dockerfiles and deploy scripts (docs/DEPLOYMENT.md); not deployed
+infra               Dockerfiles, AWS CDK app and deploy scripts (docs/DEPLOYMENT.md); not deployed
+render.yaml         Render Blueprint for the default hosting
 legacy              v0.5 Python pilot, reference only
 ```
 
@@ -88,7 +89,8 @@ curl http://127.0.0.1:3000/api/ready        # 200 {"status":"ready"} once both p
 
 With `TT_ENV=production` every database URL must carry exactly one `sslmode=verify-full` and no white space or
 control characters (add `sslrootcert` when the server certificate is not signed by a system CA; `verify-ca` is not
-accepted), the issuer must be an Amazon Cognito user pool and the process refuses to start otherwise, listing every
+accepted), the issuer must be an Auth0 tenant, an Amazon Cognito user pool or on the host named in
+`AUTH_ISSUER_CUSTOM_DOMAIN`, and the process refuses to start otherwise, listing every
 problem it found.
 
 `/api/health` is liveness: the container or orchestrator uses it to decide whether to restart the process; it has no
@@ -125,10 +127,11 @@ TT_ENV=development DATABASE_URL=postgres://... DATABASE_URL_SYSTEM=postgres://..
 ## Sign-in configuration
 
 `apps/web` needs `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_REDIRECT_URI`, `SESSION_SECRET` (at least 32 bytes, no
-default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `AUTH_LOGOUT_URL` (the Cognito hosted-UI logout endpoint),
+default) and `APP_BASE_URL`; `AUTH_CLIENT_SECRET`, `AUTH_LOGOUT_URL` (the provider's logout endpoint: Cognito's `/logout` or Auth0's `/v2/logout`),
+`AUTH_ISSUER_CUSTOM_DOMAIN`,
 `SESSION_SECRET_PREVIOUS` (key rotation) and `DB_CONNECTION_TIMEOUT_MS`, `DB_POOL_MAX`, `DB_POOL_MAX_SYSTEM` and `SEARCH_STATEMENT_TIMEOUT_MS` (milliseconds, default 2000) are optional. Generate the session secret
 with `openssl rand -base64 48` (at least 32 bytes after decoding, or at least 43 characters; with at least 16
-different characters and no short repeated pattern). A production build refuses a non-Cognito issuer unless `TT_ENV=test`, `TT_ALLOW_TEST_ISSUER=1` and a
+different characters and no short repeated pattern). A production build refuses any other issuer unless `TT_ENV=test`, `TT_ALLOW_TEST_ISSUER=1` and a
 loopback issuer (the e2e stack only; it logs a warning at every start). Inviting never creates an account at the identity provider:
 the invitee signs up with the pool's own email verification and then opens the invite link. See `.env.example`. The server reads real environment variables; `npm start` in `apps/web` also loads `../../.env` if
 present. Invite emails are not sent: the invite link is shown once to the inviter. `npm run e2e` needs a prior

@@ -23,7 +23,7 @@ apps/web          Next.js (App Router): UI and HTTP API route handlers
 apps/worker       Long-running Node process: relays the message outbox to the provider. SQS consumers and scheduled jobs are planned
 packages/core     Domain logic, data access, migrations runner (no framework imports)
 db/migrations     Numbered SQL files: the only way schema changes (forward-only, see 'Migration policy' in section 13)
-infra             AWS CDK app (TypeScript), Dockerfiles, deploy scripts. Synthesised and tested, never deployed
+infra             Dockerfiles and their entrypoints; AWS CDK app (alternative hosting). Never deployed
 legacy            v0.5 Python pilot, reference only, removed once policy tests are ported
 docs              Architecture, roadmap, audit reports. Deployment guide and infrastructure cost estimate; telecom costs and runbooks are planned
 ```
@@ -31,7 +31,14 @@ docs              Architecture, roadmap, audit reports. Deployment guide and inf
 `packages/core` must not import from `apps/*`. The SMS provider port and its two
 adapters live in `packages/core/src/messaging`.
 
-## 3. Runtime topology (AWS) (infrastructure implemented and synthesised, not deployed)
+## 3. Runtime topology (nothing deployed)
+
+**Default: Render + Neon + Auth0** (`render.yaml`; container-tested, never run on those services). A Render web
+service and background worker from `infra/docker/`, Neon PostgreSQL 16 over its direct endpoint with
+`sslmode=verify-full` against Node's bundled roots, and Auth0 for sign-in. Migrations are the web service's
+pre-deploy command. Details and limits: `docs/DEPLOYMENT.md`.
+
+### Alternative: AWS (implemented and synthesised, not deployed)
 
 The code is in `infra/`, the procedure in `docs/DEPLOYMENT.md`. Items below that depend on application features
 (queue consumers, imports) are still planned.
@@ -230,8 +237,12 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   endpoints and signing keys come from discovery (`/.well-known/openid-configuration` and the advertised `jwks_uri`,
   cached), so there is no `AUTH_JWKS_URL`. ID tokens must be RS256 or ES256 and pass iss, aud, exp and nonce checks;
   when `aud` has several values `azp` must equal the client id, and a present `azp` must always equal it.
-- Issuer rule: the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is
-  `https://cognito-idp.<region>.amazonaws.com/<pool-id>` when `TT_ENV=production` OR `NODE_ENV=production` (every
+- A user is the pair (issuer, subject) (`users.auth_issuer`, `users.auth_subject`, migration `0034`): the same
+  `sub` from another issuer is another user.
+- Issuer rule: the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is an Auth0 tenant
+  (`https://<tenant>[.<region>].auth0.com/`), a Cognito user pool
+  (`https://cognito-idp.<region>.amazonaws.com/<pool-id>`) or an https URL on the host named in
+  `AUTH_ISSUER_CUSTOM_DOMAIN`, never a loopback host, when `TT_ENV=production` OR `NODE_ENV=production` (every
   `next build` / `npm start`). The only exemption is a production build with `TT_ENV=test` AND
   `TT_ALLOW_TEST_ISSUER=1`, which the e2e stack uses; it logs a loud warning at every boot. `TT_ENV=production`
   never allows it.
@@ -253,8 +264,8 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   that runs ahead or behind by minutes does not log anyone out or lock anyone out; `GET /api/ready` logs a warning with the
   skew in seconds (at most once a minute) when the two clocks are more than 30 seconds apart, and answers 503 only when they
   are more than 9 minutes apart (close to the 10-minute limit where new sessions would be refused). Keep both on NTP. A failed revocation makes sign-out an error rather than a silent
-  success. After revoking, the browser is sent to `AUTH_LOGOUT_URL` (the Cognito hosted-UI `/logout`, with `client_id`
-  and `logout_uri` = `APP_BASE_URL`, which must be a registered sign-out URL) or else to the discovery document's
+  success. After revoking, the browser is sent to `AUTH_LOGOUT_URL` (Cognito's `/logout` or Auth0's `/v2/logout`, with `client_id`,
+  `logout_uri` and for `/v2/logout` also `returnTo` = `APP_BASE_URL`, which must be a registered sign-out URL) or else to the discovery document's
   `end_session_endpoint` if it advertises one, or else stays local. Removing a member still takes effect on the next
   request because membership is read on every request.
 - A user may belong to several agencies; the active agency is a hint cookie that is re-validated on every request.
