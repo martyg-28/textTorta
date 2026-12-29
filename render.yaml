@@ -1,0 +1,91 @@
+# Render Blueprint: the default hosting (docs/DEPLOYMENT.md, "Render + Neon + Auth0"). The database is on Neon and
+# sign-in on Auth0; neither is declared here. Values marked `sync: false` are asked for when the Blueprint is
+# created and are never stored in this file. infra/test/render.test.ts checks its structure.
+#
+# Neither service migrates, deploys on its own or holds the database owner's password: the GitHub workflow
+# .github/workflows/deploy-render.yml migrates and then calls each service's deploy hook.
+services:
+  - type: web
+    name: texttorta-web
+    runtime: docker
+    plan: starter
+    region: virginia
+    dockerfilePath: ./infra/docker/web.Dockerfile
+    dockerContext: .
+    # Deployed by the workflow, after it has migrated the database.
+    autoDeployTrigger: 'off'
+    # Liveness only, so a database outage does not restart the one instance.
+    healthCheckPath: /api/health
+    envVars:
+      - key: TT_ENV
+        value: production
+      # Listen on every interface; Render sets PORT.
+      - key: HOSTNAME
+        value: 0.0.0.0
+      # There is no private probe listener on Render: /api/ready answers only requests made from the instance.
+      - key: READY_LOCAL_ONLY
+        value: 'true'
+      - key: APP_BASE_URL
+        sync: false
+      - key: AUTH_REDIRECT_URI
+        sync: false
+      - key: AUTH_ISSUER
+        sync: false
+      - key: AUTH_CLIENT_ID
+        sync: false
+      - key: AUTH_CLIENT_SECRET
+        sync: false
+      - key: AUTH_LOGOUT_URL
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      # The Neon DIRECT endpoint, never the -pooler one: migrations hold a session advisory lock.
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: '5432'
+      - key: DB_NAME
+        value: texttorta
+      - key: DB_APP_USER
+        value: tt_app_login
+      - key: DB_APP_PASSWORD
+        sync: false
+      - key: DB_SYSTEM_USER
+        value: tt_system_login
+      - key: DB_SYSTEM_PASSWORD
+        sync: false
+      - key: MESSAGING_PROVIDER
+        value: none
+      - key: LIVE_SENDING_ENABLED
+        value: 'false'
+
+  - type: worker
+    name: texttorta-worker
+    runtime: docker
+    plan: starter
+    region: virginia
+    dockerfilePath: ./infra/docker/worker.Dockerfile
+    dockerContext: .
+    # Deployed by the workflow, after the web service.
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: TT_ENV
+        value: production
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: '5432'
+      - key: DB_NAME
+        value: texttorta
+      - key: DB_APP_USER
+        value: tt_app_login
+      - key: DB_APP_PASSWORD
+        sync: false
+      - key: DB_SYSTEM_USER
+        value: tt_system_login
+      - key: DB_SYSTEM_PASSWORD
+        sync: false
+      - key: MESSAGING_PROVIDER
+        value: none
+      - key: LIVE_SENDING_ENABLED
+        value: 'false'

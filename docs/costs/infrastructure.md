@@ -1,13 +1,30 @@
-# AWS infrastructure cost estimate
+# Infrastructure cost estimate
 
-**Every number on this page is an unverified estimate.** Unit prices are remembered list prices for
-`us-east-1`, on demand, in US dollars. They were not looked up in the AWS price list or calculator, nothing has
-been deployed, and no bill exists. Check them with the AWS Pricing Calculator before making a decision.
+**Every number on this page is an unverified estimate.** Unit prices are remembered list prices in US dollars. They
+were not looked up, nothing has been deployed, and no bill exists. Check them before making a decision. Telecom
+costs (messages, numbers, registration, carrier fees) are out of scope here. Taxes, support plans, domain
+registration and engineering time are not included.
 
-Telecom costs (messages, numbers, registration, carrier fees) are out of scope here and documented separately.
-Taxes, support plans, free-tier credits, domain registration and engineering time are not included.
+## Render + Neon + Auth0 (default), one production environment
 
-## Assumptions (unverified)
+| Component                                          | USD per month (unverified estimate) |
+| -------------------------------------------------- | ----------------------------------: |
+| Render web service, Starter                        |                             about 7 |
+| Render background worker, Starter                  |                             about 7 |
+| Neon Launch: 0.25 compute unit always on, a few GB |                      about 20 to 30 |
+| Auth0 free tier                                    |                                   0 |
+| SMTP provider free tier (verification email)       |                                   0 |
+| **Total (unverified estimate)**                    |                  **about 35 to 45** |
+
+It assumes one agency sending about 6,000 texts a day. Compute that scales up under load, a staging copy, a paid
+Render workspace or Auth0 plan, or business associate agreements (needed if the data is health information; see
+[`../DEPLOYMENT.md`](../DEPLOYMENT.md)) would all raise it, the last by a large amount.
+
+## AWS (alternative)
+
+Prices below are for `us-east-1`, on demand.
+
+### Assumptions (unverified)
 
 - 730 hours per month. The sizes in `infra/lib/config.ts`, with the minimum task count (no scaling out).
 - Staging: little traffic, about 1 million requests, 10 GB through NAT, 2 GB of logs.
@@ -15,7 +32,7 @@ Taxes, support plans, free-tier credits, domain registration and engineering tim
   capacity unit on average, under 10,000 monthly active users.
 - Internet data transfer out stays under the monthly free allowance.
 
-## Unit prices used (unverified)
+### Unit prices used (unverified)
 
 | Item                                 | Estimate                                        |
 | ------------------------------------ | ----------------------------------------------- |
@@ -29,7 +46,7 @@ Taxes, support plans, free-tier credits, domain registration and engineering tim
 | Secrets Manager / KMS key            | $0.40 per secret / $1 per key                   |
 | CloudWatch                           | $0.50 per GB of logs, $0.10 per alarm           |
 
-## Monthly estimate per stage (all unverified estimates)
+### Monthly estimate per stage (all unverified estimates)
 
 | Component                                   | Staging (USD, est.) | Production (USD, est.) |
 | ------------------------------------------- | ------------------: | ---------------------: |
@@ -44,7 +61,7 @@ Taxes, support plans, free-tier credits, domain registration and engineering tim
 | ECR, S3, SQS, Cognito                       |                   1 |                      3 |
 | **Total (unverified estimate)**             |       **about 109** |          **about 288** |
 
-## What moves the number
+### What moves the number
 
 - The NAT gateways, load balancer and addresses are a fixed floor of about $60 (staging) and $105 (production)
   whatever the traffic. Destroying staging when idle is the largest saving there.

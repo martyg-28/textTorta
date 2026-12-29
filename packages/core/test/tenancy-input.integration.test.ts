@@ -86,7 +86,14 @@ describe('G9: defence in depth, the database layer', () => {
       ),
     ).toBe('invalid_input');
     expect(
-      await codeOf(db.system.upsertUser(`sub-${unique('x')}`, 'a\u0000b@example.com', true)),
+      await codeOf(
+        db.system.upsertUser(
+          'https://issuer.test',
+          `sub-${unique('x')}`,
+          'a\u0000b@example.com',
+          true,
+        ),
+      ),
     ).toBe('invalid_input');
   });
 

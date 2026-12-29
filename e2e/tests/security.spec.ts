@@ -160,7 +160,7 @@ test.describe('sessions, cookies and redirects', () => {
   });
 });
 
-test.describe('B2 and G4: production refuses to start without a Cognito issuer', () => {
+test.describe('B2 and G4: production refuses to start without an allowed issuer', () => {
   const server = path.resolve(
     import.meta.dirname,
     '../../apps/web/.next/standalone/apps/web/server.js',
@@ -225,7 +225,8 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
   const COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_AbC123xyz';
   // The log carries only the fixed issue vocabulary (K2): the variable and the code of the rule it broke,
   // never the value or the message.
-  const COGNITO_RULE = 'AUTH_ISSUER: invalid (cognito_required)';
+  const NOT_ALLOWED_RULE = 'AUTH_ISSUER: invalid (issuer_not_allowed)';
+  const LOOPBACK_ISSUER_RULE = 'AUTH_ISSUER: invalid (loopback_issuer)';
   const HTTPS_RULE = 'AUTH_ISSUER: invalid (https_required)';
   const LOOPBACK_RULE = 'TT_ALLOW_TEST_ISSUER: invalid (loopback_only)';
 
@@ -254,9 +255,10 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     r.lines.some((l) => l.level === 'warn' && String(l.msg).includes('TEST IDENTITY PROVIDER'));
 
   for (const [issuer, issues] of [
-    ['https://accounts.example.com', [COGNITO_RULE]],
-    ['http://127.0.0.1:4101', [HTTPS_RULE, COGNITO_RULE]],
-    ['https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x', [COGNITO_RULE]],
+    ['https://accounts.example.com', [NOT_ALLOWED_RULE]],
+    ['http://127.0.0.1:4101', [LOOPBACK_ISSUER_RULE]],
+    ['http://tenant.eu.auth0.com/', [HTTPS_RULE]],
+    ['https://cognito-idp.us-east-1.amazonaws.com.evil.example/us-east-1_x', [NOT_ALLOWED_RULE]],
   ] as const) {
     test(`TT_ENV=production exits 1 with the exact message for ${issuer}`, async () => {
       refused(await start({ AUTH_ISSUER: issuer }), [...issues]);
@@ -269,15 +271,25 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     expect(warned(r)).toBe(false);
   });
 
-  test('G4: NODE_ENV=production with TT_ENV=test and no flag refuses a non-Cognito issuer', async () => {
+  test('starts for an Auth0 issuer, with no warning', async () => {
+    const r = await start({ AUTH_ISSUER: 'https://my-agency.us.auth0.com/' });
+    expect(ran(r)).toMatchObject({ tt_env: 'production', test_issuer_allowed: false });
+    expect(warned(r)).toBe(false);
+  });
+
+  test('a missing issuer is refused as missing', async () => {
+    refused(await start({ AUTH_ISSUER: '' }), ['AUTH_ISSUER: missing']);
+  });
+
+  test('G4: NODE_ENV=production with TT_ENV=test and no flag refuses an issuer that is not allowed', async () => {
     refused(await start({ TT_ENV: 'test', AUTH_ISSUER: 'https://accounts.example.com' }), [
-      COGNITO_RULE,
+      NOT_ALLOWED_RULE,
     ]);
   });
 
   test('G4: NODE_ENV=production with TT_ENV=development refuses it too', async () => {
     refused(await start({ TT_ENV: 'development', AUTH_ISSUER: 'https://accounts.example.com' }), [
-      COGNITO_RULE,
+      NOT_ALLOWED_RULE,
     ]);
   });
 
@@ -298,7 +310,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
         TT_ALLOW_TEST_ISSUER: '1',
         AUTH_ISSUER: 'https://accounts.example.com',
       }),
-      [LOOPBACK_RULE, COGNITO_RULE],
+      [LOOPBACK_RULE, NOT_ALLOWED_RULE],
     );
   });
 
@@ -324,7 +336,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
         TT_ALLOW_TEST_ISSUER: '1',
         AUTH_ISSUER: 'https://accounts.example.com',
       }),
-      [COGNITO_RULE],
+      [NOT_ALLOWED_RULE],
     );
   });
 
@@ -336,7 +348,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
           TT_ALLOW_TEST_ISSUER: value,
           AUTH_ISSUER: 'https://accounts.example.com',
         }),
-        [COGNITO_RULE],
+        [NOT_ALLOWED_RULE],
       );
     }
   });

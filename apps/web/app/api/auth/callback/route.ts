@@ -31,6 +31,7 @@ export const GET = publicRoute(
         flow,
       );
       const user = await app.db.system.upsertUser(
+        identity.issuer,
         identity.subject,
         identity.email,
         identity.emailVerified,

@@ -31,8 +31,8 @@ describe('G6: an unverified address never replaces a verified one', () => {
   it('keeps the last verified address when the provider then asserts a different, unverified one', async () => {
     const sub = unique('sub');
     const verified = addr('verified');
-    const first = await db.system.upsertUser(sub, verified, true);
-    const result = await db.system.upsertUser(sub, addr('attacker'), false);
+    const first = await db.system.upsertUser('https://issuer.test', sub, verified, true);
+    const result = await db.system.upsertUser('https://issuer.test', sub, addr('attacker'), false);
     expect(result).toEqual({ userId: first.userId, email: verified, emailVerified: true });
     expect(await storedRow(sub)).toMatchObject({ email: verified, email_verified: true });
   });
@@ -40,8 +40,8 @@ describe('G6: an unverified address never replaces a verified one', () => {
   it('keeps it when the same address is asserted unverified', async () => {
     const sub = unique('sub');
     const verified = addr('same');
-    await db.system.upsertUser(sub, verified, true);
-    expect(await db.system.upsertUser(sub, verified, false)).toMatchObject({
+    await db.system.upsertUser('https://issuer.test', sub, verified, true);
+    expect(await db.system.upsertUser('https://issuer.test', sub, verified, false)).toMatchObject({
       email: verified,
       emailVerified: true,
     });
@@ -50,8 +50,8 @@ describe('G6: an unverified address never replaces a verified one', () => {
   it('records the unverified candidate nowhere in the database', async () => {
     const sub = unique('sub');
     const candidate = addr('candidate-never-stored');
-    await db.system.upsertUser(sub, addr('real'), true);
-    await db.system.upsertUser(sub, candidate, false);
+    await db.system.upsertUser('https://issuer.test', sub, addr('real'), true);
+    await db.system.upsertUser('https://issuer.test', sub, candidate, false);
     const dump = await withClient(t.ownerUrl, async (c) => {
       const parts: string[] = [];
       for (const table of ['users', 'invites', 'audit_log', 'memberships', 'agencies']) {
@@ -68,8 +68,8 @@ describe('G6: an unverified address never replaces a verified one', () => {
   it('a verified address does replace another verified one (the provider is the authority)', async () => {
     const sub = unique('sub');
     const next = addr('next');
-    await db.system.upsertUser(sub, addr('prev'), true);
-    expect(await db.system.upsertUser(sub, next, true)).toMatchObject({
+    await db.system.upsertUser('https://issuer.test', sub, addr('prev'), true);
+    expect(await db.system.upsertUser('https://issuer.test', sub, next, true)).toMatchObject({
       email: next,
       emailVerified: true,
     });
@@ -80,16 +80,16 @@ describe('G6: an unverified address never replaces a verified one', () => {
     const a = addr('a');
     const b = addr('b');
     const c = addr('c');
-    await db.system.upsertUser(sub, a, false);
-    expect(await db.system.upsertUser(sub, b, false)).toMatchObject({
+    await db.system.upsertUser('https://issuer.test', sub, a, false);
+    expect(await db.system.upsertUser('https://issuer.test', sub, b, false)).toMatchObject({
       email: b,
       emailVerified: false,
     });
-    expect(await db.system.upsertUser(sub, c, true)).toMatchObject({
+    expect(await db.system.upsertUser('https://issuer.test', sub, c, true)).toMatchObject({
       email: c,
       emailVerified: true,
     });
-    expect(await db.system.upsertUser(sub, c, true)).toMatchObject({
+    expect(await db.system.upsertUser('https://issuer.test', sub, c, true)).toMatchObject({
       email: c,
       emailVerified: true,
     });
@@ -97,8 +97,10 @@ describe('G6: an unverified address never replaces a verified one', () => {
 
   it('still validates the address it keeps the row for', async () => {
     const sub = unique('sub');
-    await db.system.upsertUser(sub, addr('v'), true);
-    await expect(db.system.upsertUser(sub, 'not an address', false)).rejects.toMatchObject({
+    await db.system.upsertUser('https://issuer.test', sub, addr('v'), true);
+    await expect(
+      db.system.upsertUser('https://issuer.test', sub, 'not an address', false),
+    ).rejects.toMatchObject({
       code: 'invalid_email',
     });
   });

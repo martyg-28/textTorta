@@ -126,6 +126,77 @@ describe('production issuer rule', () => {
   });
 });
 
+describe('production issuer rule: Auth0 and a named custom domain', () => {
+  const issuerCodes = (env: Record<string, string | undefined>) => configIssueCodes(issuesOf(env));
+
+  it.each([
+    'https://tenant.auth0.com/',
+    'https://my-agency.us.auth0.com/',
+    'https://my-agency.eu.auth0.com/',
+    'https://dev-x1.au.auth0.com/',
+  ])('accepts %s, kept exactly as written', (issuer) => {
+    const c = loadAuthConfig({ ...prod, AUTH_ISSUER: issuer });
+    expect(c.issuer).toBe(issuer);
+    expect(c.strict).toBe(true);
+    expect(c.testIssuerAllowed).toBe(false);
+  });
+
+  it.each([
+    ['no trailing slash', 'https://tenant.auth0.com', 'issuer_form'],
+    ['a path', 'https://tenant.auth0.com/x/', 'issuer_form'],
+    ['a port', 'https://tenant.auth0.com:8443/', 'issuer_form'],
+    ['a query', 'https://tenant.auth0.com/?a=1', 'issuer_form'],
+    ['userinfo', 'https://user@tenant.auth0.com/', 'issuer_form'],
+    ['the bare domain', 'https://auth0.com/', 'issuer_not_allowed'],
+    ['a look-alike suffix', 'https://tenant.auth0.com.evil.example/', 'issuer_not_allowed'],
+    ['a look-alike prefix', 'https://evilauth0.com/', 'issuer_not_allowed'],
+    ['a host in userinfo', 'https://tenant.auth0.com@evil.example/', 'issuer_not_allowed'],
+    ['loopback over https', 'https://127.0.0.1/', 'loopback_issuer'],
+    ['localhost', 'https://localhost:4010', 'loopback_issuer'],
+    ['the test issuer', 'http://127.0.0.1:4010', 'loopback_issuer'],
+    ['plain http', 'http://tenant.auth0.com/', 'https_required'],
+  ])('refuses %s with one code', (_, issuer, rule) => {
+    expect(issuerCodes({ ...prod, AUTH_ISSUER: issuer })).toEqual([
+      `AUTH_ISSUER: invalid (${rule})`,
+    ]);
+  });
+
+  it('a missing issuer is reported as missing', () => {
+    expect(issuerCodes({ ...prod, AUTH_ISSUER: undefined })).toEqual(['AUTH_ISSUER: missing']);
+  });
+
+  it.each(['https://login.example.com/', 'https://login.example.com'])(
+    'accepts %s only when the host is named',
+    (issuer) => {
+      expect(issuerCodes({ ...prod, AUTH_ISSUER: issuer })).toEqual([
+        'AUTH_ISSUER: invalid (issuer_not_allowed)',
+      ]);
+      const env = { ...prod, AUTH_ISSUER: issuer, AUTH_ISSUER_CUSTOM_DOMAIN: 'login.example.com' };
+      expect(loadAuthConfig(env).issuer).toBe(issuer);
+    },
+  );
+
+  it.each([
+    'https://other.example.com/',
+    'https://login.example.com.evil.example/',
+    'https://sub.login.example.com/',
+    'https://login.example.com:8443/',
+    'https://LOGIN.example.com/',
+    'https://login.example.com/?x=1',
+  ])('the named domain does not allow %s', (issuer) => {
+    const env = { ...prod, AUTH_ISSUER: issuer, AUTH_ISSUER_CUSTOM_DOMAIN: 'login.example.com' };
+    expect(() => loadAuthConfig(env)).toThrow(ConfigError);
+  });
+
+  it.each(['127.0.0.1', 'localhost', 'idp.localhost', '10.0.0.5', '*.example.com', 'a.com/b'])(
+    'refuses %s as the custom domain',
+    (domain) => {
+      const env = { ...prod, AUTH_ISSUER: `https://${domain}/`, AUTH_ISSUER_CUSTOM_DOMAIN: domain };
+      expect(() => loadAuthConfig(env)).toThrow(ConfigError);
+    },
+  );
+});
+
 const TEST_ISSUER = 'http://127.0.0.1:4010';
 const testStack = {
   ...dev,
@@ -519,7 +590,15 @@ describe('D5: every rule has its own code in the log vocabulary', () => {
   };
 
   it.each([
-    ['cognito_required', { ...prod, AUTH_ISSUER: 'https://accounts.example.com' }, 'AUTH_ISSUER'],
+    ['issuer_not_allowed', { ...prod, AUTH_ISSUER: 'https://accounts.example.com' }, 'AUTH_ISSUER'],
+    ['loopback_issuer', { ...prod, AUTH_ISSUER: 'http://127.0.0.1:4010' }, 'AUTH_ISSUER'],
+    ['https_required', { ...prod, AUTH_ISSUER: 'http://tenant.eu.auth0.com/' }, 'AUTH_ISSUER'],
+    ['issuer_form', { ...prod, AUTH_ISSUER: 'https://tenant.eu.auth0.com' }, 'AUTH_ISSUER'],
+    [
+      'domain_form',
+      { ...prod, AUTH_ISSUER_CUSTOM_DOMAIN: 'https://login.example.com' },
+      'AUTH_ISSUER_CUSTOM_DOMAIN',
+    ],
     ['https_required', { ...test, AUTH_ISSUER: 'http://accounts.example.com' }, 'AUTH_ISSUER'],
     ['not_url', { ...prod, AUTH_ISSUER: 'nope' }, 'AUTH_ISSUER'],
     ['weak_secret', { ...prod, SESSION_SECRET: 'short' }, 'SESSION_SECRET'],
@@ -546,7 +625,7 @@ describe('D5: every rule has its own code in the log vocabulary', () => {
       }),
     ).toEqual([
       'TT_ALLOW_TEST_ISSUER: invalid (loopback_only)',
-      'AUTH_ISSUER: invalid (cognito_required)',
+      'AUTH_ISSUER: invalid (issuer_not_allowed)',
     ]);
   });
 });

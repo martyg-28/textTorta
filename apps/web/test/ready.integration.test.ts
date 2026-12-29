@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, loadRuntimeConfig } from '@texttorta/core';
 import { installApp, type App } from '../lib/app';
 import { GET as healthGet } from '../app/api/health/route';
@@ -248,3 +248,35 @@ function envFor(harness: ApiHarness): Record<string, string> {
     DATABASE_URL_SYSTEM: harness.t.systemUrl,
   };
 }
+
+describe('READY_LOCAL_ONLY (a host with no private probe listener)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const from = (host: string): Request =>
+    new Request('http://internal/api/ready', { headers: { host } });
+
+  it('answers requests addressed to this machine and hides the probe from everything else', async () => {
+    vi.stubEnv('READY_LOCAL_ONLY', 'true');
+    for (const host of ['127.0.0.1:10000', 'localhost:3000', '[::1]:3000']) {
+      expect((await readyGet(from(host))).status, host).toBe(200);
+    }
+    for (const host of [
+      'app.example.com',
+      '127.0.0.1.evil.example',
+      'localhost.evil.example',
+      '',
+    ]) {
+      const res = await readyGet(from(host));
+      expect(res.status, host).toBe(404);
+      expect(await res.text()).not.toContain('ready');
+    }
+    expect((await readyGet()).status).toBe(404);
+  });
+
+  it('changes nothing unless it is exactly true', async () => {
+    vi.stubEnv('READY_LOCAL_ONLY', '');
+    expect((await readyGet(from('app.example.com'))).status).toBe(200);
+  });
+});

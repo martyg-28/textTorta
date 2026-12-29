@@ -72,6 +72,24 @@ production database URLs; the deploy-order sentence naming every migration on th
 
 ## Infrastructure (M7, partial)
 
+### Default hosting: Render + Neon + Auth0
+
+**Implemented and container-tested, not run on real Render, Neon or Auth0: blocked on those accounts.** `render.yaml`
+(web and worker), the migration entrypoint in the web image and the workflow that runs it before deploying
+(`.github/workflows/deploy-render.yml`, never run), the Auth0 issuer rule, issuer-bound users (migration
+`0034`) and Auth0 sign-out. Checked: the blueprint's structure (`infra/test/render.test.ts`; Render publishes no
+schema to validate against) and the workflow's (same file); the issuer rules (`packages/core/src/auth/config.test.ts`, `e2e/tests/security.spec.ts`);
+issuer binding (`packages/core/test/auth-issuer.integration.test.ts`, `apps/web/test/auth-issuer.integration.test.ts`);
+and by hand, both images against a throwaway TLS-only PostgreSQL 16 with a throwaway certificate authority
+(migration twice and login creation from the web image, `/api/health` and `/api/ready` 200, worker start, and the
+`DB_CA_PATH` variant).
+
+**Required and not done:** a smoke run against a real Neon branch (migrate twice, then `/api/ready`), then sign-up,
+sign-in and sign-out through a real Auth0 tenant. **Open question:** whether the data is health information, which
+would require business associate agreements from every provider (`docs/DEPLOYMENT.md`).
+
+### Alternative: AWS
+
 **Implemented and synthesised, not deployed: blocked on an AWS account.** `infra/` holds the AWS CDK app for
 staging and production, the web and worker Dockerfiles, the migration task and deploy scripts;
 `.github/workflows/deploy.yml` is the manual deploy. Guide: `docs/DEPLOYMENT.md`; cost estimate (unverified):
@@ -93,7 +111,7 @@ logs, secret rotation, SES for Cognito email.
 | E1  | No simulated functionality presented as production | Met for what exists. The landing page labels unbuilt features "in development"; the invite API returns `emailDelivery: 'not_sent'` (`e2e/tests/landing.spec.ts`).              |
 | E2  | No hardcoded credentials                           | Met on reading: no secret defaults; throwaway local-dev logins are labelled; gitleaks runs in CI. A full-history scan was not run.                                             |
 | E3  | No fabricated verification results                 | Vacuously met: there is no verification feature.                                                                                                                               |
-| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0023` and `0030` to `0033`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy"). |
+| E4  | Database migrations                                | Met: checksummed, advisory-locked, forward-only runner, migrations `0001` to `0023` and `0030` to `0034`; no down migrations (see `docs/ARCHITECTURE.md`, "Migration policy"). |
 | E5  | Idempotent event processing                        | Met for provider webhooks: unique `(provider, event_id)`, so a redelivery has no effect (see "Messaging core").                                                                |
 | E6  | Transactional outbox                               | Met for outbound messages: `outbox` table relayed by the worker (see "Messaging core").                                                                                        |
 | E7  | Validate provider webhook signatures               | **Met in code**: `POST /api/webhooks/telnyx` (Ed25519, 5-minute window), tested with locally generated keys, not against live Telnyx.                                          |

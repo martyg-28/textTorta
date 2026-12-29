@@ -572,6 +572,7 @@ describe('T8: invites', () => {
   it('matches the email case-insensitively', async () => {
     const { agencyId, owner } = await makeAgency(db, 'case');
     const u = await db.system.upsertUser(
+      'https://issuer.test',
       unique('sub-case'),
       `${unique('MiXeD')}@Example.COM`,
       true,

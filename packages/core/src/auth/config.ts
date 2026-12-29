@@ -3,13 +3,26 @@ import { TT_ENVS, isLoopbackHost, parseEnv, type Env, type TtEnv } from '../conf
 import type { ConfigRule } from '../logger/fields';
 
 /**
- * The only issuer a production process accepts: an Amazon Cognito user pool,
- * `https://cognito-idp.<region>.amazonaws.com/<pool-id>`, where the pool id starts with the same region.
- * The whole string is matched, so userinfo, ports, paths, query strings and look-alike hosts cannot slip
- * through.
+ * The issuers a production process accepts: an Amazon Cognito user pool, an Auth0 tenant, or one custom domain
+ * named explicitly in AUTH_ISSUER_CUSTOM_DOMAIN. Each is matched against the whole configured string, so
+ * userinfo, ports, query strings and look-alike hosts cannot slip through, and the value must be written
+ * exactly as the provider writes its `iss` claim.
+ *
+ * Cognito: `https://cognito-idp.<region>.amazonaws.com/<pool-id>`, where the pool id starts with the region.
  */
 const COGNITO_ISSUER_RE =
   /^https:\/\/cognito-idp\.([a-z]{2}(?:-[a-z]+)+-[0-9]+)\.amazonaws\.com\/(\1_[A-Za-z0-9]+)$/;
+
+/** Auth0: `https://<tenant>.auth0.com/` or `https://<tenant>.<region>.auth0.com/`, with the trailing slash. */
+const AUTH0_ISSUER_RE =
+  /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z]{2})?\.auth0\.com\/$/;
+
+/** Hosts that belong to a known provider: a wrong value there is a matter of form, not of the host. */
+const KNOWN_PROVIDER_HOST_RE = /(?:^cognito-idp\.[a-z0-9-]+\.amazonaws\.com|\.auth0\.com)$/;
+
+/** A lower-case DNS name with an alphabetic top-level label: no IP address, port, scheme or path. */
+const DNS_NAME_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** Region and pool id of a Cognito issuer URL, or null when the URL is not exactly that form. */
 export function parseCognitoIssuer(issuer: string): { region: string; userPoolId: string } | null {
@@ -19,6 +32,49 @@ export function parseCognitoIssuer(issuer: string): { region: string; userPoolId
 }
 
 export const isCognitoIssuer = (issuer: string): boolean => parseCognitoIssuer(issuer) !== null;
+
+/** True when `domain` may be named as AUTH_ISSUER_CUSTOM_DOMAIN. */
+export function isCustomIssuerDomain(domain: string): boolean {
+  return domain.length <= 253 && DNS_NAME_RE.test(domain) && !domain.endsWith('.localhost');
+}
+
+/** Why a production process refuses `issuer`, as the rule it breaks, or null when it accepts it. */
+export function productionIssuerProblem(
+  issuer: string,
+  customDomain?: string,
+): 'not_url' | 'loopback_issuer' | 'https_required' | 'issuer_form' | 'issuer_not_allowed' | null {
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    return 'not_url';
+  }
+  // The test issuer (or anything else on this machine) is never a production identity provider.
+  if (isLoopbackHost(url.hostname) || url.hostname.endsWith('.localhost')) return 'loopback_issuer';
+  if (url.protocol !== 'https:') return 'https_required';
+  if (COGNITO_ISSUER_RE.test(issuer) || AUTH0_ISSUER_RE.test(issuer)) return null;
+  if (
+    customDomain !== undefined &&
+    isCustomIssuerDomain(customDomain) &&
+    url.host === customDomain
+  ) {
+    const canonical = issuer === url.href || `${issuer}/` === url.href;
+    const bare = url.username === '' && url.password === '' && !/[?#]/.test(issuer);
+    return canonical && bare ? null : 'issuer_form';
+  }
+  return KNOWN_PROVIDER_HOST_RE.test(url.hostname) ? 'issuer_form' : 'issuer_not_allowed';
+}
+
+const ISSUER_MESSAGES = {
+  loopback_issuer: 'in production must not be on this machine (no test issuer)',
+  https_required:
+    'must be https (http only for localhost or a loopback address outside production)',
+  issuer_form:
+    'must be written exactly as the provider writes it: https://cognito-idp.<region>.amazonaws.com/<user-pool-id> or https://<tenant>.<region>.auth0.com/ (with the trailing slash)',
+  issuer_not_allowed:
+    'in production must be a Cognito user pool, an Auth0 tenant, or be on the host named in AUTH_ISSUER_CUSTOM_DOMAIN',
+  not_url: 'must be a URL',
+} as const;
 
 export { isLoopbackHost };
 
@@ -106,8 +162,8 @@ const exemptionRequested = (env: Env): boolean =>
   env.NODE_ENV === 'production' && env.TT_ENV === 'test' && env.TT_ALLOW_TEST_ISSUER === '1';
 
 /**
- * Whether this process must hold itself to the production rules: https everywhere, no loopback http, an Amazon
- * Cognito issuer. That is the case when `TT_ENV=production`, and also for ANY production build
+ * Whether this process must hold itself to the production rules: https everywhere, no loopback http, an allowed
+ * issuer (see productionIssuerProblem). That is the case when `TT_ENV=production`, and also for ANY production build
  * (`NODE_ENV=production`, which `next start` and the standalone server set) except one that has been told
  * twice, explicitly, that it is a test stack: `TT_ENV=test` AND `TT_ALLOW_TEST_ISSUER=1`, and whose issuer is on a
  * loopback host (localhost, 127.0.0.0/8, ::1). A mislabelled or missing `TT_ENV` therefore cannot switch the
@@ -131,16 +187,18 @@ export function productionRules(env: Env): { strict: boolean; testIssuerAllowed:
  *   http://127.0.0.1 outside production;
  * - `AUTH_REDIRECT_URI` is `<APP_BASE_URL>/api/auth/callback`;
  * - `AUTH_ISSUER` is https, or http on a loopback host outside production (the test issuer);
- * - under the production rules (see productionRules) the issuer must be a Cognito user pool issuer.
+ * - under the production rules (see productionRules) the issuer must pass productionIssuerProblem.
  */
 export const authConfigSchema = z
   .object({
     TT_ENV: z.enum(TT_ENVS),
     /** Set by Node and Next.js: `production` for a production build. See productionRules. */
     NODE_ENV: z.string().optional(),
-    /** `1` lets a production build with TT_ENV=test use a non-Cognito issuer (the e2e stack). See productionRules. */
+    /** `1` lets a production build with TT_ENV=test use a loopback issuer (the e2e stack). See productionRules. */
     TT_ALLOW_TEST_ISSUER: z.string().optional(),
     AUTH_ISSUER: urlString,
+    /** One extra production issuer host: an identity provider's custom domain (a bare DNS name). */
+    AUTH_ISSUER_CUSTOM_DOMAIN: z.string().optional(),
     AUTH_CLIENT_ID: z.string().min(1),
     AUTH_CLIENT_SECRET: z.string().min(1).optional(),
     AUTH_REDIRECT_URI: urlString,
@@ -203,15 +261,19 @@ export const authConfigSchema = z
       }
     }
 
+    const custom = env.AUTH_ISSUER_CUSTOM_DOMAIN;
+    if (custom !== undefined && !isCustomIssuerDomain(custom)) {
+      fail(
+        'AUTH_ISSUER_CUSTOM_DOMAIN',
+        'domain_form',
+        'must be a bare lower-case DNS name such as login.example.com',
+      );
+    }
     const issuer = tryUrl(env.AUTH_ISSUER);
     if (issuer === null) {
-      fail('AUTH_ISSUER', 'not_url', 'must be a URL');
-    } else if (issuer.protocol !== 'https:' && !(!production && isLoopbackHttp(issuer))) {
-      fail(
-        'AUTH_ISSUER',
-        'https_required',
-        'must be https (http only for localhost or a loopback address outside production)',
-      );
+      fail('AUTH_ISSUER', 'not_url', ISSUER_MESSAGES.not_url);
+    } else if (!production && issuer.protocol !== 'https:' && !isLoopbackHttp(issuer)) {
+      fail('AUTH_ISSUER', 'https_required', ISSUER_MESSAGES.https_required);
     }
     if (env.AUTH_LOGOUT_URL !== undefined && env.AUTH_LOGOUT_URL !== '') {
       const logout = tryUrl(env.AUTH_LOGOUT_URL);
@@ -230,7 +292,7 @@ export const authConfigSchema = z
     if (
       exemptionRequested(env) &&
       !productionRules(env).testIssuerAllowed &&
-      parseCognitoIssuer(env.AUTH_ISSUER) === null
+      productionIssuerProblem(env.AUTH_ISSUER, env.AUTH_ISSUER_CUSTOM_DOMAIN) !== null
     ) {
       fail(
         'TT_ALLOW_TEST_ISSUER',
@@ -238,14 +300,9 @@ export const authConfigSchema = z
         'the test issuer exemption needs AUTH_ISSUER on a loopback host (localhost, 127.0.0.0/8 or ::1)',
       );
     }
-    if (production) {
-      if (parseCognitoIssuer(env.AUTH_ISSUER) === null) {
-        fail(
-          'AUTH_ISSUER',
-          'cognito_required',
-          'in production must be https://cognito-idp.<region>.amazonaws.com/<user-pool-id>',
-        );
-      }
+    if (production && issuer !== null) {
+      const problem = productionIssuerProblem(env.AUTH_ISSUER, custom);
+      if (problem !== null) fail('AUTH_ISSUER', problem, ISSUER_MESSAGES[problem]);
     }
   });
 
@@ -291,7 +348,7 @@ export const verificationSecrets = (
 
 /**
  * Validate the authentication variables; throws ConfigError naming every bad variable (never echoing a
- * value). Under the production rules (see productionRules) an issuer that is not a Cognito user pool makes
+ * value). Under the production rules (see productionRules) an issuer that is not allowed makes
  * this throw, which is how the web process refuses to start.
  */
 export function loadAuthConfig(env: Env = process.env): AuthConfig {

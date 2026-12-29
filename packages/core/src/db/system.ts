@@ -31,10 +31,12 @@ export interface InviteLookup {
 /** The enumerated cross-tenant operations. tt_system can do nothing else. */
 export interface SystemApi {
   /**
-   * Create or update the user for an identity-provider subject. `emailVerified` is the provider's
+   * Create or update the user for a subject of one identity provider: the pair (issuer, subject) identifies the
+   * person, so the same subject from another issuer is another user. `emailVerified` is the provider's
    * assertion about `email` and is stored with it; the two are never written separately.
    */
   upsertUser(
+    authIssuer: string,
     authSubject: string,
     email: string,
     emailVerified: boolean,
@@ -159,7 +161,7 @@ export async function callSystem<R extends pg.QueryResultRow>(
 
 export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): SystemApi {
   return {
-    async upsertUser(authSubject, email, emailVerified) {
+    async upsertUser(authIssuer, authSubject, email, emailVerified) {
       const rows = await callSystem<{
         o_user_id: string;
         o_email: string;
@@ -167,8 +169,8 @@ export function createSystemApi(pool: pg.Pool, timeouts: SystemTimeouts): System
       }>(
         pool,
         timeouts,
-        'select o_user_id, o_email, o_email_verified from system_upsert_user($1, $2, $3)',
-        [authSubject, email, emailVerified],
+        'select o_user_id, o_email, o_email_verified from system_upsert_user($1, $2, $3, $4)',
+        [authIssuer, authSubject, email, emailVerified],
       );
       const row = rows[0];
       if (!row) throw new Error('system_upsert_user returned no row');

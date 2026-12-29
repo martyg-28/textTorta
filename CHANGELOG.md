@@ -9,6 +9,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Default hosting: Render + Neon + Auth0 (`render.yaml`, web and worker). The web image carries `/app/migrate.mjs` and
+  `db/migrations`. A GitHub workflow (`.github/workflows/deploy-render.yml`) migrates with them and then calls the
+  services' deploy hooks, so the database owner password is never on a running service. Container-tested; not run on
+  those services (blocked on accounts). The AWS CDK app remains as an alternative.
+- `DB_PASSWORD_ENCODING=plain` for the migration step (Neon refuses SCRAM verifiers; the default stays `scram`),
+  `READY_LOCAL_ONLY=true` to answer `/api/ready` only to requests addressed to the instance, and
+  `AUTH_ISSUER_CUSTOM_DOMAIN`.
+- Migration `0034`: users are keyed by (issuer, subject). Users stored earlier take `AUTH_ISSUER` when the migration
+  runs; when there are users and it is not set, the migration fails. The AWS migration task now receives it.
+  `system_upsert_user` takes the issuer. For one release only, a three-argument version remains for the previous
+  release to use during the deploy (it means the issuer configured at migration time; not created when none was).
+  **A later migration removes it.**
+- `DB_PASSWORD_ENCODING=plain` sends a password only when a login is created or its password rotated.
+- Production accepts an Auth0 issuer. The log rule `cognito_required` is replaced by `loopback_issuer`,
+  `issuer_form`, `issuer_not_allowed` and `domain_form`. Sign-out passes `returnTo` to Auth0's `/v2/logout`.
+- **Changed for AWS:** the database URLs name a root certificate file only when `DB_CA_PATH` is set; the CDK tasks
+  now set it to the bundled RDS authorities.
 - Migration `0033`: the audit action prefixes `conversation.`, `suppression.`, `number.` and `messaging.` are
   reserved for database functions, like `contact.`.
 - The web and worker task definitions carry `MESSAGING_PROVIDER` (`none`) and `LIVE_SENDING_ENABLED` (`false`);

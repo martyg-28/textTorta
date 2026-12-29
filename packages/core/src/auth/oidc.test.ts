@@ -122,6 +122,7 @@ describe('ID token verification', () => {
   it('accepts a valid RS256 token and reads sub, email and email_verified', async () => {
     const { client } = makeClient();
     expect(await client.verifyIdToken(await sign(claims()), 'the-nonce')).toEqual({
+      issuer: ISSUER,
       subject: 'user-sub-1',
       email: 'Person@Example.com',
       emailVerified: true,
@@ -417,6 +418,13 @@ describe('G2: sign-out URL precedence', () => {
     const { client } = makeClient({ logoutUrl: CONFIGURED }, advertised);
     const url = new URL((await client.endSessionUrl('https://app.example.com')) ?? '');
     expect(url.origin).toBe('https://tt-app.auth.us-east-1.amazoncognito.com');
+  });
+
+  it('sends Auth0 /v2/logout the return address as returnTo', async () => {
+    const { client } = makeClient({ logoutUrl: 'https://tenant.eu.auth0.com/v2/logout' });
+    const url = new URL((await client.endSessionUrl('https://app.example.com')) ?? '');
+    expect(url.searchParams.get('returnTo')).toBe('https://app.example.com');
+    expect(url.searchParams.get('client_id')).toBe(CLIENT_ID);
   });
 
   it('falls back to the advertised end_session_endpoint, then to local only', async () => {

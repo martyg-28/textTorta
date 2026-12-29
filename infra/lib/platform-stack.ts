@@ -232,6 +232,8 @@ export class PlatformStack extends Stack {
         DB_HOST: this.database.dbInstanceEndpointAddress,
         DB_PORT: this.database.dbInstanceEndpointPort,
         DB_NAME,
+        // RDS certificates chain to Amazon's own authorities, which the images carry (see the Dockerfiles).
+        DB_CA_PATH: '/app/rds-ca.pem',
       },
       appSecrets: {
         DB_APP_USER: field(appLogin, 'username'),
@@ -383,7 +385,12 @@ export class PlatformStack extends Stack {
       image: ecs.ContainerImage.fromEcrRepository(registry.worker, imageTag),
       command: ['node', '--import', '/app/db-env.mjs', '/app/migrate.mjs'],
       readonlyRootFilesystem: true,
-      environment: { TT_ENV: 'production', ...this.databaseAccess.environment },
+      // AUTH_ISSUER: migration 0034 binds existing users to it, and fails without it when there are any.
+      environment: {
+        TT_ENV: 'production',
+        AUTH_ISSUER: this.auth.issuer,
+        ...this.databaseAccess.environment,
+      },
       secrets: {
         DB_OWNER_USER: field(ownerSecret, 'username'),
         DB_OWNER_PASSWORD: field(ownerSecret, 'password'),

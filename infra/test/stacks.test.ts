@@ -327,6 +327,8 @@ describe.each(STAGES)('%s', (stage) => {
       expect(definition.ReadonlyRootFilesystem).toBe(true);
       const environment = definition.Environment as { Name: string; Value: unknown }[];
       expect(environment).toContainEqual({ Name: 'TT_ENV', Value: 'production' });
+      // Without it db-env.mjs would verify RDS against the public roots, which do not sign its certificates.
+      expect(environment).toContainEqual({ Name: 'DB_CA_PATH', Value: '/app/rds-ca.pem' });
       for (const { Name } of environment) {
         expect(Name).not.toMatch(/PASSWORD|SECRET|DATABASE_URL/);
       }
@@ -335,6 +337,18 @@ describe.each(STAGES)('%s', (stage) => {
     platform.hasResourceProperties('AWS::ECS::TaskDefinition', {
       Family: `texttorta-${stage}-migrate`,
     });
+  });
+
+  it('tells the migration task the issuer the web service signs in with', () => {
+    // The platform stack holds only the migration task's container.
+    const [migration, ...others] = containers(templates(stage).platform);
+    expect(others).toEqual([]);
+    const environment = migration?.Environment as { Name: string; Value: unknown }[];
+    const issuer = environment.find(({ Name }) => Name === 'AUTH_ISSUER');
+    // The user pool's own issuer URL, the value the web service is given too.
+    expect(JSON.stringify(issuer?.Value)).toMatch(
+      /^\{"Fn::GetAtt":\["Users\w+","ProviderURL"\]\}$/,
+    );
   });
 
   it('gives web and worker the same messaging settings, off by default and without Telnyx secrets', () => {

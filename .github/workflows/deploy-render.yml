@@ -1,0 +1,109 @@
+name: Deploy (Render)
+
+# Migrates the Neon database, then asks Render to deploy the same commit. The database owner password lives only
+# in a GitHub environment (render-staging, render-production), never on a Render service; see docs/DEPLOYMENT.md.
+# Run by hand, or automatically after CI passed for a push to main once the repository variable
+# RENDER_AUTO_DEPLOY_STAGE names a stage.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage to deploy
+        required: true
+        type: choice
+        options: [staging, production]
+      migrate_only:
+        description: Migrate without deploying (the first run, before the Render services exist)
+        required: false
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Migrate and deploy
+    # A run of CI for a pull request from a fork must never get here, whatever its branch is called.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.RENDER_AUTO_DEPLOY_STAGE != '' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: render-${{ inputs.stage || vars.RENDER_AUTO_DEPLOY_STAGE }}
+    concurrency:
+      group: deploy-render-${{ inputs.stage || vars.RENDER_AUTO_DEPLOY_STAGE }}
+      cancel-in-progress: false
+    env:
+      STAGE: ${{ inputs.stage || vars.RENDER_AUTO_DEPLOY_STAGE }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      MIGRATE_ONLY: ${{ inputs.migrate_only || false }}
+    steps:
+      - name: Check the stage and the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$STAGE" in
+            staging | production) ;;
+            *) echo "::error::The stage must be staging or production."; exit 1 ;;
+          esac
+          if [ "$STAGE" = production ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Production is deployed from main only, not from ${GITHUB_REF}."
+            exit 1
+          fi
+          # CI runs can finish out of order: an automatic run deploys only the newest commit of main.
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+            [ "$head" = "$SHA" ] || { echo "::error::main has moved past ${SHA}."; exit 1; }
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+      # Before the build and the migration, so that a missing hook does not leave a half-done deploy.
+      - name: Check the deploy hooks are set
+        if: env.MIGRATE_ONLY != 'true'
+        env:
+          WEB_HOOK: ${{ secrets.RENDER_WEB_DEPLOY_HOOK }}
+          WORKER_HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+        run: |
+          test -n "$WEB_HOOK" || { echo "::error::secret RENDER_WEB_DEPLOY_HOOK is not set"; exit 1; }
+          test -n "$WORKER_HOOK" || { echo "::error::secret RENDER_WORKER_DEPLOY_HOOK is not set"; exit 1; }
+      # No secret is in reach of the build.
+      - name: Build the web image, which carries the migrations
+        run: docker build -f infra/docker/web.Dockerfile -t texttorta-web:migrate .
+      - name: Migrate the database and provision the runtime logins
+        env:
+          DB_HOST: ${{ vars.DB_HOST }}
+          DB_NAME: ${{ vars.DB_NAME || 'texttorta' }}
+          DB_OWNER_USER: ${{ vars.DB_OWNER_USER || 'tt_owner' }}
+          DB_OWNER_PASSWORD: ${{ secrets.DB_OWNER_PASSWORD }}
+          DB_APP_USER: tt_app_login
+          DB_APP_PASSWORD: ${{ secrets.DB_APP_PASSWORD }}
+          DB_SYSTEM_USER: tt_system_login
+          DB_SYSTEM_PASSWORD: ${{ secrets.DB_SYSTEM_PASSWORD }}
+          AUTH_ISSUER: ${{ vars.AUTH_ISSUER }}
+        run: infra/scripts/render-migrate.sh texttorta-web:migrate
+      # A hook URL already has its ?key=; ref makes Render build the commit that was just migrated for.
+      - name: Deploy the web service
+        if: env.MIGRATE_ONLY != 'true'
+        env:
+          HOOK: ${{ secrets.RENDER_WEB_DEPLOY_HOOK }}
+        run: curl --fail --silent --show-error --output /dev/null --request POST "${HOOK}&ref=${SHA}"
+      - name: Deploy the worker
+        if: env.MIGRATE_ONLY != 'true'
+        env:
+          HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+        run: curl --fail --silent --show-error --output /dev/null --request POST "${HOOK}&ref=${SHA}"
+      - name: Remind to check readiness
+        if: env.MIGRATE_ONLY != 'true'
+        run: |
+          echo "Deploys were requested, not confirmed. Watch them in Render, then run the readiness command" \
+            "from the web service's Shell (docs/DEPLOYMENT.md)." >> "$GITHUB_STEP_SUMMARY"
