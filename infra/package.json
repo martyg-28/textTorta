@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@texttorta/core": "*",
-    "aws-cdk": "^2.1151.0",
+    "aws-cdk": "^2.1152.0",
     "yaml": "^2.9.1"
   }
 }
