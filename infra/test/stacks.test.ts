@@ -339,6 +339,18 @@ describe.each(STAGES)('%s', (stage) => {
     });
   });
 
+  it('tells the migration task the issuer the web service signs in with', () => {
+    // The platform stack holds only the migration task's container.
+    const [migration, ...others] = containers(templates(stage).platform);
+    expect(others).toEqual([]);
+    const environment = migration?.Environment as { Name: string; Value: unknown }[];
+    const issuer = environment.find(({ Name }) => Name === 'AUTH_ISSUER');
+    // The user pool's own issuer URL, the value the web service is given too.
+    expect(JSON.stringify(issuer?.Value)).toMatch(
+      /^\{"Fn::GetAtt":\["Users\w+","ProviderURL"\]\}$/,
+    );
+  });
+
   it('gives web and worker the same messaging settings, off by default and without Telnyx secrets', () => {
     for (const definition of containers(templates(stage).service)) {
       const environment = definition.Environment as { Name: string; Value: unknown }[];

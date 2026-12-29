@@ -62,7 +62,7 @@ export interface MigrateOptions {
   onApply?: (migration: MigrationFile) => void;
   /**
    * The configured AUTH_ISSUER. Migration 0034 reads it (as `texttorta.auth_issuer`) to bind users that were
-   * stored before issuers were; without it those rows stay unbound and nobody can sign in to them.
+   * stored before issuers were; when there are such users and this is missing, 0034 fails.
    */
   authIssuer?: string;
 }
