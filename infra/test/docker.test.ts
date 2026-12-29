@@ -16,13 +16,21 @@ const parts = () => ({
 
 describe('database URLs in the containers', () => {
   it('are accepted by the production configuration rules and verify the server', () => {
-    const env = composeDatabaseUrls(parts());
+    const env = composeDatabaseUrls({ ...parts(), DB_CA_PATH: '/app/rds-ca.pem' });
     const config = loadRuntimeConfig(env);
     expect(tlsProblem(config.DATABASE_URL)).toBeNull();
     const url = new URL(config.DATABASE_URL);
     expect(url.searchParams.get('sslmode')).toBe('verify-full');
     expect(url.searchParams.get('sslrootcert')).toBe('/app/rds-ca.pem');
     expect(decodeURIComponent(url.password)).toBe('p@ss/word:?#');
+  });
+
+  it('without DB_CA_PATH name no root file, so the bundled roots verify the server', () => {
+    const env = composeDatabaseUrls(parts());
+    const url = new URL(loadRuntimeConfig(env).DATABASE_URL);
+    expect(tlsProblem(url.toString())).toBeNull();
+    expect(url.searchParams.get('sslmode')).toBe('verify-full');
+    expect(url.searchParams.has('sslrootcert')).toBe(false);
   });
 
   it('removes the separate passwords from the environment', () => {

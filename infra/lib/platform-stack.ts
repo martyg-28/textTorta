@@ -232,6 +232,8 @@ export class PlatformStack extends Stack {
         DB_HOST: this.database.dbInstanceEndpointAddress,
         DB_PORT: this.database.dbInstanceEndpointPort,
         DB_NAME,
+        // RDS certificates chain to Amazon's own authorities, which the images carry (see the Dockerfiles).
+        DB_CA_PATH: '/app/rds-ca.pem',
       },
       appSecrets: {
         DB_APP_USER: field(appLogin, 'username'),

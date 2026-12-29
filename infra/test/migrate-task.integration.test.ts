@@ -55,4 +55,21 @@ describe('production migration task', () => {
       }
     }
   });
+
+  it('DB_PASSWORD_ENCODING=plain (Neon) also gives logins whose passwords work; other values are refused', async () => {
+    const env = {
+      TT_ENV: 'test',
+      DATABASE_URL_OWNER: db.url,
+      DATABASE_URL: as(TEST_APP_LOGIN),
+      DATABASE_URL_SYSTEM: as(TEST_SYSTEM_LOGIN),
+      DB_PASSWORD_ENCODING: 'plain',
+    };
+    await runMigrationTask(env, migrations);
+    const client = new pg.Client({ connectionString: env.DATABASE_URL });
+    await client.connect();
+    await client.end();
+    await expect(
+      runMigrationTask({ ...env, DB_PASSWORD_ENCODING: 'md5' }, migrations),
+    ).rejects.toThrow(/DB_PASSWORD_ENCODING/);
+  });
 });

@@ -327,6 +327,8 @@ describe.each(STAGES)('%s', (stage) => {
       expect(definition.ReadonlyRootFilesystem).toBe(true);
       const environment = definition.Environment as { Name: string; Value: unknown }[];
       expect(environment).toContainEqual({ Name: 'TT_ENV', Value: 'production' });
+      // Without it db-env.mjs would verify RDS against the public roots, which do not sign its certificates.
+      expect(environment).toContainEqual({ Name: 'DB_CA_PATH', Value: '/app/rds-ca.pem' });
       for (const { Name } of environment) {
         expect(Name).not.toMatch(/PASSWORD|SECRET|DATABASE_URL/);
       }
