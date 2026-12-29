@@ -60,6 +60,11 @@ export interface MigrateOptions {
   /** Longest wait for the advisory lock that serialises runs. Default 60 000 ms. */
   advisoryLockTimeoutMs?: number;
   onApply?: (migration: MigrationFile) => void;
+  /**
+   * The configured AUTH_ISSUER. Migration 0034 reads it (as `texttorta.auth_issuer`) to bind users that were
+   * stored before issuers were; without it those rows stay unbound and nobody can sign in to them.
+   */
+  authIssuer?: string;
 }
 
 /**
@@ -191,6 +196,9 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   try {
     await acquireAdvisoryLock(client, advisoryLockTimeoutMs);
     try {
+      await client.query("SELECT set_config('texttorta.auth_issuer', $1, false)", [
+        options.authIssuer ?? '',
+      ]);
       await client.query(`
         CREATE TABLE IF NOT EXISTS public.schema_migrations (
           version     integer     PRIMARY KEY,

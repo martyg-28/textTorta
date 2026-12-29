@@ -32,7 +32,12 @@ export async function makeUser(
   emailVerified = true,
 ): Promise<{ userId: string; email: string }> {
   const tag = unique(label);
-  return db.system.upsertUser(`sub-${tag}`, `${tag}@Example.com`, emailVerified);
+  return db.system.upsertUser(
+    'https://issuer.test',
+    `sub-${tag}`,
+    `${tag}@Example.com`,
+    emailVerified,
+  );
 }
 
 export async function makeAgency(

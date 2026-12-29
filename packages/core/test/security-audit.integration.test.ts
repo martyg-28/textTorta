@@ -222,7 +222,7 @@ describe('tt_app cannot learn or use what identifies another tenant', () => {
           [hashInviteToken(bInviteToken), a.owner.userId],
         ],
         ['select system_create_agency($1, $2, $3)', [a.owner.userId, 'X', 'sec-db-x']],
-        ["select * from system_upsert_user('sub', 'x@example.com', true)", []],
+        ["select * from system_upsert_user('iss', 'sub', 'x@example.com', true)", []],
       ] as const) {
         expect(await tryQuery(c, sql, [...values]), sql).toMatchObject({
           ok: false,

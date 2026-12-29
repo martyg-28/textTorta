@@ -55,6 +55,7 @@ const REAL_MIGRATIONS = [
   '0031_messaging_functions.sql',
   '0032_messaging_system_functions.sql',
   '0033_messaging_audit_actions.sql',
+  '0034_users_auth_issuer.sql',
 ];
 
 const FIXTURE = {

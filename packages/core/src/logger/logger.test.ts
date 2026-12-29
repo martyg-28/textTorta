@@ -598,13 +598,13 @@ describe('K2: the issues vocabulary', () => {
       configIssueCodes([
         'DATABASE_URL: invalid (must carry "hunter2") [sslmode]',
         'AUTH_ISSUER: invalid (x) [https_required]',
-        'AUTH_ISSUER: invalid (y) [cognito_required]',
+        'AUTH_ISSUER: invalid (y) [issuer_not_allowed]',
         'SESSION_SECRET: invalid (z) [hunter]',
       ]),
     ).toEqual([
       'DATABASE_URL: invalid (sslmode)',
       'AUTH_ISSUER: invalid (https_required)',
-      'AUTH_ISSUER: invalid (cognito_required)',
+      'AUTH_ISSUER: invalid (issuer_not_allowed)',
       'SESSION_SECRET: invalid',
     ]);
   });

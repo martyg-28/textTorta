@@ -40,16 +40,31 @@ afterAll(async () => {
 describe('D3: email verification and the single normalisation point', () => {
   it('stores the verified flag as asserted, and updates email and flag together', async () => {
     const sub = unique('sub');
-    const first = await db.system.upsertUser(sub, ' First@Example.COM ', false);
+    const first = await db.system.upsertUser(
+      'https://issuer.test',
+      sub,
+      ' First@Example.COM ',
+      false,
+    );
     expect(first).toMatchObject({ email: 'first@example.com', emailVerified: false });
-    const second = await db.system.upsertUser(sub, 'second@example.com', true);
+    const second = await db.system.upsertUser(
+      'https://issuer.test',
+      sub,
+      'second@example.com',
+      true,
+    );
     expect(second).toEqual({
       userId: first.userId,
       email: 'second@example.com',
       emailVerified: true,
     });
     // G6: a later, unverified assertion does not replace the verified address (see tenancy-verified-email).
-    const third = await db.system.upsertUser(sub, 'Third@example.com', false);
+    const third = await db.system.upsertUser(
+      'https://issuer.test',
+      sub,
+      'Third@example.com',
+      false,
+    );
     expect(third).toEqual({
       userId: first.userId,
       email: 'second@example.com',
@@ -81,7 +96,12 @@ describe('D3: email verification and the single normalisation point', () => {
   });
 
   it('normalises in the database: trims, lower-cases ASCII, rejects non-ASCII and malformed addresses', async () => {
-    const u = await db.system.upsertUser(unique('sub'), '  MiXeD.Case+Tag@Sub.EXAMPLE.org\t', true);
+    const u = await db.system.upsertUser(
+      'https://issuer.test',
+      unique('sub'),
+      '  MiXeD.Case+Tag@Sub.EXAMPLE.org\t',
+      true,
+    );
     expect(u.email).toBe('mixed.case+tag@sub.example.org');
     for (const bad of [
       'josé@example.com',
@@ -90,7 +110,10 @@ describe('D3: email verification and the single normalisation point', () => {
       'ＡＢ@example.com',
       'a@b.com​',
     ]) {
-      await expect(db.system.upsertUser(unique('sub'), bad, true), bad).rejects.toMatchObject({
+      await expect(
+        db.system.upsertUser('https://issuer.test', unique('sub'), bad, true),
+        bad,
+      ).rejects.toMatchObject({
         code: 'email_not_ascii',
       });
     }
@@ -104,11 +127,16 @@ describe('D3: email verification and the single normalisation point', () => {
       'a@@example.com',
       `${'x'.repeat(250)}@example.com`,
     ]) {
-      await expect(db.system.upsertUser(unique('sub'), bad, true), bad).rejects.toMatchObject({
+      await expect(
+        db.system.upsertUser('https://issuer.test', unique('sub'), bad, true),
+        bad,
+      ).rejects.toMatchObject({
         code: 'invalid_email',
       });
     }
-    await expect(db.system.upsertUser('', 'a@example.com', true)).rejects.toMatchObject({
+    await expect(
+      db.system.upsertUser('https://issuer.test', '', 'a@example.com', true),
+    ).rejects.toMatchObject({
       code: 'invalid_input',
     });
   });
@@ -133,7 +161,7 @@ describe('D3: email verification and the single normalisation point', () => {
     const { agencyId, owner } = await makeAgency(db, 'verify');
     const sub = unique('sub');
     const addr = `${unique('pending')}@example.com`;
-    const invitee = await db.system.upsertUser(sub, addr, false);
+    const invitee = await db.system.upsertUser('https://issuer.test', sub, addr, false);
     const inv = await inviteMember(
       db,
       { userId: owner.userId, agencyId },
@@ -145,7 +173,7 @@ describe('D3: email verification and the single normalisation point', () => {
     // The refusal does not consume the invite or create a membership.
     expect((await db.system.lookupInvite(hashInviteToken(inv.token)))?.status).toBe('pending');
     expect(await db.system.listMemberships(invitee.userId)).toEqual([]);
-    await db.system.upsertUser(sub, addr, true);
+    await db.system.upsertUser('https://issuer.test', sub, addr, true);
     await expect(
       acceptInvite(db, { userId: invitee.userId, token: inv.token }),
     ).resolves.toMatchObject({
@@ -158,13 +186,13 @@ describe('D3: email verification and the single normalisation point', () => {
     const { agencyId, owner } = await makeAgency(db, 'swap');
     const sub = unique('sub');
     const addr = `${unique('old')}@example.com`;
-    const user = await db.system.upsertUser(sub, addr, true);
+    const user = await db.system.upsertUser('https://issuer.test', sub, addr, true);
     const inv = await inviteMember(
       db,
       { userId: owner.userId, agencyId },
       { email: addr, role: 'agent' },
     );
-    await db.system.upsertUser(sub, `${unique('new')}@example.com`, false);
+    await db.system.upsertUser('https://issuer.test', sub, `${unique('new')}@example.com`, false);
     await expect(
       acceptInvite(db, { userId: user.userId, token: inv.token }),
     ).resolves.toMatchObject({ agencyId, role: 'agent' });

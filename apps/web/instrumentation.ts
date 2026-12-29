@@ -1,6 +1,6 @@
 /**
  * Runs once when the server process starts. A process with invalid configuration (in particular
- * TT_ENV=production with an issuer that is not an Amazon Cognito user pool) must not serve requests, so
+ * TT_ENV=production with an issuer that is not allowed) must not serve requests, so
  * it exits instead of limping along.
  */
 export async function register(): Promise<void> {

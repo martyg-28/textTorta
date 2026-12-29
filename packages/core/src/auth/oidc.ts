@@ -23,6 +23,8 @@ export interface OidcMetadata {
 
 /** What the identity provider vouches for about the person who signed in. */
 export interface VerifiedIdentity {
+  /** The configured issuer, which the token's `iss` claim equals. A subject means nothing without it. */
+  issuer: string;
   subject: string;
   email: string;
   emailVerified: boolean;
@@ -292,7 +294,12 @@ export class OidcClient {
         throw new AuthError('invalid_token');
       }
       if (typeof email !== 'string' || email === '') throw new AuthError('invalid_token');
-      return { subject: sub, email, emailVerified: parseEmailVerified(payload.email_verified) };
+      return {
+        issuer: this.config.issuer,
+        subject: sub,
+        email,
+        emailVerified: parseEmailVerified(payload.email_verified),
+      };
     } catch (cause) {
       if (cause instanceof AuthError) throw cause;
       throw new AuthError('invalid_token', { cause });
@@ -301,7 +308,7 @@ export class OidcClient {
 
   /**
    * Where to send the browser to end the provider's session. In order: the configured AUTH_LOGOUT_URL (Cognito's
-   * /logout, which is not in its discovery document) with `client_id` and `logout_uri`; else the discovery
+   * /logout or Auth0's /v2/logout) with `client_id` and `logout_uri` (plus `returnTo` for /v2/logout); else the discovery
    * document's end_session_endpoint, with the return address under both the OIDC and the Cognito parameter
    * names; else null (sign-out is local only).
    */
@@ -310,6 +317,10 @@ export class OidcClient {
       const configured = new URL(this.config.logoutUrl);
       configured.searchParams.set('client_id', this.config.clientId);
       configured.searchParams.set('logout_uri', postLogoutRedirectUri);
+      // Auth0's /v2/logout names the return address `returnTo`.
+      if (configured.pathname === '/v2/logout') {
+        configured.searchParams.set('returnTo', postLogoutRedirectUri);
+      }
       return configured.toString();
     }
     const { endSessionEndpoint } = await this.discover();

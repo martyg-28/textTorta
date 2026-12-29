@@ -1023,7 +1023,7 @@ describe('T6: tt_system is limited to the enumerated functions', () => {
   it('tt_app cannot call any system function; tt_system cannot call trigger functions', async () => {
     await withClient(t.appUrl, async (c) => {
       const calls = [
-        ['select * from system_upsert_user($1, $2, $3)', ['s', 'e@example.com', true]],
+        ['select * from system_upsert_user($1, $2, $3, $4)', ['i', 's', 'e@example.com', true]],
         ['select * from system_get_user($1)', [aOwner.userId]],
         ['select system_revoke_sessions($1)', [aOwner.userId]],
         ['select * from system_list_memberships($1)', [aOwner.userId]],

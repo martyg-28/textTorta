@@ -99,7 +99,12 @@ describe('SIGTERM on the production server', () => {
     }
     expect((await fetch(`${base}/api/ready`)).status).toBe(200);
 
-    const user = await db.system.upsertUser('shutdown-user', 'shutdown.user@example.com', true);
+    const user = await db.system.upsertUser(
+      'https://issuer.test',
+      'shutdown-user',
+      'shutdown.user@example.com',
+      true,
+    );
     const cookie = `${cookieNames(false).session}=${createSession(
       secret,
       user.userId,

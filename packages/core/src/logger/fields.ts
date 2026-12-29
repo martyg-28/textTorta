@@ -88,6 +88,7 @@ export const CONFIG_VARIABLES = [
   'SEARCH_STATEMENT_TIMEOUT_MS',
   'TT_ALLOW_TEST_ISSUER',
   'AUTH_ISSUER',
+  'AUTH_ISSUER_CUSTOM_DOMAIN',
   'AUTH_CLIENT_ID',
   'AUTH_CLIENT_SECRET',
   'AUTH_REDIRECT_URI',
@@ -122,7 +123,10 @@ export const CONFIG_RULES = [
   'callback_mismatch',
   'no_credentials',
   'loopback_only',
-  'cognito_required',
+  'loopback_issuer',
+  'issuer_form',
+  'issuer_not_allowed',
+  'domain_form',
 ] as const;
 export type ConfigRule = (typeof CONFIG_RULES)[number];
 
