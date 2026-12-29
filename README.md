@@ -28,7 +28,7 @@ packages/core       Config validation, OIDC and session handling, database pools
 db/migrations       Numbered, forward-only SQL migrations
 e2e                 Playwright tests, the test-only OIDC provider and the e2e stack
 infra               Dockerfiles, AWS CDK app and deploy scripts (docs/DEPLOYMENT.md); not deployed
-render.yaml         Render Blueprint for the default hosting
+render.yaml         Render Blueprint for the default hosting (deployed by .github/workflows/deploy-render.yml)
 legacy              v0.5 Python pilot, reference only
 ```
 

@@ -15,8 +15,10 @@ const unavailable = (requestId: string): Response =>
 
 /**
  * With READY_LOCAL_ONLY=true, for a host that has no private listener or firewall rule of its own (Render): the
- * probe answers only a request addressed to this machine, such as `curl http://127.0.0.1:$PORT/api/ready` from
- * the service's shell. A public request reaches the service under its public host name, so it gets a 404.
+ * probe answers only a request addressed to this machine, such as a `fetch` of
+ * `http://127.0.0.1:$PORT/api/ready` run with `node -e` in the service's shell (the image has no curl; the full
+ * command is in docs/DEPLOYMENT.md). A public request reaches the service under its public host name, so it gets
+ * a 404.
  */
 function refusedAsPublic(request: Request | undefined): boolean {
   if (process.env.READY_LOCAL_ONLY !== 'true') return false;

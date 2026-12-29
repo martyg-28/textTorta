@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root: docker build -f infra/docker/web.Dockerfile .
 # The image runs the web app (default) and carries the migration entrypoint (/app/migrate.mjs, with
-# db/migrations), which Render runs as the web service's pre-deploy command.
+# db/migrations), which .github/workflows/deploy-render.yml runs before it deploys to Render.
 # Base image: node:22-bookworm-slim, pinned by digest.
 
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build

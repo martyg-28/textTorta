@@ -35,8 +35,9 @@ adapters live in `packages/core/src/messaging`.
 
 **Default: Render + Neon + Auth0** (`render.yaml`; container-tested, never run on those services). A Render web
 service and background worker from `infra/docker/`, Neon PostgreSQL 16 over its direct endpoint with
-`sslmode=verify-full` against Node's bundled roots, and Auth0 for sign-in. Migrations are the web service's
-pre-deploy command. Details and limits: `docs/DEPLOYMENT.md`.
+`sslmode=verify-full` against Node's bundled roots, and Auth0 for sign-in. A GitHub workflow migrates the database
+as its owner and then calls each service's deploy hook; no service holds the owner password. Details and limits:
+`docs/DEPLOYMENT.md`.
 
 ### Alternative: AWS (implemented and synthesised, not deployed)
 
@@ -238,7 +239,10 @@ service with one pool is simpler and satisfies the "Lambda or ECS" requirement.
   cached), so there is no `AUTH_JWKS_URL`. ID tokens must be RS256 or ES256 and pass iss, aud, exp and nonce checks;
   when `aud` has several values `azp` must equal the client id, and a present `azp` must always equal it.
 - A user is the pair (issuer, subject) (`users.auth_issuer`, `users.auth_subject`, migration `0034`): the same
-  `sub` from another issuer is another user.
+  `sub` from another issuer is another user. Migration `0034` binds earlier users to `AUTH_ISSUER` and fails when
+  there are users and it is not set. So that the previous release can sign people in while a deploy is under way, it
+  also keeps `system_upsert_user(subject, email, email_verified)`, which means the issuer configured at migration
+  time (only when one was). It is for one release: a later migration drops it.
 - Issuer rule: the process refuses to start (`apps/web/instrumentation.ts`) unless the issuer is an Auth0 tenant
   (`https://<tenant>[.<region>].auth0.com/`), a Cognito user pool
   (`https://cognito-idp.<region>.amazonaws.com/<pool-id>`) or an https URL on the host named in

@@ -4,8 +4,8 @@ There are two ways to host TextTorta. **Render + Neon + Auth0 is the default** (
 agency). The AWS CDK app remains as an alternative.
 
 **Status of both: implemented, not deployed.** The default path is implemented and container-tested: the two images
-were built and run against a throwaway TLS-only PostgreSQL 16 (migration twice, login creation, `/api/health` and
-`/api/ready` 200, worker start). It has **not** been run on real Render, Neon or Auth0: that is blocked on accounts.
+were built and run against a throwaway TLS-only PostgreSQL 16 (migration twice with the workflow's script, login creation,
+`/api/health` and `/api/ready` 200, worker start). It has **not** been run on real Render, Neon or Auth0: that is blocked on accounts.
 What the steps below say about those three services comes from their documentation or general knowledge and is
 unverified until the [required check](#required-check-on-real-accounts) has passed.
 
@@ -41,12 +41,13 @@ Costs (unverified estimates) are in [`costs/infrastructure.md`](costs/infrastruc
    password, only if it holds the `ADMIN` option, which the role that created them receives.
 
 **Passwords.** Neon refuses a password below about 60 bits of entropy, and refuses pre-hashed (SCRAM) passwords, so
-`render.yaml` sets `DB_PASSWORD_ENCODING=plain`: the migration step sends each login's password inside the verified
-TLS connection and Neon hashes it. Neon's documented default `log_statement=none` keeps it out of server logs, but
-`pg_stat_statements` records the statement text, readable by administrator roles; after the first deploy you can run
-`SELECT pg_stat_statements_reset();` as `tt_owner` (the next deploy records it again). Generate long ones, for
-example `echo "Tt1-$(openssl rand -hex 24)"`. Long random passwords are also the protection of the public database
-endpoint, because Neon's IP allowlist is a paid feature.
+the migration step runs with `DB_PASSWORD_ENCODING=plain`: it sends a login's password inside the verified TLS
+connection, and Neon hashes it. It does so only when the login is new or cannot connect with the password (a
+rotation). Neon's documented default `log_statement=none` keeps it out of server logs, but `pg_stat_statements`
+records the statement text, readable by administrator roles; after creating or rotating a login you can run
+`SELECT pg_stat_statements_reset();` as `tt_owner`. Generate long ones, for example
+`echo "Tt1-$(openssl rand -hex 24)"`. Long random passwords are also the protection of the public database endpoint,
+because Neon's IP allowlist is a paid feature.
 
 TLS: the connection is always `sslmode=verify-full`, checked against the certificate authorities bundled with Node,
 which include the ISRG roots Neon chains to. Nothing to configure.
@@ -77,57 +78,91 @@ domain, and refuses to start otherwise. The log names the rule: `missing`, `http
 test issuer, or anything on the machine itself), `issuer_form` (for example a missing trailing slash) or
 `issuer_not_allowed`.
 
-### 3. Render
+### 3. GitHub: the deploy workflow
 
-1. New, Blueprint, and choose this repository: Render reads `render.yaml` and asks for every `sync: false` value.
-   `APP_BASE_URL` is the public origin (`https://<name>.onrender.com` or your domain) and `AUTH_REDIRECT_URI` is
-   that plus `/api/auth/callback`. Generate `SESSION_SECRET` with `openssl rand -base64 48`. Give both services the
-   same `DB_HOST`, `DB_APP_PASSWORD` and `DB_SYSTEM_PASSWORD`.
-2. The web service's pre-deploy command (`/app/migrate.mjs`, carried by the web image with `db/migrations`) applies
-   the migrations and creates or updates the two logins. If it fails, the new code does not go live.
-3. Render routes traffic on `/api/health`, which is liveness only, so a database outage does not restart the one
-   instance. That means a deploy can go live with a broken database connection, so **after every deploy** open the
-   web service's Shell and run:
+`.github/workflows/deploy-render.yml` builds the web image, runs its migration entrypoint against Neon (as
+`tt_owner`, `sslmode=verify-full`) and then calls the deploy hook of the web service and of the worker, for the same
+commit. The owner password is kept here and nowhere else.
+
+In the repository settings create the environment `render-production` (and `render-staging`, if there is a second
+set of Neon and Render resources). **Protect it:** required reviewers, and deployment branches limited to `main`.
+
+| In the environment          | Kind     | Value                                                       |
+| --------------------------- | -------- | ----------------------------------------------------------- |
+| `DB_HOST`                   | variable | Neon's **direct** host name (no `-pooler`)                  |
+| `DB_NAME`                   | variable | Optional, default `texttorta`                               |
+| `DB_OWNER_USER`             | variable | Optional, default `tt_owner`                                |
+| `AUTH_ISSUER`               | variable | The same value as on the web service                        |
+| `DB_OWNER_PASSWORD`         | secret   | The `tt_owner` password                                     |
+| `DB_APP_PASSWORD`           | secret   | The same value as `DB_APP_PASSWORD` on both Render services |
+| `DB_SYSTEM_PASSWORD`        | secret   | The same value as `DB_SYSTEM_PASSWORD` on both services     |
+| `RENDER_WEB_DEPLOY_HOOK`    | secret   | Web service, Settings, Deploy Hook (after step 4)           |
+| `RENDER_WORKER_DEPLOY_HOOK` | secret   | Worker, Settings, Deploy Hook (after step 4)                |
+
+To also deploy every merge to `main` automatically, set the **repository** variable `RENDER_AUTO_DEPLOY_STAGE` to
+`production` (or `staging`). The workflow then runs after CI has passed for the push, and still waits for the
+environment's reviewers. Unset, it runs only by hand (Actions, Deploy (Render), Run workflow). Either way GitHub
+offers the workflow only once the file is on the default branch.
+
+### 4. First deploy, in this order
+
+1. Set up Neon, Auth0 and the GitHub environment (everything above except the two hooks).
+2. Run the workflow with `migrate_only` ticked. It applies the migrations and creates the two logins.
+3. In Render: New, Blueprint, and choose this repository. Render reads `render.yaml` and asks for every
+   `sync: false` value. `APP_BASE_URL` is the public origin (`https://<name>.onrender.com` or your domain) and
+   `AUTH_REDIRECT_URI` is that plus `/api/auth/callback`. Generate `SESSION_SECRET` with `openssl rand -base64 48`.
+   Give both services the same `DB_HOST`, `DB_APP_PASSWORD` and `DB_SYSTEM_PASSWORD`. Creating the Blueprint builds
+   and starts both services. If step 2 was skipped, expect the worker to crash-loop (and the web service not to be
+   ready) until the logins exist; run the workflow to create them.
+4. Copy each service's deploy hook into the GitHub environment.
+5. Check readiness (below), then `https://<host>/api/health`, sign up and sign in.
+
+A later release: merge to `main`, wait for CI, run the workflow (or approve the automatic run), watch both deploys
+in Render, then check readiness. The services never deploy by themselves (`autoDeployTrigger: off`). A failed
+migration stops the workflow before either hook. The previous release keeps working on the migrated database while
+the new one rolls out.
+
+### Readiness check
+
+Render routes traffic on `/api/health`, which is liveness only, so a database outage does not restart the one
+instance. That means a deploy can go live with a broken database connection, and the workflow cannot see it: it only
+requests the deploys. So **after every deploy** open the web service's Shell and run (the image has no `curl`):
 
 ```
-curl -fsS "http://127.0.0.1:$PORT/api/ready"     # {"status":"ready"}
+node -e 'fetch(`http://127.0.0.1:${process.env.PORT}/api/ready`).then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)})'
 ```
 
-`/api/ready` is not public: with `READY_LOCAL_ONLY=true` it answers only requests addressed to the instance
-itself, and `https://<host>/api/ready` is a 404. Then check `https://<host>/api/health`, sign up and sign in.
-
-4. **Worker: deploy it by hand** (Manual Deploy) after the web deploy and its readiness check. Its automatic deploy
-   is off so it never runs ahead of the migrations; it tolerates being one release behind.
-
-A later release: merge to `main`, wait for CI (the web service deploys only commits whose checks passed), check
-readiness, then deploy the worker.
+It prints `200 {"status":"ready"}`. `/api/ready` is not public: with `READY_LOCAL_ONLY=true` it answers only requests
+addressed to the instance itself, and `https://<host>/api/ready` is a 404.
 
 ### Operating it
 
-- **Secrets** live in each Render service's environment, not in environment groups or the repository. The web
-  service holds the owner password too, because the pre-deploy command shares its environment; the running web
-  process never connects with it, but code that took over the process could read it.
-- **Rotating a database password:** change it on both services, deploy the web service (its pre-deploy sets the new
-  password), then the worker. New connections from the old instances fail in between.
+- **Secrets** live in each Render service's environment and in the GitHub environment, not in environment groups or
+  the repository. Neither service holds the database owner password.
+- **Rotating a database password:** change the GitHub secret and run the workflow with `migrate_only` ticked (it sets
+  the new password), then change it on both services and deploy them. New connections from the old instances fail
+  in between.
 - **Messaging** is off (`MESSAGING_PROVIDER=none`, `LIVE_SENDING_ENABLED=false`). Change these in `render.yaml`, on
   both services with the same values (a Blueprint sync overwrites dashboard edits of values written in the file),
   and add the three `TELNYX_*` variables as `sync: false`.
-- **Rollback:** Render can redeploy an earlier build. Migrations are forward-only and stay applied. Releases from
-  before migration `0034` cannot sign anyone in on a migrated database. To recover data, use Neon's point-in-time
-  restore (its window depends on the plan) into a new branch and point `DB_HOST` at it.
+- **Rollback:** Render can redeploy an earlier build. Migrations are forward-only and stay applied. The release just
+  before migration `0034` can still sign people in (under the issuer configured when it ran); earlier ones may not
+  work. To recover data, use Neon's point-in-time restore (its window depends on the plan) into a new branch and
+  point `DB_HOST` at it, on both services and in GitHub.
 
 ### Required check on real accounts
 
 Not done yet, and required before the default path is called working:
 
-1. Deploy once, then deploy again. The first pre-deploy log ends `migrations complete` and `login roles
+1. Run the workflow once, then again. The first migration log ends `migrations complete` and `login roles
 provisioned`; the second says `applied_count` 0 and ends the same way.
-2. The readiness command above answers `ready`, and the public URL of `/api/ready` answers 404.
-3. Sign up, receive the verification email, sign in, sign out, and accept an invite.
+2. Each deploy hook starts a deploy of the commit that was migrated (the commit of the workflow run).
+3. The readiness command above answers `ready`, and the public URL of `/api/ready` answers 404.
+4. Sign up, receive the verification email, sign in, sign out, and accept an invite.
 
 Unverified until then: that a Neon console role may create the two logins as written; that Neon accepts the
-passwords; Render's handling of `render.yaml`, the pre-deploy command and the `Host` header; and Auth0's token
-endpoint and logout behaviour.
+passwords; Render's handling of `render.yaml`, the deploy hooks, their `ref` parameter and the `Host` header; the
+workflow itself, which has never run; and Auth0's token endpoint and logout behaviour.
 
 Not provided on this path: a web application firewall or request rate limiting (rate limiting is not built at all),
 alarms, a second web instance, or a private network between the services and the database.
@@ -315,7 +350,8 @@ infra/scripts/cdk-deploy.sh Service
 `infra/scripts/run-migration.sh <stage>` starts the one-off task `texttorta-<stage>-migrate` (the worker image
 running `/app/migrate.mjs`), waits for it, prints its log and fails if it failed. It applies `db/migrations` as
 the database owner and then creates or updates the logins `tt_app_login` and `tt_system_login` from their
-secrets, sending PostgreSQL only SCRAM verifiers, never the passwords. It is safe to run again. The underlying
+secrets, sending PostgreSQL only SCRAM verifiers, never the passwords. It is also given the user pool's `AUTH_ISSUER`,
+which migration `0034` needs when users already exist. It is safe to run again. The underlying
 call is `aws ecs run-task` with the cluster, task definition, subnets and security group from the Platform
 stack outputs.
 

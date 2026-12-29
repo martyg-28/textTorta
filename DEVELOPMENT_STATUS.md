@@ -75,9 +75,10 @@ production database URLs; the deploy-order sentence naming every migration on th
 ### Default hosting: Render + Neon + Auth0
 
 **Implemented and container-tested, not run on real Render, Neon or Auth0: blocked on those accounts.** `render.yaml`
-(web and worker), the migration entrypoint in the web image, the Auth0 issuer rule, issuer-bound users (migration
+(web and worker), the migration entrypoint in the web image and the workflow that runs it before deploying
+(`.github/workflows/deploy-render.yml`, never run), the Auth0 issuer rule, issuer-bound users (migration
 `0034`) and Auth0 sign-out. Checked: the blueprint's structure (`infra/test/render.test.ts`; Render publishes no
-schema to validate against); the issuer rules (`packages/core/src/auth/config.test.ts`, `e2e/tests/security.spec.ts`);
+schema to validate against) and the workflow's (same file); the issuer rules (`packages/core/src/auth/config.test.ts`, `e2e/tests/security.spec.ts`);
 issuer binding (`packages/core/test/auth-issuer.integration.test.ts`, `apps/web/test/auth-issuer.integration.test.ts`);
 and by hand, both images against a throwaway TLS-only PostgreSQL 16 with a throwaway certificate authority
 (migration twice and login creation from the web image, `/api/health` and `/api/ready` 200, worker start, and the
