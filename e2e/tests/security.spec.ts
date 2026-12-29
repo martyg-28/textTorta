@@ -160,7 +160,7 @@ test.describe('sessions, cookies and redirects', () => {
   });
 });
 
-test.describe('B2 and G4: production refuses to start without a Cognito issuer', () => {
+test.describe('B2 and G4: production refuses to start without an allowed issuer', () => {
   const server = path.resolve(
     import.meta.dirname,
     '../../apps/web/.next/standalone/apps/web/server.js',
@@ -281,7 +281,7 @@ test.describe('B2 and G4: production refuses to start without a Cognito issuer',
     refused(await start({ AUTH_ISSUER: '' }), ['AUTH_ISSUER: missing']);
   });
 
-  test('G4: NODE_ENV=production with TT_ENV=test and no flag refuses a non-Cognito issuer', async () => {
+  test('G4: NODE_ENV=production with TT_ENV=test and no flag refuses an issuer that is not allowed', async () => {
     refused(await start({ TT_ENV: 'test', AUTH_ISSUER: 'https://accounts.example.com' }), [
       NOT_ALLOWED_RULE,
     ]);
