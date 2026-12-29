@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createTestDatabase,
   TEST_APP_LOGIN,
@@ -71,5 +72,56 @@ describe('production migration task', () => {
     await expect(
       runMigrationTask({ ...env, DB_PASSWORD_ENCODING: 'md5' }, migrations),
     ).rejects.toThrow(/DB_PASSWORD_ENCODING/);
+  });
+
+  it('plain mode sends a password only to create a login or to rotate it', async () => {
+    // Throwaway role names: the shared test logins must keep their passwords while other files run.
+    const suffix = randomBytes(6).toString('hex');
+    const names = [`tt_test_plain_app_${suffix}`, `tt_test_plain_system_${suffix}`] as const;
+    const env = (password: string) => ({
+      TT_ENV: 'test',
+      DATABASE_URL_OWNER: db.url,
+      DATABASE_URL: as({ name: names[0], password }),
+      DATABASE_URL_SYSTEM: as({ name: names[1], password }),
+      DB_PASSWORD_ENCODING: 'plain',
+    });
+    const connects = async (url: string): Promise<boolean> => {
+      const client = new pg.Client({ connectionString: url });
+      try {
+        await client.connect();
+        await client.end();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const query = vi.spyOn(pg.Client.prototype, 'query');
+    const sent = (verb: 'CREATE' | 'ALTER'): number =>
+      query.mock.calls.filter(([text]) => String(text).startsWith(`${verb} ROLE `)).length;
+    const first = randomBytes(18).toString('hex');
+    const second = randomBytes(18).toString('hex');
+    try {
+      await runMigrationTask(env(first), migrations);
+      expect([sent('CREATE'), sent('ALTER')]).toEqual([2, 0]);
+
+      query.mockClear();
+      await runMigrationTask(env(first), migrations);
+      expect([sent('CREATE'), sent('ALTER')]).toEqual([0, 0]);
+
+      query.mockClear();
+      await runMigrationTask(env(second), migrations);
+      expect([sent('CREATE'), sent('ALTER')]).toEqual([0, 2]);
+      expect(await connects(env(second).DATABASE_URL)).toBe(true);
+      expect(await connects(env(first).DATABASE_URL)).toBe(false);
+    } finally {
+      query.mockRestore();
+      const owner = new pg.Client({ connectionString: db.url });
+      await owner.connect();
+      try {
+        for (const name of names) await owner.query(`DROP ROLE IF EXISTS ${name}`);
+      } finally {
+        await owner.end();
+      }
+    }
   });
 });

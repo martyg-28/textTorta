@@ -12,7 +12,8 @@ import { scramSha256Verifier } from './scram';
  * The production migration step: apply db/migrations as the owner, then create or update the two runtime logins.
  * Unlike `npm run db:provision-logins` (development and CI), only SCRAM verifiers are sent to the server, unless
  * DB_PASSWORD_ENCODING=plain: Neon refuses a pre-hashed password, so there the password travels (inside TLS) in
- * the CREATE ROLE / ALTER ROLE statement and Neon hashes it.
+ * the CREATE ROLE / ALTER ROLE statement and Neon hashes it. In that mode ALTER ROLE is sent only when the login
+ * cannot already connect with the password (it is new, or the password was rotated).
  */
 export async function runMigrationTask(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -34,8 +35,9 @@ export async function runMigrationTask(
   logger.info('migrations complete', { applied_count: result.applied.length });
   const login = (url: string, group: 'tt_app' | 'tt_system') => {
     const { user, password } = credentialsOf(url);
-    const secret = encoding === 'plain' ? password : scramSha256Verifier(password);
-    return { name: user, password: secret, group };
+    return encoding === 'plain'
+      ? { name: user, password, group, connectUrl: url }
+      : { name: user, password: scramSha256Verifier(password), group };
   };
   const specs = [
     login(config.DATABASE_URL, 'tt_app'),

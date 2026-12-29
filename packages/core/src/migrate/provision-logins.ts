@@ -18,6 +18,12 @@ export interface LoginSpec {
    * can use its own throwaway group instead of altering the cluster-wide ones.
    */
   group: string;
+  /**
+   * The login's own connection URL, with `password` in it, when `password` is the plain password. An existing
+   * role that can already connect with it keeps its password: no ALTER ROLE is sent, so the plain text travels
+   * only when a login is created or its password rotated.
+   */
+  connectUrl?: string;
 }
 
 export class ProvisionError extends Error {
@@ -192,7 +198,7 @@ async function provisionOne(
     await client.query(sql.rows[0]?.sql ?? '');
   };
   if (existing) {
-    await alter();
+    if (spec.connectUrl === undefined || !(await canConnect(spec.connectUrl))) await alter();
   } else {
     try {
       await create();
@@ -213,6 +219,20 @@ async function provisionOne(
     [spec.group, spec.name],
   );
   await client.query(grant.rows[0]?.sql ?? '');
+}
+
+/** True when a connection with this URL succeeds; any failure, whatever the cause, is false. */
+async function canConnect(url: string): Promise<boolean> {
+  const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10_000 });
+  client.on('error', () => undefined);
+  try {
+    await client.connect();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
 }
 
 async function currentUser(client: pg.Client): Promise<string> {
